@@ -1,0 +1,321 @@
+import { useState } from "react";
+import type { BreakerName } from "../api/types";
+import { BREAKER_LABEL, BREAKER_TONE, NEG, POS, REGIME_COLOR } from "../lib/domain";
+import {
+  clamp,
+  fmtDuration,
+  fmtEtStamp,
+  fmtInt,
+  fmtPct,
+  fmtSignedUsd,
+  fmtUsd,
+} from "../lib/format";
+import { useActions } from "../state/actions";
+import type { ConsoleView } from "../state/store";
+import { BreakerResetDialog } from "./BreakerResetDialog";
+import { Flash } from "./Flash";
+import { Panel, Skeleton } from "./Panel";
+
+const TONE_COLOR: Record<"ok" | "warn" | "bad", string> = {
+  ok: POS,
+  warn: REGIME_COLOR.anxiety,
+  bad: REGIME_COLOR.panic,
+};
+const RESETTABLE: readonly BreakerName[] = ["locked", "halted", "probation"];
+
+interface LimitBarProps {
+  label: string;
+  value: number;
+  max: number;
+  marks: { at: number; label: string; tone: "warn" | "bad" }[];
+}
+
+function LimitBar({ label, value, max, marks }: LimitBarProps) {
+  const pct = (v: number) => clamp((v / max) * 100, 0, 100);
+  const breached = [...marks].reverse().find((m) => value >= m.at);
+  const color = breached ? TONE_COLOR[breached.tone] : "#c5ccd8";
+  return (
+    <div className="limit">
+      <div className="limit-head">
+        <span className="limit-label">{label}</span>
+        <span className="num limit-value" style={breached ? { color } : undefined}>
+          <Flash value={value} epsilon={0.0001}>
+            {fmtPct(value, 2)}
+          </Flash>
+        </span>
+      </div>
+      <div
+        className="limit-track"
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={max * 100}
+        aria-valuenow={Number((value * 100).toFixed(2))}
+        aria-valuetext={`${fmtPct(value)}${breached ? `, beyond ${breached.label}` : ""}`}
+      >
+        <span className="limit-fill" style={{ width: `${pct(value)}%`, background: color }} />
+        {marks.map((m) => (
+          <span
+            key={m.label}
+            className="limit-mark"
+            style={{ left: `${pct(m.at)}%`, background: TONE_COLOR[m.tone] }}
+          />
+        ))}
+      </div>
+      <div className="limit-scale num" aria-hidden="true">
+        {marks.map((m) => (
+          <span key={m.label} style={{ left: `${pct(m.at)}%` }}>
+            {fmtPct(m.at, 1)} {m.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function RiskPanel({ view }: { view: ConsoleView }) {
+  const { busy } = useActions();
+  const [confirm, setConfirm] = useState(false);
+  const snap = view.snapshot;
+
+  if (!snap) {
+    return (
+      <Panel id="risk" title="Margin, Drawdown Limits & Circuit Breaker" scope="portfolio">
+        <div className="panel-pad">
+          <Skeleton lines={8} />
+        </div>
+      </Panel>
+    );
+  }
+
+  const { breaker, portfolio, engine, commodities } = snap;
+  const tone = BREAKER_TONE[breaker.state];
+  const canReset = RESETTABLE.includes(breaker.state);
+
+  const anyStressed = Object.values(commodities).some(
+    (c) => c.regime.state === "anxiety" || c.regime.state === "panic",
+  );
+
+  const grossRatio =
+    portfolio.gross_notional_cap > 0 ? portfolio.gross_notional / portfolio.gross_notional_cap : 0;
+  const tacCapUsd = portfolio.tactical_open_risk_cap * portfolio.equity;
+  const tacRatio = tacCapUsd > 0 ? portfolio.tactical_open_risk / tacCapUsd : 0;
+
+  const cooldownLeftMin =
+    breaker.cooldown_until && engine.market_time
+      ? (Date.parse(breaker.cooldown_until) - Date.parse(engine.market_time)) / 60000
+      : null;
+
+  return (
+    <Panel
+      id="risk"
+      title="Margin, Drawdown Limits & Circuit Breaker"
+      scope="portfolio"
+      stale={view.conn !== "open"}
+      meta={
+        <span className="num muted">
+          Peak{" "}
+          <Flash value={breaker.hwm} epsilon={0.005}>
+            {fmtUsd(breaker.hwm, 2)}
+          </Flash>
+        </span>
+      }
+    >
+      <div className="risk-body">
+        {/* 1. Futures Collateral & Margin Stack */}
+        <div className="mgn-grid">
+          <div className="mgn-cell">
+            <span className="mgn-lbl">Cash Collateral</span>
+            <Flash value={portfolio.cash} epsilon={0.005} className="mgn-val">
+              {fmtUsd(portfolio.cash, 2)}
+            </Flash>
+            <span className="mgn-sub num pos">
+              +{fmtUsd(portfolio.cumulative_tbill_interest, 2)} T-Bill
+            </span>
+          </div>
+          <div className="mgn-cell">
+            <span className="mgn-lbl">
+              Init Margin {anyStressed ? <em className="mgn-stress">1.5×</em> : null}
+            </span>
+            <span className="num mgn-val">{fmtUsd(portfolio.initial_margin_used, 0)}</span>
+            <span className="mgn-sub num muted">
+              Excess{" "}
+              <Flash value={portfolio.excess_margin} epsilon={0.005}>
+                {fmtUsd(portfolio.excess_margin, 2)}
+              </Flash>
+            </span>
+          </div>
+          <div className="mgn-cell">
+            <span className="mgn-lbl">10% Tactical Resv</span>
+            <Flash value={portfolio.tactical_reserve} epsilon={0.5} className="mgn-val">
+              {fmtUsd(portfolio.tactical_reserve, 0)}
+            </Flash>
+            <span className="mgn-sub num muted">
+              Book Free{" "}
+              <Flash value={portfolio.margin_free_book} epsilon={0.5}>
+                {fmtUsd(portfolio.margin_free_book, 0)}
+              </Flash>
+            </span>
+          </div>
+        </div>
+
+        {/* Notional & Tactical Open Risk Utilization + Friction */}
+        <div className="mgn-bars">
+          <div className="mgn-bar-item">
+            <div className="mgn-bar-head num">
+              <span className="muted">Gross Notional / 3.0× Cap</span>
+              <span>
+                <Flash value={portfolio.gross_notional} epsilon={0.5}>
+                  {fmtUsd(portfolio.gross_notional, 0)}
+                </Flash>{" "}
+                / {fmtUsd(portfolio.gross_notional_cap, 0)}
+              </span>
+            </div>
+            <span className="risk-track">
+              <span
+                style={{
+                  width: `${clamp(grossRatio * 100, 0, 100)}%`,
+                  background: grossRatio > 0.9 ? REGIME_COLOR.anxiety : "#c5ccd8",
+                }}
+              />
+            </span>
+          </div>
+
+          <div className="mgn-bar-item">
+            <div className="mgn-bar-head num">
+              <span className="muted">
+                Tactical Open Risk / {fmtPct(portfolio.tactical_open_risk_cap, 2)} Cap
+              </span>
+              <span>
+                {fmtUsd(portfolio.tactical_open_risk, 0)} / {fmtUsd(tacCapUsd, 0)}
+              </span>
+            </div>
+            <span className="risk-track">
+              <span
+                style={{
+                  width: `${clamp(tacRatio * 100, 0, 100)}%`,
+                  background: tacRatio > 1 ? NEG : tacRatio > 0.8 ? REGIME_COLOR.anxiety : POS,
+                }}
+              />
+            </span>
+          </div>
+
+          <div className="mgn-friction num">
+            <span>
+              T-Bill Accrued: <b className="pos">{fmtSignedUsd(portfolio.cumulative_tbill_interest, 2)}</b>
+            </span>
+            <span>
+              Fees: <b>{fmtUsd(portfolio.cumulative_fees, 2)}</b>
+            </span>
+            <span>
+              Roll Costs: <b>{fmtUsd(portfolio.cumulative_roll_costs, 2)}</b>
+            </span>
+          </div>
+        </div>
+
+        {/* 2. Portfolio Circuit Breaker */}
+        <div className="breaker" data-tone={tone}>
+          <div className="breaker-state">
+            <span className="breaker-label">Circuit Breaker</span>
+            <span className="breaker-value" style={{ color: TONE_COLOR[tone] }}>
+              <span className="breaker-dot" aria-hidden="true" style={{ background: TONE_COLOR[tone] }} />
+              {BREAKER_LABEL[breaker.state]}
+              {breaker.daily_stopped ? <span className="sbadge sbadge-bad">DAILY STOP</span> : null}
+            </span>
+          </div>
+          <div className="breaker-scale">
+            <span className="breaker-label">
+              Risk Scale (M<sub>cb</sub>)
+            </span>
+            <span className="num breaker-mult">×{breaker.risk_scale.toFixed(2)}</span>
+          </div>
+        </div>
+
+        <LimitBar
+          label="CME Intraday Loss Stop"
+          value={breaker.dd_daily}
+          max={breaker.daily_loss_stop * 1.25}
+          marks={[{ at: breaker.daily_loss_stop, label: "stop", tone: "bad" }]}
+        />
+        <LimitBar
+          label="Rolling 20-Day Drawdown"
+          value={breaker.dd_20d}
+          max={breaker.halt_dd_20d * 1.2}
+          marks={[
+            { at: breaker.halve_dd_20d, label: "halve", tone: "warn" },
+            { at: breaker.halt_dd_20d, label: "halt", tone: "bad" },
+          ]}
+        />
+        <LimitBar
+          label="High-Water Mark Drawdown"
+          value={breaker.dd_hwm}
+          max={breaker.lock_dd_hwm * 1.2}
+          marks={[
+            { at: breaker.halve_dd_hwm, label: "halve", tone: "warn" },
+            { at: breaker.lock_dd_hwm, label: "lock", tone: "bad" },
+          ]}
+        />
+
+        <dl className="risk-facts">
+          <div>
+            <dt>Probation Graduation ({breaker.probation_clean_trades} clean)</dt>
+            <dd>
+              {breaker.state === "probation" ? (
+                <span
+                  className="pips"
+                  aria-label={`${breaker.probation_trades} of ${breaker.probation_clean_trades} clean trades`}
+                >
+                  {Array.from({ length: Math.max(0, breaker.probation_clean_trades) }, (_, i) => (
+                    <i key={i} data-on={i < breaker.probation_trades || undefined} />
+                  ))}
+                  <span className="num">
+                    {breaker.probation_trades}/{breaker.probation_clean_trades}
+                  </span>
+                </span>
+              ) : cooldownLeftMin !== null && cooldownLeftMin > 0 ? (
+                <span className="num">
+                  Cooldown {fmtDuration(cooldownLeftMin)} · {fmtEtStamp(breaker.cooldown_until)}
+                </span>
+              ) : (
+                <span className="muted num">
+                  0/{breaker.probation_clean_trades} (inactive)
+                </span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>Starvation Share</dt>
+            <dd className="num">
+              <b>{fmtPct(breaker.starvation_share, 1)}</b>{" "}
+              <span className="muted">
+                ({fmtInt(breaker.opportunities_starved)}/{fmtInt(breaker.opportunities_total)} opps)
+              </span>
+            </dd>
+          </div>
+        </dl>
+
+        <div className="risk-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-block"
+            disabled={!canReset || busy.has("reset")}
+            onClick={() => setConfirm(true)}
+          >
+            Reset Breaker…
+          </button>
+          <span className="risk-hint">
+            {canReset
+              ? `Breaker is ${BREAKER_LABEL[breaker.state].toLowerCase()} — manual reset re-enters on 10-trade probation.`
+              : "Guarded RESET arms when breaker is Halted, Locked, or on Probation."}
+          </span>
+        </div>
+      </div>
+
+      <BreakerResetDialog
+        open={confirm}
+        breaker={breaker}
+        onClose={() => setConfirm(false)}
+      />
+    </Panel>
+  );
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>GROK UI Template — Plate 3</title>
+<link rel="stylesheet" href="grok_style.css">
+<script>addEventListener('load',function(){setTimeout(function(){document.title='PAGEH:'+document.documentElement.scrollHeight;},50);});</script></head>
+<body><div class="doc">
+<div class="doc-head"><span class="doc-title">Plate 3 · NewsPanel Badges, Channels &amp; Token Sheet</span><span class="doc-sub">canonical GEO item anatomy · closed vocabularies · color system — zero new deps, tone-token CSS only</span></div>
+
+<div class="panel panel-pad">
+  <span class="plaque">CANONICAL GEOPOLITICAL NEWS ITEM — FULL BADGE SET</span>
+  <div style="border:1px solid var(--hair);background:var(--panel);margin-top:8px">
+    <div class="news-item" style="border-bottom:0">
+      <div class="news-top">
+        <span class="news-src">reuters</span>
+        <span class="mini-badge mini-badge-ok" title="source tier — tier-1 wires + MFA get TIER-1">TIER-1</span>
+        <span class="news-chan" style="color:var(--geo);border-color:var(--geo);background:rgba(255,138,76,.1)">GEOPOLITICAL</span>
+        <span class="news-ts num">14:32 ET</span>
+      </div>
+      <p class="news-headline">US announces new sanctions package targeting Russian crude exports</p>
+      <div class="news-foot">
+        <span class="news-comm-pills"><span class="comm-pill">CL ↑</span><span class="comm-pill">SI ↑</span></span>
+        <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <span class="mini-badge" style="color:var(--geo);border-color:color-mix(in srgb,var(--geo) 55%,var(--hair))" title="actors — closed nation lexicon; unknown actors never render">RU · US</span>
+          <span class="mini-badge mini-badge-warn" title="posture — closed enum from G2 auditor: ESCALATION_RHETORIC">ESCALATION RHETORIC</span>
+          <span class="mini-badge mini-badge-ok" title="audit verdict — LLM ✓ pass w/ confidence · ↺ override · RULES = distilled-only">LLM ✓ 0.92</span>
+          <span class="mini-badge mini-badge-warn">RUMOR ρ 0.5</span>
+          <span class="urg"><span class="urg-track"><span class="urg-fill" style="width:43%;background:var(--anxiety)"></span></span><span class="urg-num num">43%</span></span>
+          <span class="news-cluster num">c-9f21 · ×3</span>
+        </span>
+      </div>
+    </div>
+  </div>
+  <div class="swatches" style="margin-top:10px">
+    <div class="swatch" style="width:230px"><div class="nm">actor badge</div><div class="hx">GEO #FF8A4C @ 55% border</div><div class="use">nation codes from closed lexicon; max 2 shown + "n"; unknown nations dropped silently</div></div>
+    <div class="swatch" style="width:230px"><div class="nm">posture badge</div><div class="hx">--anxiety #F2B33D</div><div class="use">closed enum: ESCALATION RHETORIC · CAPABILITY ANNOUNCEMENT · NEGOTIATION SIGNAL · SANCTIONS ACTION · TROOP MOVEMENT · UNCERTAIN</div></div>
+    <div class="swatch" style="width:230px"><div class="nm">audit badge</div><div class="hx">ok --pos · override --anxiety · rules --muted</div><div class="use">"LLM ✓ conf" · "LLM ↺" (rule overrode) · "RULES" (no LLM verdict); fails open, never blocks</div></div>
+    <div class="swatch" style="width:230px"><div class="nm">rumor flag</div><div class="hx">--anxiety</div><div class="use">"RUMOR ρ 0.5" — urgency ×0.5 both before and after decay cap; badge hidden when ρ = 1.0</div></div>
+    <div class="swatch" style="width:230px"><div class="nm">urgency meter</div><div class="hx">--neg > --anxiety > --info</div><div class="use">existing component; GEO items may exceed decay cap post-auditor; track stays 52px</div></div>
+    <div class="swatch" style="width:230px"><div class="nm">cluster chip</div><div class="hx">--faint mono</div><div class="use">minhash cluster id + member count; drives pair-level invalidation on retraction</div></div>
+  </div>
+</div>
+<!--TOKENS-->
+<div class="panel panel-pad" style="margin-top:12px">
+  <span class="plaque">NEWS CHANNELS — EXISTING PALETTE + NEW GEOPOLITICAL (channelMeta parity)</span>
+  <div class="swatches" style="margin-top:10px">
+    <div class="swatch"><div class="chipx" style="background:#3CCFB4"></div><div class="nm">MACRO_* / EQUITIES</div><div class="hx">#3CCFB4</div><div class="use">existing — unchanged</div></div>
+    <div class="swatch"><div class="chipx" style="background:#68B5FF"></div><div class="nm">CENTRAL_BANK</div><div class="hx">#68B5FF</div><div class="use">existing — unchanged</div></div>
+    <div class="swatch"><div class="chipx" style="background:#F2B33D"></div><div class="nm">POLICY_OPEC · INVENTORY</div><div class="hx">#F2B33D</div><div class="use">existing — unchanged</div></div>
+    <div class="swatch"><div class="chipx" style="background:#D86BFF"></div><div class="nm">SHIPPING_RATES</div><div class="hx">#D86BFF</div><div class="use">existing — unchanged</div></div>
+    <div class="swatch"><div class="chipx" style="background:#FF8A4C"></div><div class="nm">GEOPOLITICAL</div><div class="hx">#FF8A4C</div><div class="use">NEW backend emission — frontend channelMeta already ships this hex; closes the gap</div></div>
+  </div>
+</div>
+
+<div class="panel panel-pad" style="margin-top:12px">
+  <span class="plaque">CORE TOKENS — VERBATIM FROM tokens.css (GROK ADDS #FF8A4C ONLY)</span>
+  <div class="swatches" style="margin-top:10px">
+    <div class="swatch"><div class="chipx" style="background:#0b0d10"></div><div class="nm">--bg</div><div class="hx">#0B0D10</div><div class="use">console background</div></div>
+    <div class="swatch"><div class="chipx" style="background:#11141a"></div><div class="nm">--panel</div><div class="hx">#11141A</div><div class="use">panel surfaces</div></div>
+    <div class="swatch"><div class="chipx" style="background:#161a21"></div><div class="nm">--raised</div><div class="hx">#161A21</div><div class="use">strip tiles, hover</div></div>
+    <div class="swatch"><div class="chipx" style="background:#1b2029"></div><div class="nm">--raised-2</div><div class="hx">#1B2029</div><div class="use">empty tblocks, pills</div></div>
+    <div class="swatch"><div class="chipx" style="background:#232833"></div><div class="nm">--hair</div><div class="hx">#232833</div><div class="use">hairline borders</div></div>
+    <div class="swatch"><div class="chipx" style="background:#2e3542"></div><div class="nm">--hair-strong</div><div class="hx">#2E3542</div><div class="use">badge borders</div></div>
+    <div class="swatch"><div class="chipx" style="background:#e6e8eb"></div><div class="nm">--text</div><div class="hx">#E6E8EB</div><div class="use">headlines</div></div>
+    <div class="swatch"><div class="chipx" style="background:#8a93a3"></div><div class="nm">--muted / --t0</div><div class="hx">#8A93A3</div><div class="use">meta, L0 quiet</div></div>
+    <div class="swatch"><div class="chipx" style="background:#3ccfb4"></div><div class="nm">--calm / --pos</div><div class="hx">#3CCFB4</div><div class="use">de-escalation ↓, ok</div></div>
+    <div class="swatch"><div class="chipx" style="background:#f2b33d"></div><div class="nm">--anxiety / --t1</div><div class="hx">#F2B33D</div><div class="use">L1 posturing, rumor</div></div>
+    <div class="swatch"><div class="chipx" style="background:#ff8a4c"></div><div class="nm">--geo / --t2</div><div class="hx">#FF8A4C</div><div class="use">GEO channel, L2 standoff</div></div>
+    <div class="swatch"><div class="chipx" style="background:#ff4d4f"></div><div class="nm">--panic / --t3</div><div class="hx">#FF4D4F</div><div class="use">L3 hostilities, escalation ↑</div></div>
+    <div class="swatch"><div class="chipx" style="background:#d86bff"></div><div class="nm">--euphoria</div><div class="hx">#D86BFF</div><div class="use">accent badges (unused in GROK)</div></div>
+  </div>
+  <p class="note"><b>Type &amp; shape:</b> Inter Tight (sans) + JetBrains Mono (numerals/codes) · tabular-nums · radius 2px · hairline 1px borders · uppercase 9.5–10.5px labels @ 700–750 weight, 0.07–0.14em tracking · urgency/level meters are flat fills — no gradients.</p>
+</div>
+</div></body></html>

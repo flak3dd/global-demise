@@ -1,0 +1,2281 @@
+"""Async multi-commodity runtime engine for MacroSentiment Alpha v3.2."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import math
+from bisect import bisect_right
+from collections import deque
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from macrosentiment.api.schemas import (
+    BarPoint,
+    BreakerView,
+    ClusterView,
+    CommoditySnapshot,
+    ConflictsResponse,
+    EngineStatus,
+    EngineView,
+    EquityHistory,
+    EquityPoint,
+    EventLevel,
+    EventView,
+    FillView,
+    HypothesisView,
+    LedgerView,
+    NewsItemView,
+    OutlookView,
+    PortfolioView,
+    PositionView,
+    RegimeDetailView,
+    RollView,
+    StateSnapshot,
+    StatusMessage,
+    TickMessage,
+    TickPoint,
+    TradeView,
+    WorldSummaryView,
+)
+from macrosentiment.broker.futures_paper import (
+    ClosedFuturesTrade,
+    FuturesFill,
+    FuturesPaperBroker,
+    ParallelLedgerSuite,
+    RollRecord,
+    gate_increase,
+    stressed_margin,
+)
+from macrosentiment.config import STRATEGY_PROFILES, Settings, StrategyProfile
+from macrosentiment.core.commodity import (
+    SPECS,
+    UNIVERSE_ORDER,
+    ContractSpec,
+    exec_contract_code,
+    globex_session_active,
+    held_contract,
+    holidays_for_range,
+    in_roll_window,
+    roll_date,
+)
+from macrosentiment.core.features import (
+    CommodityBar,
+    CommodityFeatureEngine,
+    CommodityFeatures,
+    validate_commodity_bar,
+)
+from macrosentiment.core.outlook import OutlookInputs
+from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
+from macrosentiment.core.pit import scheduled_event_state
+from macrosentiment.core.regime import Regime, RegimeMachine, RegimeParams, quantile_remap_params
+from macrosentiment.core.risk import (
+    REGIME_MULTIPLIER,
+    BreakerState,
+    CircuitBreaker,
+    position_size,
+)
+from macrosentiment.core.sentiment_gate import GateReport, evaluate_sentiment
+from macrosentiment.core.signals import (
+    Action,
+    Candidate,
+    Episode,
+    EpisodeLocks,
+    EpisodeTracker,
+    HourlyAggregator,
+    Hypothesis,
+    SignalContext,
+    crowded_short,
+    decluster,
+    default_hypotheses,
+    fear_rising,
+)
+from macrosentiment.core.sizing_c import (
+    apply_timing,
+    check_min_account,
+    effective_n,
+    grain_gap_sigma,
+    m_fear,
+    min_equity_for_one_lot,
+    sector_corr_multiplier,
+    target_contracts_detailed,
+)
+from macrosentiment.data.commodities_feed import LiveCommodityFeed, RawPriceTick, SyntheticCommodityFeed
+from macrosentiment.data.sentiment_live import NarrativeClusterTracker, ScoredNewsItem
+from macrosentiment.store import Store
+from macrosentiment.world import WorldIntel
+
+log = logging.getLogger(__name__)
+ET = ZoneInfo("America/New_York")
+
+
+class EngineError(RuntimeError):
+    """Operator control error surfaced as HTTP 409."""
+
+
+class Hub:
+    """Fan-out pub/sub for WebSocket clients; slow consumers drop oldest frames."""
+
+    def __init__(self, queue_size: int = 256) -> None:
+        self._subs: set[asyncio.Queue[str]] = set()
+        self._qsize = queue_size
+
+    def subscribe(self) -> asyncio.Queue[str]:
+        q: asyncio.Queue[str] = asyncio.Queue(maxsize=self._qsize)
+        self._subs.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[str]) -> None:
+        self._subs.discard(q)
+
+    def publish(self, payload: str) -> None:
+        for q in list(self._subs):
+            if q.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    q.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(payload)
+
+
+def replace_tick_equity(tp: TickPoint, ts: datetime, equity: float) -> TickPoint:
+    return TickPoint(
+        ts=max(tp.ts, ts),
+        root=tp.root,
+        contract=tp.contract,
+        price=tp.price,
+        volume=tp.volume,
+        equity=equity,
+    )
+
+
+@dataclass
+class _CommoditySlot:
+    spec: ContractSpec
+    features: CommodityFeatureEngine
+    regime: RegimeMachine
+    panic_kind: PanicKindTracker = field(default_factory=PanicKindTracker)
+    panic_ep: EpisodeTracker = field(init=False)
+    euph_ep: EpisodeTracker = field(init=False)
+    cshort_ep: EpisodeTracker = field(init=False)
+    hours: HourlyAggregator = field(default_factory=HourlyAggregator)
+    f_vel_hist: deque[float] = field(default_factory=lambda: deque(maxlen=400))
+    g_hist: deque[float] = field(default_factory=lambda: deque(maxlen=400))
+    history: deque[BarPoint] = field(default_factory=lambda: deque(maxlen=600))
+    ticks: deque[TickPoint] = field(default_factory=lambda: deque(maxlen=2400))
+    daily_rets: deque[float] = field(default_factory=lambda: deque(maxlen=252))
+    last_bar: CommodityBar | None = None
+    last_feats: CommodityFeatures | None = None
+    live_price: float | None = None
+    live_ts: datetime | None = None
+    prev_day_close: float | None = None
+    last_rebalance_day: date | None = None
+    stale: bool = False
+    target_contracts: int = 0
+    fractional_target: float = 0.0
+    binding_cap: str = "flat_signal"
+    signals: GateReport | None = None  # latest pre-trade sentiment gate report
+    gate_block_sig: str = ""  # last emitted blocking set (event de-dup)
+
+    def __post_init__(self) -> None:
+        self.panic_ep = EpisodeTracker(self.spec.root, "panic")
+        self.euph_ep = EpisodeTracker(self.spec.root, "euphoria")
+        self.cshort_ep = EpisodeTracker(self.spec.root, "crowded_short")
+
+    def append_tick(self, tp: TickPoint) -> TickPoint | None:
+        """Append ``tp`` or update in place on matching ``ts``; ignore out-of-order older timestamps."""
+        if self.ticks and tp.ts == self.ticks[-1].ts:
+            self.ticks[-1] = tp
+            return tp
+        if not self.ticks or tp.ts > self.ticks[-1].ts:
+            self.ticks.append(tp)
+            return tp
+        return None
+
+
+def _apply_profile(cand: Candidate, prof: StrategyProfile) -> Candidate:
+    """Scale a tactical/overlay candidate by the strategy profile (balanced ⇒ identity)."""
+    if cand.action is Action.REDUCE:
+        return replace(cand, reduce_fraction=prof.trim_frac, max_cum_reduce=prof.trim_max_cum)
+    return replace(
+        cand,
+        k_stop=cand.k_stop * prof.tactical_k_stop_mult,
+        target_r=prof.tactical_target_r,
+        horizon=cand.horizon * prof.tactical_horizon_mult,
+        risk_frac=cand.risk_frac * prof.risk_mult,
+    )
+
+
+class Engine:
+    """MacroSentiment Alpha v3.2 multi-commodity engine."""
+
+    def __init__(self, settings: Settings, store: Store, hub: Hub | None = None) -> None:
+        self.settings = settings
+        self.store = store
+        self.hub = hub or Hub()
+        self.hol = holidays_for_range(2024, 2028)
+
+        self.status: EngineStatus = "warming"
+        self.selected_root: str = settings.selected_root if settings.selected_root in SPECS else "CL"
+        self.active_roots: set[str] = set(settings.active_roots)
+        self.bar_interval_s: float = settings.bar_interval_s
+        self.bars_processed: int = 0
+        self.market_time: datetime | None = None
+        self.data_fault: bool = False
+        self.provider_health: dict[str, str] = {}
+
+        t_init = datetime(2025, 1, 1, tzinfo=UTC)
+        self.slots: dict[str, _CommoditySlot] = {
+            root: _CommoditySlot(
+                spec=SPECS[root],
+                features=CommodityFeatureEngine(SPECS[root]),
+                regime=RegimeMachine(RegimeParams(), start=t_init),
+                history=deque(maxlen=settings.history_len),
+                ticks=deque(maxlen=settings.tick_history_len),
+            )
+            for root in UNIVERSE_ORDER
+        }
+
+        self.profile = settings.profile
+        self.broker = FuturesPaperBroker(
+            starting_equity=settings.starting_equity,
+            prefer_micro=settings.prefer_micro,
+            tbill_rate=settings.tbill_rate,
+            tactical_reserve_frac=self.profile.tactical_reserve_frac,
+            max_margin_frac=self.profile.max_margin_frac,
+            dir_k_stop=self.profile.dir_k_stop,
+            trail_atr_mult=self.profile.trail_atr_mult,
+        )
+        self.ledgers = ParallelLedgerSuite(
+            starting_equity=settings.starting_equity,
+            prefer_micro=settings.prefer_micro,
+            tbill_rate=settings.tbill_rate,
+        )
+        self.breaker = CircuitBreaker()
+        self.breaker.new_session(settings.starting_equity)
+        self._eq_20d: deque[float] = deque([settings.starting_equity], maxlen=20 * 78)
+        self._last_cme_session_date: date | None = None
+
+        self.locks = EpisodeLocks()
+        self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
+        self.news_tracker = NarrativeClusterTracker()
+
+        self.events: deque[EventView] = deque(maxlen=500)
+        self.trades: deque[TradeView] = deque(maxlen=500)
+        self.fills: deque[FillView] = deque(maxlen=1000)
+        self._fill_seq: int = 0
+        self._last_broadcast_fill_id: int = 0
+        self._last_broadcast_trade_cnt: int = 0
+        # Whole-run equity curve mirrored from the `equity` table (ts, account equity, twin-ledger equities).
+        # ~200k marks ≈ 2 years of live 5m bars; downsampled on read by `equity_history()`.
+        self.equity_curve: deque[tuple[datetime, float, dict[str, float]]] = deque(maxlen=200_000)
+        self.live_since: datetime | None = None
+        self._stop_flag = False
+
+        if settings.feed == "live":
+            self._live_feed: LiveCommodityFeed | None = LiveCommodityFeed(
+                tbill_rate=settings.tbill_rate,
+                eia_api_key=settings.eia_api_key,
+                news_tracker=self.news_tracker,
+            )
+            self._syn_feed: SyntheticCommodityFeed | None = None
+        else:
+            self._live_feed = None
+            self._syn_feed = SyntheticCommodityFeed(seed=settings.seed, tbill_rate=settings.tbill_rate)
+            self.news_tracker = self._syn_feed.news_tracker
+
+        # GROK World: CFR conflicts, the conflict trading channel (capped PIT ΔF on fear) and the outlook log.
+        world_db = settings.world_db_path or (Path(settings.db_path).parent / "world_intel.sqlite3")
+        self.world = WorldIntel(
+            world_db,
+            feed=settings.feed,
+            conflict_trading=settings.conflict_trading_enabled,
+            conflict_weight=settings.conflict_weight,
+        )
+        self._world_task: asyncio.Task[None] | None = None
+        self._warmup_fut: asyncio.Future[None] | None = None
+
+        self.store.start_run(
+            {
+                "version": "3.2.0",
+                "feed": settings.feed,
+                "starting_equity": settings.starting_equity,
+                "active_roots": sorted(self.active_roots),
+                "prefer_micro": settings.prefer_micro,
+                "strategy_profile": settings.strategy_profile,
+                "profile": settings.profile.as_dict(),
+                "sigma_target_eff": settings.eff_sigma_target,
+                "book_risk_frac_eff": settings.eff_book_risk_frac,
+            }
+        )
+
+    # ---- Logging & Persistence Helpers -----------------------------------------------------
+
+    def _emit_event(
+        self,
+        ts: datetime,
+        kind: str,
+        level: EventLevel,
+        message: str,
+        data: dict[str, Any] | None = None,
+    ) -> EventView:
+        payload = data or {}
+        eid = self.store.add_event(ts.isoformat(), kind, level, message, payload)
+        ev = EventView(id=eid, ts=ts, kind=kind, level=level, message=message, data=payload)
+        self.events.append(ev)
+        return ev
+
+    def _append_fill_view(
+        self,
+        f: FuturesFill,
+        *,
+        pos_qty_after: int | None = None,
+    ) -> FillView:
+        self._fill_seq += 1
+        if pos_qty_after is None:
+            pos = self.broker.positions.get(f"{f.sleeve}:{f.root}")
+            pos_qty_after = pos.qty if pos is not None else 0
+        clean_reason = f.reason.split(" |sig ", 1)[0]
+        fv = FillView(
+            id=self._fill_seq,
+            ts=f.ts,
+            root=f.root,
+            exec_symbol=f.exec_symbol,
+            contract=f.contract,
+            sleeve=f.sleeve,
+            hypothesis=f.hypothesis,
+            side="BUY" if f.qty > 0 else "SELL",
+            qty=f.qty,
+            pos_qty_after=pos_qty_after,
+            price=round(f.price, 4),
+            commission=round(f.commission, 2),
+            slippage_pts=round(f.slippage_pts, 5),
+            realized_pnl=round(f.realized_pnl, 2),
+            reason=clean_reason,
+        )
+        self.fills.append(fv)
+        return fv
+
+    def _record_fill(
+        self,
+        f: FuturesFill,
+        signals: GateReport | None = None,
+        *,
+        pos_qty_after: int | None = None,
+    ) -> FillView:
+        """Persist a fill; risk-increasing fills carry the sentiment inputs considered (``|sig ...``)."""
+        reason = f.reason if signals is None else f"{f.reason} |sig {signals.summary()}"
+        self.store.add_fill(
+            ts=f.ts.isoformat(),
+            symbol=f.exec_symbol,
+            contract=f.contract,
+            sleeve=f.sleeve,
+            qty=f.qty,
+            price=f.price,
+            commission=f.commission,
+            reason=reason,
+            tag=f.hypothesis,
+        )
+        return self._append_fill_view(f, pos_qty_after=pos_qty_after)
+
+    # ---- Pre-trade sentiment gate ----------------------------------------------------------
+
+    def _sentiment_report(self, slot: _CommoditySlot) -> GateReport | None:
+        bar, feats = slot.last_bar, slot.last_feats
+        if bar is None or feats is None:
+            return None
+        live_feed = self._live_feed is not None
+        conflict_on = live_feed and self.settings.conflicts_enabled and self.world.channel.enabled
+        c_asof: datetime | None = None
+        c_val: float | None = None
+        if conflict_on:
+            try:
+                cc = self.world.channel.contribution(slot.spec.root, bar.ts)
+                c_asof, c_val = cc.as_of, cc.delta_f
+            except Exception:
+                log.exception("conflict channel read failed (gate treats it as missing)")
+        return evaluate_sentiment(
+            slot.spec.root,
+            bar,
+            feats,
+            slot.regime.state.value,
+            live=self.live_since is not None,
+            now=datetime.now(UTC) if live_feed else None,
+            news_ok_at=self._live_feed.last_news_ok if self._live_feed is not None else None,
+            news_live_source=live_feed,
+            conflict_enabled=conflict_on,
+            conflict_asof=c_asof,
+            conflict_value=c_val,
+        )
+
+    def _gate_entry(self, slot: _CommoditySlot, ts: datetime, what: str) -> GateReport | None:
+        """Fresh report for a NEW-risk decision; returns None (and logs once per change) when blocked."""
+        rep = self._sentiment_report(slot)
+        slot.signals = rep
+        if rep is None:
+            return None
+        if rep.ok:
+            slot.gate_block_sig = ""
+            return rep
+        sig = ",".join(rep.blocking)
+        if sig != slot.gate_block_sig:
+            slot.gate_block_sig = sig
+            self._emit_event(
+                ts,
+                "sentiment_gate",
+                "warn",
+                f"{slot.spec.root}: new {what} entry blocked — sentiment inputs not fresh: {sig}",
+                {"root": slot.spec.root, "blocking": rep.blocking, "signals": rep.as_dict()},
+            )
+        return None
+
+    def _record_closed_trades(self, prev_len: int) -> list[TradeView]:
+        added: list[TradeView] = []
+        for tr in self.broker.closed_trades[prev_len:]:
+            tv = self._to_trade_view(tr)
+            self.trades.append(tv)
+            self.store.add_trade(tv.model_dump(mode="json"))
+            added.append(tv)
+        return added
+
+    @staticmethod
+    def _to_trade_view(tr: ClosedFuturesTrade) -> TradeView:
+        return TradeView(
+            id=tr.id,
+            root=tr.root,
+            exec_symbol=tr.exec_symbol,
+            contract=tr.contract,
+            sleeve=tr.sleeve,
+            hypothesis=tr.hypothesis,
+            side=tr.side,
+            qty=tr.qty,
+            entry_ts=tr.entry_ts,
+            exit_ts=tr.exit_ts,
+            entry_price=tr.entry_price,
+            exit_price=tr.exit_price,
+            gross_pnl=round(tr.gross_pnl, 2),
+            fees=round(tr.fees, 2),
+            net_pnl=round(tr.net_pnl, 2),
+            exit_reason=tr.exit_reason,
+        )
+
+    def _record_roll(self, r: RollRecord) -> None:
+        self.store.add_roll(
+            ts=r.ts.isoformat(),
+            root=r.root,
+            from_contract=r.from_contract,
+            to_contract=r.to_contract,
+            qty=r.qty,
+            state=r.state,
+            data=asdict(r),
+        )
+        if self.broker.fills and self.broker.fills[-1].hypothesis == "ROLL":
+            self._append_fill_view(self.broker.fills[-1], pos_qty_after=r.qty)
+
+    # ---- Cross-Commodity Portfolio Correlation & Breadth -----------------------------------
+
+    def _avg_pairwise_corr(self) -> float:
+        active = [r for r in UNIVERSE_ORDER if r in self.active_roots and len(self.slots[r].daily_rets) >= 20]
+        if len(active) < 2:
+            return 0.25
+        corrs: list[float] = []
+        for i, r1 in enumerate(active):
+            for r2 in active[i + 1 :]:
+                a = list(self.slots[r1].daily_rets)
+                b = list(self.slots[r2].daily_rets)
+                n = min(len(a), len(b))
+                if n < 15:
+                    continue
+                xa, xb = a[-n:], b[-n:]
+                ma, mb = sum(xa) / n, sum(xb) / n
+                va = sum((v - ma) ** 2 for v in xa)
+                vb = sum((v - mb) ** 2 for v in xb)
+                if va > 1e-12 and vb > 1e-12:
+                    cov = sum((u - ma) * (v - mb) for u, v in zip(xa, xb, strict=False))
+                    corrs.append(cov / math.sqrt(va * vb))
+        return sum(corrs) / len(corrs) if corrs else 0.25
+
+    def _regimes_map(self) -> dict[str, Regime]:
+        return {r: self.slots[r].regime.state for r in UNIVERSE_ORDER}
+
+    def _stress_breadth(self) -> float:
+        stressed = sum(1 for s in self.slots.values() if s.regime.state in (Regime.ANXIETY, Regime.PANIC))
+        return stressed / len(self.slots)
+
+    # ---- Warm-up & Quantile Threshold Calibration (§3.2) -----------------------------------
+
+    def _sync_conflicts(self) -> None:
+        try:
+            self.world.sync_channel()
+        except Exception:
+            log.exception("conflict channel sync failed (keeping previous observations)")
+
+    def _conflict_add(self, root: str, ts: datetime) -> float:
+        """Conflict channel ΔF for ``root`` at bar time ``ts`` (point-in-time; 0.0 when disabled/no data)."""
+        try:
+            return self.world.channel.fear_add(root, ts)
+        except Exception:  # fail-safe: a broken conflict cache must never stop trading or inflate fear
+            log.exception("conflict channel read failed (ΔF=0)")
+            return 0.0
+
+    def warmup(self) -> None:
+        self._sync_conflicts()
+        if self._live_feed is not None:
+            bundle = self._live_feed.warmup_universe(self.settings.warmup_days)
+        else:
+            assert self._syn_feed is not None
+            bundle = self._syn_feed.warmup_universe(min(self.settings.warmup_days, 90))
+
+        self.provider_health = dict(bundle.provider_health)
+        for rec in bundle.pit_records[:400]:
+            self.store.add_pit_record(
+                series=rec.series,
+                event_ts=rec.event_ts.isoformat(),
+                publish_ts=rec.publish_ts.isoformat(),
+                available_ts=rec.available_ts.isoformat(),
+                value=rec.value,
+                vintage=rec.vintage,
+                source="cftc_socrata",
+            )
+        for ni in bundle.news_items:
+            self._persist_news(ni)
+
+        now_ts = datetime.now(UTC)
+        seed_daily_by_day: dict[date, dict[str, CommodityBar]] = {}
+        intra_by_root: dict[str, list[CommodityBar]] = {}
+
+        for root in UNIVERSE_ORDER:
+            slot = self.slots[root]
+            bars = bundle.bars_by_root.get(root, [])
+            if not bars:
+                slot.stale = True
+                continue
+
+            # Split daily warm-up bars vs recent 5m bars; reserve final <=15 daily sessions for causal pilot seed
+            daily_bars = [b for b in bars if b.bar_of_day == 77 and b.session_close]
+            intra_bars = [b for b in bars if not (b.bar_of_day == 77 and b.session_close)]
+            if not intra_bars and daily_bars:
+                intra_bars = daily_bars[-30:]
+                daily_bars = daily_bars[:-30]
+
+            seed_n = min(15, max(0, len(daily_bars) - 85))
+            cal_daily = daily_bars[:-seed_n] if seed_n > 0 else daily_bars
+            seed_daily = daily_bars[-seed_n:] if seed_n > 0 else []
+
+            for b in cal_daily:
+                feats = slot.features.update(b, self._conflict_add(root, b.ts))
+                slot.hours.update(b, feats.g_tilde)
+                slot.last_bar = b
+                slot.last_feats = feats
+                slot.prev_day_close = b.close
+                if b.held_ret_1d is not None and math.isfinite(bar_ret := b.held_ret_1d):
+                    slot.daily_rets.append(bar_ret)
+
+            # Mechanical per-commodity quantile re-mapping on strictly prior history (§3.2)
+            remapped = quantile_remap_params(
+                slot.features.f_tilde_history,
+                slot.features.f_raw_history,
+                slot.features.f_vel_history,
+                slot.features.g_tilde_history,
+                min_obs=80,
+            )
+            first_post = seed_daily[0].ts if seed_daily else (intra_bars[0].ts if intra_bars else bars[-1].ts)
+            slot.regime = RegimeMachine(remapped, start=first_post, initial_state=Regime.CALM)
+            self.store.add_trial(
+                ts=now_ts.isoformat(),
+                phase="v3.2_pilot_init",
+                category="quantile_remap",
+                commodity=root,
+                params=asdict(remapped),
+            )
+
+            for b in seed_daily:
+                seed_daily_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b
+            intra_by_root[root] = intra_bars
+
+        # Step causal post-calibration daily settlements (captures live rolls + parallel twin ledger drift)
+        for d_key in sorted(seed_daily_by_day):
+            day_slice = {r: [b] for r, b in seed_daily_by_day[d_key].items()}
+            self.step_bars(day_slice, broadcast=False, commit=False)
+
+        # Step recent 5m Globex bars chronologically across the universe so intraday marks & equity align
+        ts_buckets: dict[datetime, dict[str, list[CommodityBar]]] = {}
+        for root, ibars in intra_by_root.items():
+            for b in ibars:
+                ts_buckets.setdefault(b.ts, {}).setdefault(root, []).append(b)
+        for ts_step in sorted(ts_buckets):
+            self.step_bars(ts_buckets[ts_step], broadcast=False, commit=False)
+
+        # Ensure initial allocation if warmup_days < 85 (e.g. short synthetic test runs)
+        if self.market_time is not None:
+            if not seed_daily_by_day:
+                self._rebalance_universe(self.market_time, reason="pilot_initial_allocation")
+                self._record_current_equity_point(self.market_time)
+            self._seed_warmup_ticks(bundle.ticks_by_root)
+            active_str = ", ".join(sorted(self.active_roots))
+            self._emit_event(
+                self.market_time,
+                "warmup_complete",
+                "info",
+                f"v3.2 universe warm ({len(UNIVERSE_ORDER)} markets; active pilot: {active_str})",
+                {"feed": self.settings.feed, "equity": round(self.broker.equity(), 2)},
+            )
+            self.store.commit()
+
+        self._last_broadcast_fill_id = self.fills[-1].id if self.fills else 0
+        self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
+        self.live_since = self.market_time
+        self.status = "running" if self.settings.autostart else "paused"
+
+    def _seed_warmup_ticks(self, ticks_by_root: dict[str, list[RawPriceTick]]) -> None:
+        """Populate per-market ``slot.ticks`` from 1m / sub-bar warm-up ticks aligned to ``equity_curve``."""
+        if not ticks_by_root:
+            return
+        eq_pts = list(self.equity_curve)
+        eq_ts = [pt[0] for pt in eq_pts]
+        eq_vals = [pt[1] for pt in eq_pts]
+        default_eq = round(self.broker.equity(), 2)
+
+        def _interp_eq(ts: datetime) -> float:
+            if not eq_ts:
+                return default_eq
+            idx = bisect_right(eq_ts, ts)
+            if idx <= 0:
+                return eq_vals[0]
+            if idx >= len(eq_ts):
+                return eq_vals[-1]
+            t0, e0 = eq_ts[idx - 1], eq_vals[idx - 1]
+            t1, e1 = eq_ts[idx], eq_vals[idx]
+            span = (t1 - t0).total_seconds()
+            if 0.0 < span <= 900.0:
+                w = (ts - t0).total_seconds() / span
+                return round(e0 + (e1 - e0) * w, 2)
+            return e0
+
+        for root, raw_ticks in ticks_by_root.items():
+            if not raw_ticks or root not in self.slots:
+                continue
+            slot = self.slots[root]
+            first_ts = raw_ticks[0].ts
+            prior = [tp for tp in slot.ticks if tp.ts < first_ts]
+            slot.ticks.clear()
+            for tp_old in prior:
+                slot.append_tick(tp_old)
+
+            last_b = slot.last_bar
+            pos_dir = self.broker.positions.get(f"direction:{root}")
+            pos_tac = self.broker.positions.get(f"tactical:{root}")
+            net_qty = (pos_dir.qty if pos_dir else 0) + (pos_tac.qty if pos_tac else 0)
+            pv = slot.spec.exec_point_value(self.settings.prefer_micro)
+
+            for rt in raw_ticks:
+                eq_t = _interp_eq(rt.ts)
+                if last_b is not None and rt.ts > last_b.ts and net_qty != 0:
+                    eq_t = round(eq_t + (rt.price - last_b.close) * net_qty * pv, 2)
+                slot.append_tick(
+                    TickPoint(
+                        ts=rt.ts,
+                        root=root,
+                        contract=rt.contract,
+                        price=round(rt.price, 5),
+                        volume=round(rt.volume, 2),
+                        equity=eq_t,
+                    )
+                )
+
+            tail = raw_ticks[-1]
+            if last_b is not None and tail.ts > last_b.ts:
+                slot.live_price = tail.price
+                slot.live_ts = tail.ts
+                spread2 = last_b.f2 - last_b.close
+                for key_p in (f"direction:{root}", f"tactical:{root}"):
+                    p_open = self.broker.positions.get(key_p)
+                    if p_open is None or p_open.limit_locked:
+                        continue
+                    if p_open.contract == tail.contract:
+                        p_open.mark_price = tail.price
+                    elif p_open.contract == last_b.second_contract:
+                        p_open.mark_price = tail.price + spread2
+                if self.market_time is None or tail.ts > self.market_time:
+                    self.market_time = tail.ts
+                self._record_current_equity_point(self.market_time)
+
+    def _persist_news(self, ni: ScoredNewsItem) -> None:
+        self.store.add_news_item(
+            item_id=ni.item_id,
+            publish_ts=ni.publish_ts.isoformat(),
+            available_ts=ni.available_ts.isoformat(),
+            source=ni.source,
+            headline=ni.headline,
+            channel=ni.channel,
+            commodities=list(ni.commodities),
+            urgency=ni.urgency,
+            cluster_id=ni.cluster_id,
+            data={
+                "item_id": ni.item_id,
+                "source": ni.source,
+                "tier1": ni.tier1,
+                "publish_ts": ni.publish_ts.isoformat(),
+                "headline": ni.headline,
+                "channel": ni.channel,
+                "commodities": list(ni.commodities),
+                "fear_pressure": ni.fear_pressure,
+                "price_direction": ni.price_direction,
+                "urgency": ni.urgency,
+                "is_rumor": ni.is_rumor,
+                "is_retraction": ni.is_retraction,
+                "cluster_id": ni.cluster_id,
+            },
+        )
+
+    # ---- Daily Direction-Book Rebalance (H5 Carry + H6 Trend) ------------------------------
+
+    def _compute_root_target(
+        self, root: str, equity: float, n_eff_val: float, regimes: dict[str, Regime]
+    ) -> tuple[int, float, str, float, float]:
+        """Compute ``(timed_contracts, raw_fractional, binding_cap, m_corr, m_event)`` for ``root``."""
+        slot = self.slots[root]
+        feats = slot.last_feats
+        bar = slot.last_bar
+        if feats is None or bar is None:
+            return 0, 0.0, "warming_up", 1.0, 1.0
+
+        spec = slot.spec
+        ev_state = scheduled_event_state(root, bar.ts, self.hol)
+        sector_peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
+        m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
+        m_reg = REGIME_MULTIPLIER[slot.regime.state]
+        m_cb = self.breaker.risk_scale()
+        mf = m_fear(feats.f_tilde)
+
+        carry_on = self.hypotheses["H5"].enabled
+        trend_on = self.hypotheses["H6"].enabled
+        if carry_on and trend_on:
+            d_eff = feats.direction
+        elif carry_on:
+            d_eff = max(-1.0, min(1.0, feats.carry_comp))
+        elif trend_on:
+            d_eff = max(-1.0, min(1.0, feats.trend_comp))
+        else:
+            d_eff = 0.0
+
+        if root not in self.active_roots:
+            return 0, 0.0, "watch_only", m_corr, ev_state.m_event
+
+        atr = feats.atr_1d or max(bar.close * 0.018, spec.tick * 10)
+        pv = spec.exec_point_value(self.settings.prefer_micro)
+        mpc = stressed_margin(spec, slot.regime.state, self.settings.prefer_micro)
+        margin_avail = self.broker.margin_free_for_book(regimes, exclude_root=root)
+        gap_sig = grain_gap_sigma(spec, atr)
+        hold_qty = 0
+        if self.profile.hold_frac is not None:
+            cur0 = self.broker.direction_position(root)
+            pos0 = self.broker.positions.get(f"direction:{root}")
+            tr0 = pos0.trimmed_qty if pos0 is not None else 0
+            hold_qty = cur0 + tr0 if cur0 != 0 else 0  # pre-trim size (signed trims are re-applied below)
+
+        px_live = self._mark_price_for(root)
+        px = px_live if px_live > 0 else bar.close
+
+        whole, frac, binding = target_contracts_detailed(
+            equity=equity,
+            direction=d_eff,
+            sigma_target_ann=self.settings.eff_sigma_target,
+            sigma_fc_ann=max(feats.vol_fc_ann, 0.05),
+            price=px,
+            point_value=pv,
+            n_eff=n_eff_val,
+            stop_atr=atr,
+            k_stop=self.profile.dir_k_stop,
+            daily_atr=atr,
+            risk_frac=self.settings.eff_book_risk_frac,
+            margin_per_contract=mpc,
+            margin_available=margin_avail,
+            m_fear_c=mf,
+            m_regime=m_reg,
+            m_cb=m_cb,
+            m_corr=m_corr,
+            m_event=ev_state.m_event,
+            max_gap_loss_frac=self.profile.max_gap_loss_frac,
+            gap_sigma=gap_sig,
+            min_lot_frac=self.profile.min_lot_frac,
+            hold_qty=hold_qty,
+            hold_frac=self.profile.hold_frac,
+        )
+
+        # Enforce §7.2 gross notional <= 3x equity
+        other_notional = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
+        max_notional_rem = max(0.0, 3.0 * equity - other_notional)
+        if px > 0 and abs(whole) * px * pv > max_notional_rem:
+            cap_n = math.floor(max_notional_rem / (px * pv))
+            whole = cap_n if whole > 0 else -cap_n
+            binding = "gross_notional_3x_cap"
+
+        cur_pos = self.broker.direction_position(root)
+        pos_obj = self.broker.positions.get(f"direction:{root}")
+        active_trim = pos_obj.trimmed_qty if pos_obj is not None else 0
+        adjusted_whole = whole - active_trim if (whole != 0 and (whole > 0) == (cur_pos >= 0)) else whole
+        if self.profile.entry_threshold > 0.0 and abs(d_eff) < self.profile.entry_threshold:
+            gated = int(gate_increase(float(cur_pos), float(adjusted_whole), False))
+            if gated != adjusted_whole:
+                adjusted_whole = gated
+                binding = f"entry_threshold |D|<{self.profile.entry_threshold:g}"
+        timed = apply_timing(
+            cur_pos, adjusted_whole, fear_rising(feats, slot.regime.p), band=self.profile.rebalance_band
+        )
+        if timed != adjusted_whole and fear_rising(feats, slot.regime.p):
+            binding = "fear_rising_timing_gate"
+
+        return timed, frac, binding, m_corr, ev_state.m_event
+
+    def _rebalance_universe(self, ts: datetime, reason: str = "daily_settlement_rebalance") -> list[TradeView]:
+        self.broker.accrue_daily_tbill()
+        eq = self.broker.equity()
+        regimes = self._regimes_map()
+        active_tuple = tuple(r for r in UNIVERSE_ORDER if r in self.active_roots)
+        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_tuple))
+
+        prev_closed = len(self.broker.closed_trades)
+        closed_for_prob = 0
+        prices_map: dict[str, float] = {}
+        contracts_map: dict[str, str] = {}
+        dirs_map: dict[str, float] = {}
+        rv_map: dict[str, float] = {}
+        vfc_map: dict[str, float] = {}
+        ft_map: dict[str, float] = {}
+        fr_map: dict[str, bool] = {}
+        atr_map: dict[str, float] = {}
+        mcorr_map: dict[str, float] = {}
+        mev_map: dict[str, float] = {}
+        entry_ok_map: dict[str, bool] = {}
+
+        for root in UNIVERSE_ORDER:
+            slot = self.slots[root]
+            if slot.last_bar is None or slot.last_feats is None:
+                continue
+            b, feats = slot.last_bar, slot.last_feats
+            timed, frac, binding, m_corr, m_ev = self._compute_root_target(root, eq, n_eff_val, regimes)
+            slot.target_contracts = timed
+            slot.fractional_target = round(frac, 3)
+            slot.binding_cap = binding
+
+            prices_map[root] = b.close
+            contracts_map[root] = b.held_contract
+            dirs_map[root] = feats.direction
+            rv_map[root] = feats.rv_ewma_ann
+            vfc_map[root] = feats.vol_fc_ann
+            ft_map[root] = feats.f_tilde
+            fr_map[root] = fear_rising(feats, slot.regime.p)
+            atr_map[root] = feats.atr_1d or max(b.close * 0.018, slot.spec.tick * 10)
+            mcorr_map[root] = m_corr
+            mev_map[root] = m_ev
+            rep_now = self._sentiment_report(slot)
+            slot.signals = rep_now
+            entry_ok_map[root] = rep_now is None or rep_now.ok
+
+            cur_qty = self.broker.direction_position(root)
+            if timed == cur_qty:
+                continue
+
+            # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker gates
+            increasing = abs(timed) > abs(cur_qty) or (timed != 0 and cur_qty != 0 and (timed > 0) != (cur_qty > 0))
+            d_et = b.ts.astimezone(ET).date()
+            roll_blk = in_roll_window(slot.spec, d_et, hol=self.hol)
+            ev_blk = scheduled_event_state(root, b.ts, self.hol).blackout
+            sig_rep: GateReport | None = None
+            if increasing:
+                if not self.breaker.record_opportunity():
+                    continue
+                if slot.stale or roll_blk or ev_blk:
+                    continue
+                sig_rep = self._gate_entry(slot, ts, "direction")
+                if sig_rep is None:  # sentiment gate: keep the risk-reducing part only
+                    timed = int(gate_increase(float(cur_qty), float(timed), False))
+                    slot.target_contracts = timed
+                    slot.binding_cap = "sentiment_gate"
+                    if timed == cur_qty:
+                        continue
+
+            prev_fills_len = len(self.broker.fills)
+            fill, c_cnt = self.broker.rebalance_direction_book(
+                ts=ts,
+                root=root,
+                contract=b.held_contract,
+                target_qty=timed,
+                ref_price=b.close,
+                atr_1d=atr_map[root],
+                regime=slot.regime.state,
+                limit_locked=b.limit_locked,
+                reason=reason,
+            )
+            closed_for_prob += c_cnt
+            if fill is not None:
+                if len(self.broker.fills) - prev_fills_len >= 2:
+                    self._record_fill(self.broker.fills[prev_fills_len], None, pos_qty_after=0)
+                self._record_fill(fill, sig_rep, pos_qty_after=timed)
+                self._emit_event(
+                    ts,
+                    "direction_rebalance",
+                    "trade",
+                    f"{fill.exec_symbol} ({fill.contract}) {fill.qty:+d} @ {fill.price:g} "
+                    f"[D={feats.direction:+.2f}, M_fear={m_fear(feats.f_tilde):.2f}, cap={binding}]",
+                    {
+                        "root": root,
+                        "contract": fill.contract,
+                        "qty": fill.qty,
+                        "price": fill.price,
+                        "direction": round(feats.direction, 3),
+                        "binding": binding,
+                        "signals": sig_rep.as_dict() if sig_rep is not None else None,
+                    },
+                )
+            slot.last_rebalance_day = d_et
+
+        # Update all 5 parallel twin ledgers + fractional shadow ledger on identical prices!
+        if active_tuple:
+            self.ledgers.on_daily_settlement(
+                active_roots=active_tuple,
+                prices=prices_map,
+                contracts=contracts_map,
+                directions=dirs_map,
+                rv_anns=rv_map,
+                vol_fc_anns=vfc_map,
+                f_tildes=ft_map,
+                fear_risings=fr_map,
+                atr_1ds=atr_map,
+                regimes=regimes,
+                m_cb=self.breaker.risk_scale(),
+                m_corrs=mcorr_map,
+                m_events=mev_map,
+                n_eff=n_eff_val,
+                sigma_target=self.settings.eff_sigma_target,
+                book_risk_frac=self.settings.eff_book_risk_frac,
+                base_sigma_target=self.settings.sigma_target_ann,
+                base_book_risk_frac=self.settings.book_risk_frac,
+                entry_ok=entry_ok_map,
+            )
+
+        if closed_for_prob > 0:
+            self._update_breaker(ts, trades_closed=closed_for_prob)
+        return self._record_closed_trades(prev_closed)
+
+    def _update_breaker(self, ts: datetime, trades_closed: int = 0) -> None:
+        eq = self.broker.equity()
+        et_now = ts.astimezone(ET)
+        cme_day = et_now.date() if et_now.hour < 18 else date.fromordinal(et_now.date().toordinal() + 1)
+        if self._last_cme_session_date != cme_day:
+            self.breaker.new_session(eq)
+            self._last_cme_session_date = cme_day
+
+        self._eq_20d.append(eq)
+        peak_20d = max(self._eq_20d) if self._eq_20d else eq
+        any_panic = any(s.regime.state is Regime.PANIC for s in self.slots.values())
+        prev_state = self.breaker.state
+        prev_daily = self.breaker.daily_stopped
+        new_state = self.breaker.update(ts, eq, peak_20d, in_panic=any_panic, trades_closed=trades_closed)
+        if new_state != prev_state or (self.breaker.daily_stopped and not prev_daily):
+            msg = f"Circuit breaker: {prev_state.value} -> {new_state.value}" + (
+                " (2% CME daily loss stop tripped)" if self.breaker.daily_stopped else ""
+            )
+            self._emit_event(
+                ts,
+                "breaker_transition",
+                "warn" if new_state is not BreakerState.LOCKED else "error",
+                msg,
+                {"state": new_state.value, "equity": round(eq, 2)},
+            )
+
+    # ---- Bar Processing Step ---------------------------------------------------------------
+
+    def step_bars(
+        self,
+        bars_by_root: dict[str, list[CommodityBar]],
+        new_news: list[ScoredNewsItem] | None = None,
+        *,
+        broadcast: bool = True,
+        commit: bool = True,
+    ) -> None:
+        events_before = len(self.events)
+        fills_before_id = self.fills[-1].id if self.fills else 0
+        new_trades: list[TradeView] = []
+        tick_bars: dict[str, BarPoint] = {}
+        bar_vols: dict[str, float] = {}
+        self._sync_conflicts()
+
+        if new_news:
+            for ni in new_news:
+                self._persist_news(ni)
+                if ni.urgency >= 0.60:
+                    self._emit_event(
+                        ni.available_ts,
+                        "news_wire",
+                        "info" if ni.urgency < 0.80 else "warn",
+                        f"[{ni.source}] {ni.channel} ({','.join(ni.commodities)}): {ni.headline[:110]}",
+                        {"cluster_id": ni.cluster_id, "urgency": ni.urgency},
+                    )
+                # §8.1 Event-driven fast shock override for high-urgency Tier-1 arrivals
+                if ni.tier1 and ni.urgency >= 0.80:
+                    for r_hit in ni.commodities:
+                        slot_h = self.slots.get(r_hit)
+                        if slot_h and slot_h.last_feats:
+                            shock_f = slot_h.last_feats.f + ni.fear_pressure.get(r_hit, 0.0) * 1.5
+                            _, tr = slot_h.regime.on_item(
+                                ni.available_ts,
+                                shock_f,
+                                max(slot_h.last_feats.f_vel, 1.6),
+                                slot_h.last_feats.structural_stress,
+                            )
+                            if tr is not None:
+                                self._emit_event(
+                                    ni.available_ts,
+                                    "regime_transition",
+                                    "warn",
+                                    f"{r_hit} immediate event shock: {tr.prev.value} -> {tr.curr.value} ({tr.rule})",
+                                    {"root": r_hit, "rule": tr.rule},
+                                )
+
+        settlement_triggered = False
+        latest_ts = self.market_time
+
+        for root in UNIVERSE_ORDER:
+            slot = self.slots[root]
+            for bar in bars_by_root.get(root, []):
+                faults = validate_commodity_bar(bar)
+                if faults:
+                    slot.stale = True
+                    self.data_fault = True
+                    self._emit_event(
+                        bar.ts,
+                        "data_fault",
+                        "error",
+                        f"{root} bar validation failed ({', '.join(faults)}); {root} entries frozen.",
+                        {"root": root, "faults": faults},
+                    )
+                    continue
+                slot.stale = False
+
+                # 1. Execute calendar-spread roll BEFORE marking if held contract rolled (§8 item 3)
+                pos_dir = self.broker.positions.get(f"direction:{root}")
+                if pos_dir is not None and pos_dir.contract != bar.held_contract:
+                    atr_r = (
+                        slot.last_feats.atr_1d
+                        if (slot.last_feats and slot.last_feats.atr_1d)
+                        else max(bar.close * 0.018, slot.spec.tick * 10)
+                    )
+                    roll_rec = self.broker.execute_calendar_roll(
+                        ts=bar.ts,
+                        root=root,
+                        to_contract=bar.held_contract,
+                        near_price=pos_dir.mark_price,
+                        far_price=bar.open,
+                        atr_1d=atr_r,
+                    )
+                    if roll_rec is not None:
+                        self._record_roll(roll_rec)
+                        self._emit_event(
+                            bar.ts,
+                            "contract_roll",
+                            "trade",
+                            f"Calendar roll {roll_rec.exec_symbol}: {roll_rec.from_contract} -> {roll_rec.to_contract} "
+                            f"({roll_rec.qty:+d} lots, cost ${roll_rec.roll_cost_usd:.2f})",
+                            asdict(roll_rec),
+                        )
+
+                # 2. Mark positions & trigger protective stops / 2R targets / retractions
+                prev_closed = len(self.broker.closed_trades)
+                fills, closed_prob = self.broker.on_bar_mark_and_stops(
+                    ts=bar.ts,
+                    root=root,
+                    contract=bar.held_contract,
+                    open_px=bar.open,
+                    high_px=bar.high,
+                    low_px=bar.low,
+                    close_px=bar.close,
+                    regime=slot.regime.state,
+                    limit_locked=bar.limit_locked,
+                    retracted_clusters=self.news_tracker.retracted_clusters,
+                    conflicted_episodes=slot.panic_kind.conflicts,
+                )
+                for fl in fills:
+                    self._record_fill(fl)
+                    if "stop" in fl.reason:
+                        self.locks.start_cooldown(fl.hypothesis, root, bar.ts)
+                    self._emit_event(
+                        bar.ts,
+                        "protective_exit",
+                        "trade",
+                        f"{fl.exec_symbol} ({fl.contract}) exit {fl.qty:+d} @ {fl.price:g} "
+                        f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
+                        {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
+                    )
+                new_trades.extend(self._record_closed_trades(prev_closed))
+
+                # 3. Update feature engine (+ conflict channel ΔF on F), 1h Panama aggregator, and RegimeMachine
+                feats = slot.features.update(bar, self._conflict_add(root, bar.ts))
+                slot.hours.update(bar, feats.g_tilde)
+                slot.f_vel_hist.append(feats.f_vel)
+                slot.g_hist.append(feats.g_tilde)
+                if bar.session_close:
+                    slot.prev_day_close = bar.close
+                    if bar.held_ret_1d is not None and math.isfinite(bar.held_ret_1d):
+                        slot.daily_rets.append(bar.held_ret_1d)
+
+                prev_reg = slot.regime.state
+                curr_reg, tr = slot.regime.update(
+                    bar.ts,
+                    feats.f_tilde,
+                    feats.f_vel,
+                    feats.g_tilde,
+                    feats.structural_stress,
+                    f_unsmoothed=feats.f,
+                    active=bar.active_session,
+                )
+                if tr is not None:
+                    if curr_reg is Regime.PANIC and prev_reg is not Regime.PANIC:
+                        slot.features.reset_panic_episode_spread()
+                    self._emit_event(
+                        bar.ts,
+                        "regime_transition",
+                        "warn" if curr_reg in (Regime.ANXIETY, Regime.PANIC) else "info",
+                        f"{root} regime: {tr.prev.value.upper()} -> {tr.curr.value.upper()} ({tr.rule})",
+                        {"root": root, "prev": tr.prev.value, "curr": tr.curr.value, "rule": tr.rule},
+                    )
+
+                ep_panic = slot.panic_ep.update(bar.ts, curr_reg is Regime.PANIC)
+                ep_euph = slot.euph_ep.update(bar.ts, curr_reg is Regime.EUPHORIA)
+                ep_cs = slot.cshort_ep.update(bar.ts, crowded_short(feats, slot.regime.p))
+                if curr_reg is Regime.PANIC:
+                    pk = classify(
+                        feats.d_ry_5d_z,
+                        feats.ret_5d_z,
+                        self._stress_breadth(),
+                        bool(bar.vix and bar.vix >= 28.0),
+                    )
+                    slot.panic_kind.update(ep_panic, pk)
+
+                slot.last_bar = bar
+                slot.last_feats = feats
+                if slot.live_ts is not None and bar.ts >= slot.live_ts:
+                    slot.live_price = None
+                    slot.live_ts = None
+                slot.signals = self._sentiment_report(slot)  # API status (entries re-check on decision)
+                latest_ts = max(latest_ts, bar.ts) if latest_ts else bar.ts
+                self.bars_processed += 1
+
+                # 4. Enforce margin call & update circuit breaker + twin marks
+                prev_mc = len(self.broker.closed_trades)
+                mc_fills = self.broker.enforce_margin_call(
+                    bar.ts,
+                    {r: (self.slots[r].last_bar.close if self.slots[r].last_bar else 0.0) for r in UNIVERSE_ORDER},
+                    self._regimes_map(),
+                )
+                for mcf in mc_fills:
+                    self._record_fill(mcf)
+                    self._emit_event(
+                        bar.ts,
+                        "margin_call",
+                        "error",
+                        f"Forced margin reduction on {mcf.exec_symbol}: {mcf.qty:+d} @ {mcf.price:g}",
+                        {"root": mcf.root, "qty": mcf.qty},
+                    )
+                new_trades.extend(self._record_closed_trades(prev_mc))
+
+                self._update_breaker(bar.ts, trades_closed=closed_prob)
+                eq_now = self.broker.equity()
+                self.ledgers.mark_bar(root, bar.held_contract, bar.close, eq_now)
+
+                # 5. Evaluate Intraday Overlays (H2a, H2a-S, H4a) & Tactical Hypotheses (H1, H3)
+                if root in self.active_roots and bar.active_session and not bar.limit_locked:
+                    new_trades.extend(self._evaluate_intraday_hypotheses(slot, bar, feats, ep_panic, ep_euph, ep_cs))
+
+                if bar.session_close:
+                    settlement_triggered = True
+
+                bp = BarPoint(
+                    ts=bar.ts,
+                    root=root,
+                    contract=bar.held_contract,
+                    open=bar.open,
+                    high=bar.high,
+                    low=bar.low,
+                    close=bar.close,
+                    panama_close=bar.panama_close,
+                    f_tilde=round(feats.f_tilde, 4),
+                    g_tilde=round(feats.g_tilde, 4),
+                    f_vel=round(feats.f_vel, 4),
+                    iv30_pct=round(feats.iv30_pct, 3),
+                    roll_yield_sa=round(feats.roll_yield_sa, 4),
+                    direction=round(feats.direction, 4),
+                    equity=round(self.broker.equity(), 2),
+                    regime=curr_reg.value,  # type: ignore[arg-type]
+                    structural_stress=feats.structural_stress,
+                )
+                slot.history.append(bp)
+                tick_bars[root] = bp
+                bar_vols[root] = bar.volume
+
+        stepped_ticks: dict[str, TickPoint] = {}
+        if latest_ts is not None:
+            self.market_time = latest_ts
+            if settlement_triggered:
+                new_trades.extend(self._rebalance_universe(latest_ts))
+            else:
+                # Refresh live target diagnostics between settlements
+                eq = self.broker.equity()
+                regs = self._regimes_map()
+                ne = effective_n(
+                    self._avg_pairwise_corr(),
+                    len([r for r in UNIVERSE_ORDER if r in self.active_roots]),
+                )
+                for r in UNIVERSE_ORDER:
+                    t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq, ne, regs)
+                    self.slots[r].target_contracts = t_u
+                    self.slots[r].fractional_target = round(f_u, 3)
+                    self.slots[r].binding_cap = b_cap
+
+            eq_final = round(self.broker.equity(), 2)
+            for r_b, bp_b in tick_bars.items():
+                bp_b.equity = eq_final
+                saved_tp = self.slots[r_b].append_tick(
+                    TickPoint(
+                        ts=bp_b.ts,
+                        root=r_b,
+                        contract=bp_b.contract,
+                        price=round(bp_b.close, 5),
+                        volume=round(bar_vols.get(r_b, 0.0), 2),
+                        equity=eq_final,
+                    )
+                )
+                if saved_tp is not None:
+                    stepped_ticks[r_b] = saved_tp
+
+            self._record_current_equity_point(latest_ts)
+            if commit:
+                self.store.commit()
+
+        if tick_bars:
+            self._world_step()
+
+        new_fills = [fv for fv in self.fills if fv.id > fills_before_id]
+        if (tick_bars or new_fills or new_trades) and broadcast and self.hub._subs:
+            if self.fills:
+                self._last_broadcast_fill_id = self.fills[-1].id
+            self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
+            msg = TickMessage(
+                state=self.snapshot(),
+                bars=tick_bars,
+                ticks=stepped_ticks,
+                events=list(self.events)[events_before:],
+                trades=new_trades,
+                fills=new_fills,
+            )
+            self.hub.publish(msg.model_dump_json())
+
+    def step_ticks(
+        self,
+        raw_ticks: dict[str, RawPriceTick],
+        *,
+        broadcast: bool = True,
+    ) -> None:
+        """Mark open positions on live sub-bar ticks, honor protective stops, and stream ``TickMessage``."""
+        if not raw_ticks:
+            return
+        events_before = len(self.events)
+        fills_before_id = self.fills[-1].id if self.fills else 0
+        new_trades: list[TradeView] = []
+        valid_ticks: dict[str, RawPriceTick] = {}
+        latest_ts = self.market_time
+
+        for root in UNIVERSE_ORDER:
+            rt = raw_ticks.get(root)
+            if rt is None or not math.isfinite(rt.price) or rt.price <= -1000.0 or abs(rt.price) >= 900_000.0:
+                continue
+            slot = self.slots[root]
+            prev_mark_px = self._mark_price_for(root)
+            valid_ticks[root] = rt
+
+            prev_closed = len(self.broker.closed_trades)
+            lim_locked = bool(slot.last_bar.limit_locked) if slot.last_bar else False
+            contracts_to_mark: list[tuple[str, float]] = [(rt.contract, rt.price)]
+            seen_contracts = {rt.contract}
+            for key_alt in (f"direction:{root}", f"tactical:{root}"):
+                pos_alt = self.broker.positions.get(key_alt)
+                if pos_alt is None or pos_alt.contract in seen_contracts:
+                    continue
+                seen_contracts.add(pos_alt.contract)
+                if slot.last_bar is not None and pos_alt.contract == slot.last_bar.second_contract:
+                    alt_px = rt.price + (slot.last_bar.f2 - slot.last_bar.close)
+                elif prev_mark_px > 0:
+                    alt_px = pos_alt.mark_price + (rt.price - prev_mark_px)
+                else:
+                    alt_px = rt.price
+                contracts_to_mark.append((pos_alt.contract, alt_px))
+
+            fills: list[FuturesFill] = []
+            closed_prob = 0
+            for mark_contract, mark_px in contracts_to_mark:
+                c_fills, c_prob = self.broker.on_bar_mark_and_stops(
+                    ts=rt.ts,
+                    root=root,
+                    contract=mark_contract,
+                    open_px=mark_px,
+                    high_px=mark_px,
+                    low_px=mark_px,
+                    close_px=mark_px,
+                    regime=slot.regime.state,
+                    limit_locked=lim_locked,
+                    retracted_clusters=self.news_tracker.retracted_clusters,
+                    conflicted_episodes=slot.panic_kind.conflicts,
+                )
+                fills.extend(c_fills)
+                closed_prob += c_prob
+
+            for fl in fills:
+                self._record_fill(fl)
+                if "stop" in fl.reason:
+                    self.locks.start_cooldown(fl.hypothesis, root, rt.ts)
+                self._emit_event(
+                    rt.ts,
+                    "protective_exit",
+                    "trade",
+                    f"{fl.exec_symbol} ({fl.contract}) exit {fl.qty:+d} @ {fl.price:g} "
+                    f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
+                    {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
+                )
+            new_trades.extend(self._record_closed_trades(prev_closed))
+            if closed_prob > 0:
+                self._update_breaker(rt.ts, trades_closed=closed_prob)
+
+            if slot.live_ts is None or rt.ts >= slot.live_ts:
+                slot.live_price = rt.price
+                slot.live_ts = rt.ts
+            latest_ts = max(latest_ts, rt.ts) if latest_ts else rt.ts
+
+        if not valid_ticks:
+            return
+
+        eq_raw = self.broker.equity()
+        eq_now = round(eq_raw, 2)
+        regs = self._regimes_map()
+        ne = effective_n(
+            self._avg_pairwise_corr(),
+            len([r for r in UNIVERSE_ORDER if r in self.active_roots]),
+        )
+        for r in UNIVERSE_ORDER:
+            t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq_raw, ne, regs)
+            self.slots[r].target_contracts = t_u
+            self.slots[r].fractional_target = round(f_u, 3)
+            self.slots[r].binding_cap = b_cap
+
+        out_ticks: dict[str, TickPoint] = {}
+        for root, rt in valid_ticks.items():
+            slot_r = self.slots[root]
+            if slot_r.last_bar is None or rt.contract == slot_r.last_bar.held_contract:
+                self.ledgers.mark_bar(root, rt.contract, rt.price, eq_now)
+            saved = slot_r.append_tick(
+                TickPoint(
+                    ts=rt.ts,
+                    root=root,
+                    contract=rt.contract,
+                    price=round(rt.price, 5),
+                    volume=round(rt.volume, 2),
+                    equity=eq_now,
+                )
+            )
+            if saved is not None:
+                out_ticks[root] = saved
+
+        new_fills = [fv for fv in self.fills if fv.id > fills_before_id]
+        if latest_ts is not None:
+            self.market_time = latest_ts
+            led_map = {
+                row["id"]: row["equity"] for row in self.ledgers.summary(self.broker.equity(), len(self.trades))
+            }
+            self._record_equity(latest_ts, eq_now, led_map)
+            if new_fills or new_trades:
+                self.store.add_equity(latest_ts.isoformat(), eq_now, led_map)
+                self.store.commit()
+
+        if (out_ticks or new_fills or new_trades) and broadcast and self.hub._subs:
+            if self.fills:
+                self._last_broadcast_fill_id = self.fills[-1].id
+            self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
+            msg = TickMessage(
+                state=self.snapshot(),
+                bars={},
+                ticks=out_ticks,
+                events=list(self.events)[events_before:],
+                trades=new_trades,
+                fills=new_fills,
+            )
+            self.hub.publish(msg.model_dump_json())
+
+    def _evaluate_intraday_hypotheses(
+        self,
+        slot: _CommoditySlot,
+        bar: CommodityBar,
+        feats: CommodityFeatures,
+        ep_panic: str,
+        ep_euph: str,
+        ep_cs: str,
+    ) -> list[TradeView]:
+        root = slot.spec.root
+        d_et = bar.ts.astimezone(ET).date()
+        ev_state = scheduled_event_state(root, bar.ts, self.hol)
+        clusters = self.news_tracker.active_summaries(bar.ts)
+        credit_stress = any(c.channel == "CREDIT_LIQUIDITY_STRESS" and not c.retracted for c in clusters)
+
+        ctx = SignalContext(
+            root=root,
+            bar=bar,
+            features=feats,
+            regime=slot.regime.state,
+            regime_params=slot.regime.p,
+            panic_episode_id=ep_panic,
+            euphoria_episode_id=ep_euph,
+            crowded_short_episode_id=ep_cs,
+            panic_h1_eligible=slot.panic_kind.h1_eligible(ep_panic),
+            hours=slot.hours,
+            f_vel_hist=slot.f_vel_hist,
+            g_hist=slot.g_hist,
+            direction_position=self.broker.direction_position(root),
+            in_roll_window=in_roll_window(slot.spec, d_et, hol=self.hol),
+            event_blackout=ev_state.blackout,
+            active_clusters=clusters,
+            credit_stress_active=credit_stress,
+            h3_min_urgency=self.profile.h3_min_urgency,
+        )
+        prof = self.profile
+
+        prev_closed = len(self.broker.closed_trades)
+        for hyp in self.hypotheses.values():
+            if not hyp.enabled or hyp.research_only or hyp.action is Action.DIRECTION_BOOK:
+                continue
+            cand = hyp.evaluate(ctx)
+            if cand is None:
+                continue
+            if prof != STRATEGY_PROFILES["balanced"]:
+                cand = _apply_profile(cand, prof)
+            ok, _ = self.locks.can_enter(cand.hypothesis, cand.lock_key, bar.ts)
+            if not ok:
+                continue
+
+            if cand.action is Action.REDUCE:
+                self.locks.reserve(cand.hypothesis, cand.lock_key)
+                self.ledgers.apply_fractional_trim(
+                    root, bar.held_contract, bar.close, slot.regime.state, cand.reduce_fraction
+                )
+                atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
+                fill, status = self.broker.apply_overlay_trim(
+                    ts=bar.ts,
+                    root=root,
+                    hypothesis=cand.hypothesis,
+                    ref_price=bar.close,
+                    atr_1d=atr_d,
+                    regime=slot.regime.state,
+                    frac=cand.reduce_fraction,
+                    max_cum=cand.max_cum_reduce,
+                )
+                if fill is not None:
+                    self.locks.consume(cand.hypothesis, cand.lock_key)
+                    self._record_fill(fill)
+                    self._emit_event(
+                        bar.ts,
+                        "overlay_trim",
+                        "trade",
+                        f"{cand.hypothesis} 10% trim on {fill.exec_symbol}: {fill.qty:+d} @ {fill.price:g}",
+                        {"hypothesis": cand.hypothesis, "root": root, "qty": fill.qty},
+                    )
+                else:
+                    self.locks.release(cand.hypothesis, cand.lock_key)
+                    if status == "below_min_trim":
+                        self.locks.consume(cand.hypothesis, cand.lock_key)
+                        self._emit_event(
+                            bar.ts,
+                            "below_min_trim",
+                            "info",
+                            f"{cand.hypothesis} on {root}: 10% trim rounded to 0 whole lots "
+                            "(applied in fractional shadow).",
+                            {"root": root, "hypothesis": cand.hypothesis},
+                        )
+            else:
+                # Tactical H1 (2nd listed contract) or H3 (narrative playbook), funded from 10% tactical reserve
+                if not self.breaker.record_opportunity():
+                    continue
+                eq = self.broker.equity()
+                any_panic = any(s.regime.state is Regime.PANIC for s in self.slots.values())
+                risk_cap = (0.0075 if any_panic else 0.015) * prof.tactical_risk_cap_mult * eq
+                if self.broker.tactical_open_risk() >= risk_cap:
+                    continue
+                tac_rep = self._gate_entry(slot, bar.ts, f"tactical {cand.hypothesis}")
+                if tac_rep is None:
+                    continue
+
+                pv = slot.spec.exec_point_value(self.settings.prefer_micro)
+                mpc = stressed_margin(slot.spec, slot.regime.state, self.settings.prefer_micro)
+                tac_free = self.broker.margin_free_for_tactical(self._regimes_map())
+                atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
+                max_by_margin = math.floor(tac_free / mpc)
+                units = position_size(
+                    equity=eq,
+                    risk_frac=cand.risk_frac,
+                    stop_atr=cand.stop_atr,
+                    k_stop=cand.k_stop,
+                    point_value=pv,
+                    daily_atr=atr_d,
+                    m_regime=REGIME_MULTIPLIER[slot.regime.state],
+                    m_cb=self.breaker.risk_scale(),
+                    m_event=ev_state.m_event,
+                    max_gap_loss_frac=prof.max_gap_loss_frac,
+                    gap_sigma=grain_gap_sigma(slot.spec, atr_d),
+                    max_units=max_by_margin,
+                )
+                if units <= 0:
+                    continue
+
+                signed_u = units if cand.action is Action.LONG else -units
+                ref_px = bar.f2 if cand.contract == feats.second_contract else bar.close
+                self.locks.reserve(cand.hypothesis, cand.lock_key)
+                cid = cand.lock_key.split(":cluster:")[1] if ":cluster:" in cand.lock_key else None
+                fill = self.broker.open_tactical(
+                    ts=bar.ts,
+                    root=root,
+                    contract=cand.contract,
+                    hypothesis=cand.hypothesis,
+                    lock_key=cand.lock_key,
+                    qty=signed_u,
+                    ref_price=ref_px,
+                    stop_atr=cand.stop_atr,
+                    k_stop=cand.k_stop,
+                    target_r=cand.target_r,
+                    horizon_ts=bar.ts + cand.horizon,
+                    regime=slot.regime.state,
+                    cluster_id=cid,
+                )
+                if fill is not None:
+                    self.locks.consume(cand.hypothesis, cand.lock_key)
+                    self._record_fill(fill, tac_rep)
+                    self._emit_event(
+                        bar.ts,
+                        "tactical_entry",
+                        "trade",
+                        f"{cand.hypothesis} {fill.exec_symbol} ({fill.contract}) "
+                        f"{fill.qty:+d} @ {fill.price:g} — {cand.reason}",
+                        {
+                            "hypothesis": cand.hypothesis,
+                            "root": root,
+                            "contract": fill.contract,
+                            "qty": fill.qty,
+                            "signals": tac_rep.as_dict(),
+                        },
+                    )
+                else:
+                    self.locks.release(cand.hypothesis, cand.lock_key)
+
+        return self._record_closed_trades(prev_closed)
+
+    # ---- Async Run Loop --------------------------------------------------------------------
+
+    def _world_step(self) -> None:
+        """GROK outlook bookkeeping (analysis only); failures are swallowed so trading is never affected."""
+        if self.market_time is None:
+            return
+        try:
+            inputs: dict[str, OutlookInputs] = {}
+            for root in UNIVERSE_ORDER:
+                slot = self.slots[root]
+                b, f = slot.last_bar, slot.last_feats
+                if b is None or f is None or b.close <= 0:
+                    continue
+                inputs[root] = OutlookInputs(
+                    root=root,
+                    price=b.close,
+                    panama=b.panama_close,
+                    iv30_pct=f.iv30_pct,
+                    rv_ann=f.rv_ewma_ann,
+                    f_tilde=f.f_tilde - f.conflict_f,  # outlook adds conflict vol itself; avoid double count
+                    carry=f.carry_comp,
+                    trend=f.trend_comp,
+                    cot_rank=f.cot_pct_rank,
+                    conflict_pressure=0.0,
+                    conflict_dir=0.0,
+                    iv_standin=bool(f.iv30_standin),
+                )
+            self.world.step(self.market_time, inputs, phase="warmup" if self.status == "warming" else "forward")
+        except Exception:
+            log.exception("world/outlook step failed (analysis only; ignored)")
+
+    async def _conflict_loop(self) -> None:
+        """Polite CFR polling: the tracker itself enforces >= 6h between full refreshes."""
+        while not self._stop_flag:
+            try:
+                if self.world.tracker.due():
+                    tr = self.world.tracker
+                    v0, n0 = tr.version, len(tr.status_changes(500))
+                    await asyncio.to_thread(tr.refresh)
+                    if tr.version != v0 and not self._stop_flag:
+                        now = self.market_time or datetime.now(UTC)
+                        changes = tr.status_changes(500)
+                        on = self.world.channel.enabled
+                        for ch in reversed(changes[: max(0, len(changes) - n0)]):
+                            worse = ch["new_status"].lower() == "worsening"
+                            tail = " (adds to fear for exposed markets)" if (on and worse) else ""
+                            self._emit_event(
+                                now,
+                                "conflict_status",
+                                "warn" if worse else "info",
+                                f"CFR: {ch['name']} {ch['old_status']} → {ch['new_status']}{tail}",
+                            )
+                        self._sync_conflicts()
+                        if on:
+                            view = self.world.channel_view(datetime.now(UTC))
+                            parts = [
+                                f"{r} +{v.delta_f:.2f}"
+                                for r, v in sorted(view.roots.items(), key=lambda kv: -kv[1].delta_f)
+                                if v.delta_f >= 0.005
+                            ]
+                            self._emit_event(
+                                now,
+                                "conflict_channel",
+                                "info",
+                                "Conflict channel updated — added to fear F: " + (", ".join(parts) or "none"),
+                                {r: v.delta_f for r, v in view.roots.items()},
+                            )
+                        self._broadcast_status()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("conflict tracker loop error (ignored)")
+            await asyncio.sleep(60)
+
+    async def run(self) -> None:
+        if self.settings.conflicts_enabled and self._world_task is None:
+            self._world_task = asyncio.create_task(self._conflict_loop())
+        try:
+            # Keep a handle on the warm-up thread so shutdown can wait for it before closing the store.
+            self._warmup_fut = asyncio.ensure_future(asyncio.to_thread(self.warmup))
+            await asyncio.shield(self._warmup_fut)
+            self._broadcast_status()
+            last_bar_poll = 0.0
+            loop = asyncio.get_running_loop()
+            while not self._stop_flag:
+                if self.status != "running":
+                    await asyncio.sleep(0.25)
+                    continue
+                if self._live_feed is not None:
+                    raw_ticks = await asyncio.to_thread(self._live_feed.poll_live_ticks)
+                    if raw_ticks:
+                        self.step_ticks(raw_ticks)
+                    now_mono = loop.time()
+                    if now_mono - last_bar_poll >= self.settings.live_poll_s:
+                        last_bar_poll = now_mono
+                        panama_px = {
+                            r: (self.slots[r].last_bar.panama_close if self.slots[r].last_bar else 0.0)
+                            for r in UNIVERSE_ORDER
+                        }
+                        new_bars, new_news, _ = await asyncio.to_thread(self._live_feed.poll_live_step, panama_px)
+                        self.provider_health = dict(self._live_feed.provider_health)
+                        if new_bars or new_news:
+                            self.step_bars(new_bars, new_news)
+                    tick_sleep = max(0.5, min(self.settings.live_tick_s, self.settings.live_poll_s))
+                    await asyncio.sleep(tick_sleep)
+                else:
+                    assert self._syn_feed is not None
+                    new_bars, new_news, _ = self._syn_feed.next_bars()
+                    sub_by_root = {
+                        r: self._syn_feed.subticks_for_bar(bars[0], n_sub=5)
+                        for r, bars in new_bars.items()
+                        if bars
+                    }
+                    slice_s = max(0.01, self.bar_interval_s / 5.0)
+                    for idx_sub in range(4):
+                        if self._stop_flag or self.status != "running":
+                            break
+                        tick_slice = {
+                            r: subs[idx_sub] for r, subs in sub_by_root.items() if idx_sub < len(subs)
+                        }
+                        if tick_slice:
+                            self.step_ticks(tick_slice)
+                        await asyncio.sleep(slice_s)
+                    if not self._stop_flag:
+                        self.step_bars(new_bars, new_news)
+                        await asyncio.sleep(slice_s)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("Engine loop fault")
+            self.data_fault = True
+            self.status = "paused"
+            now = self.market_time or datetime.now(UTC)
+            self._emit_event(now, "engine_fault", "error", f"Engine paused on fault: {exc}")
+            self._broadcast_status()
+
+    async def wait_idle(self, timeout: float = 30.0) -> None:
+        """Wait for an in-flight warm-up thread (it cannot be cancelled) so the store is not closed under it."""
+        fut = self._warmup_fut
+        if fut is not None and not fut.done():
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(fut), timeout)
+
+    def stop(self) -> None:
+        self._stop_flag = True
+        self.world.tracker.abort()
+        if self._world_task is not None:
+            self._world_task.cancel()
+            self._world_task = None
+        if self.status not in ("killed", "stopped"):
+            self.status = "stopped"
+
+    # ---- Operator Controls -----------------------------------------------------------------
+
+    def _mark_price_for(self, root: str) -> float:
+        slot = self.slots[root]
+        b = slot.last_bar
+        if slot.live_price is not None and slot.live_ts is not None and (b is None or slot.live_ts >= b.ts):
+            return slot.live_price
+        return b.close if b is not None else 0.0
+
+    def _record_current_equity_point(self, ts: datetime) -> None:
+        eq_now = round(self.broker.equity(), 2)
+        led_map = {
+            row["id"]: row["equity"] for row in self.ledgers.summary(self.broker.equity(), len(self.trades))
+        }
+        self.store.add_equity(ts.isoformat(), eq_now, led_map)
+        self._record_equity(ts, eq_now, led_map)
+
+    def _broadcast_status(self) -> None:
+        new_fills = [fv for fv in self.fills if fv.id > self._last_broadcast_fill_id]
+        if self.fills:
+            self._last_broadcast_fill_id = self.fills[-1].id
+        new_tr_cnt = len(self.broker.closed_trades) - self._last_broadcast_trade_cnt
+        new_trades = list(self.trades)[-new_tr_cnt:] if new_tr_cnt > 0 else []
+        self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
+        msg = StatusMessage(
+            state=self.snapshot(),
+            events=list(self.events)[-10:],
+            trades=new_trades,
+            fills=new_fills,
+        )
+        self.hub.publish(msg.model_dump_json())
+
+    def start(self) -> None:
+        if self.status == "killed":
+            raise EngineError("Kill switch engaged; restart process or reset breaker before resuming.")
+        self.data_fault = False
+        self.status = "running"
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(ts, "operator", "info", "Engine resumed by operator")
+        self._broadcast_status()
+
+    def pause(self) -> None:
+        if self.status == "killed":
+            raise EngineError("Engine is killed.")
+        self.status = "paused"
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(ts, "operator", "info", "Engine paused by operator")
+        self._broadcast_status()
+
+    def set_speed(self, bar_interval_s: float) -> None:
+        if self.settings.feed == "live":
+            raise EngineError("Replay speed cannot be altered on a live market feed.")
+        self.bar_interval_s = bar_interval_s
+        self._broadcast_status()
+
+    def flatten(self) -> int:
+        ts = self.market_time or datetime.now(UTC)
+        prices = {r: self._mark_price_for(r) for r in UNIVERSE_ORDER}
+        prev_closed = len(self.broker.closed_trades)
+        fills = self.broker.flatten_all(ts, prices, self._regimes_map(), "operator_flatten")
+        for fl in fills:
+            self._record_fill(fl, pos_qty_after=0)
+        self._record_closed_trades(prev_closed)
+        if fills:
+            self._record_current_equity_point(ts)
+            eq_now = round(self.broker.equity(), 2)
+            for fl in fills:
+                slot_f = self.slots[fl.root]
+                if slot_f.ticks:
+                    slot_f.append_tick(replace_tick_equity(slot_f.ticks[-1], ts, eq_now))
+        self._emit_event(ts, "operator_flatten", "warn", f"Operator flattened {len(fills)} open position(s)")
+        self.store.commit()
+        self._broadcast_status()
+        return len(fills)
+
+    def kill(self) -> None:
+        ts = self.market_time or datetime.now(UTC)
+        n = self.flatten()
+        self.breaker.lock()
+        self.status = "killed"
+        self._emit_event(
+            ts,
+            "kill_switch",
+            "error",
+            f"KILL SWITCH ENGAGED: flattened {n} position(s) and LOCKED circuit breaker.",
+        )
+        self.store.commit()
+        self._broadcast_status()
+
+    def reset_breaker(self, note: str, reviewer: str = "operator") -> None:
+        ts = self.market_time or datetime.now(UTC)
+        eq = self.broker.equity()
+        self.breaker.manual_reset(eq, reviewer=reviewer, note=note)
+        if self.status == "killed":
+            self.status = "paused"
+        self._emit_event(
+            ts,
+            "breaker_reset",
+            "warn",
+            f"Breaker manually reset to PROBATION by {reviewer} (anchor ${eq:,.2f}): {note or 'no note'}",
+            {"reviewer": reviewer, "anchor": round(eq, 2), "note": note},
+        )
+        self.store.commit()
+        self._broadcast_status()
+
+    def set_hypothesis(self, hid: str, enabled: bool) -> None:
+        hyp = self.hypotheses.get(hid)
+        if hyp is None:
+            raise KeyError(hid)
+        if hyp.research_only and enabled:
+            raise EngineError(f"{hid} is research-only and gated in the Trials Registry.")
+        hyp.enabled = enabled
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(ts, "hypothesis_toggle", "info", f"Hypothesis {hid} {'enabled' if enabled else 'disabled'}")
+        self._broadcast_status()
+
+    def set_commodity_active(self, root: str, active: bool) -> None:
+        code = root.upper()
+        if code not in SPECS:
+            raise KeyError(code)
+        ts = self.market_time or datetime.now(UTC)
+        fills_before = self._fill_seq
+        if active:
+            self.active_roots.add(code)
+            self._rebalance_universe(ts, reason=f"activate_{code}")
+        else:
+            self.active_roots.discard(code)
+            # Flatten any open direction/tactical position on deactivated commodity cleanly
+            for slv in ("direction", "tactical"):
+                key = f"{slv}:{code}"
+                if key in self.broker.positions:
+                    px = self._mark_price_for(code) or self.broker.positions[key].mark_price
+                    prev_c = len(self.broker.closed_trades)
+                    fl = self.broker._close_position(
+                        key, ts, px, self.slots[code].regime.state, "commodity_deactivated"
+                    )
+                    if fl:
+                        self._record_fill(fl, pos_qty_after=0)
+                    self._record_closed_trades(prev_c)
+        if self._fill_seq > fills_before:
+            self._record_current_equity_point(ts)
+            eq_now = round(self.broker.equity(), 2)
+            slot_c = self.slots[code]
+            if slot_c.ticks:
+                slot_c.append_tick(replace_tick_equity(slot_c.ticks[-1], ts, eq_now))
+        exec_sym = SPECS[code].exec_symbol(self.settings.prefer_micro)
+        mode_lbl = "ACTIVE EXECUTION" if active else "WATCH-ONLY"
+        self._emit_event(
+            ts,
+            "universe_toggle",
+            "info",
+            f"{code} ({exec_sym}) set to {mode_lbl}",
+            {"root": code, "active": active, "active_roots": sorted(self.active_roots)},
+        )
+        self.store.commit()
+        self._broadcast_status()
+
+    def select_commodity(self, root: str) -> None:
+        code = root.upper()
+        if code not in SPECS:
+            raise KeyError(code)
+        self.selected_root = code
+        self._broadcast_status()
+
+    def history_for(self, root: str | None = None, limit: int = 600) -> list[BarPoint]:
+        code = (root or self.selected_root).upper()
+        slot = self.slots.get(code) or self.slots[self.selected_root]
+        return list(slot.history)[-limit:]
+
+    def ticks_for(self, root: str | None = None, limit: int = 1200) -> list[TickPoint]:
+        code = (root or self.selected_root).upper()
+        slot = self.slots.get(code) or self.slots[self.selected_root]
+        return list(slot.ticks)[-limit:]
+
+    def fills_for(self, root: str | None = None, limit: int = 300) -> list[FillView]:
+        if root is None or not root.strip():
+            return list(self.fills)[-limit:]
+        code = root.strip().upper()
+        if code not in SPECS:
+            return []
+        return [fv for fv in self.fills if fv.root == code][-limit:]
+
+    def _record_equity(self, ts: datetime, equity: float, ledgers: dict[str, float]) -> None:
+        """Mirror of `Store.add_equity` (INSERT OR REPLACE on ts) kept in memory for `/api/equity`."""
+        curve = self.equity_curve
+        if curve and curve[-1][0] == ts:
+            curve[-1] = (ts, equity, dict(ledgers))
+        elif not curve or curve[-1][0] < ts:
+            curve.append((ts, equity, dict(ledgers)))
+
+    def equity_history(self, max_points: int = 2000) -> EquityHistory:
+        """Whole-run account equity curve, min/max-bucket downsampled so drawdown troughs and peaks survive."""
+        pts = list(self.equity_curve)
+        n = len(pts)
+        if n > max_points:
+            # Each bucket contributes its min and max equity marks (in time order); always keep first/last.
+            n_buckets = max(1, (max_points - 2) // 2)
+            size = (n - 2) / n_buckets
+            keep = {0, n - 1}
+            for b in range(n_buckets):
+                lo = 1 + int(b * size)
+                hi = min(n - 1, 1 + int((b + 1) * size))
+                if lo >= hi:
+                    continue
+                seg = range(lo, hi)
+                keep.add(min(seg, key=lambda i: pts[i][1]))
+                keep.add(max(seg, key=lambda i: pts[i][1]))
+            pts = [pts[i] for i in sorted(keep)]
+        labels = {
+            row["id"]: row["label"]
+            for row in self.ledgers.summary(self.broker.equity(), len(self.broker.closed_trades))
+        }
+        return EquityHistory(
+            starting_equity=self.settings.starting_equity,
+            live_since=self.live_since,
+            total_points=n,
+            downsampled=n > len(pts),
+            ledger_labels=labels,
+            points=[EquityPoint(ts=t, equity=e, ledgers=led) for t, e, led in pts],
+        )
+
+    # ---- Wire Snapshot Builder -------------------------------------------------------------
+
+    def close(self) -> None:
+        """Release the world DB handles (tracker + outlook log). Safe to call more than once."""
+        with contextlib.suppress(Exception):
+            self.world.close()
+
+    def _world_summary(self) -> WorldSummaryView | None:
+        try:
+            return self.world.summary(self.market_time)
+        except Exception:
+            log.exception("world summary failed (ignored)")
+            return None
+
+    def _world_outlook(self, root: str) -> OutlookView | None:
+        try:
+            return self.world.outlook_view(root)
+        except Exception:
+            log.exception("outlook view failed (ignored)")
+            return None
+
+    def conflicts(self, slug: str | None = None) -> ConflictsResponse:
+        snap = self.snapshot()
+        return self.world.conflicts_response(
+            snap.commodities, list(self.news_tracker.items), set(self.active_roots), slug=slug, at=self.market_time
+        )
+
+    def snapshot(self) -> StateSnapshot:
+        now = self.market_time or datetime.now(UTC)
+        d_et = now.astimezone(ET).date()
+        eq = self.broker.equity()
+        regimes = self._regimes_map()
+        active_list = [r for r in UNIVERSE_ORDER if r in self.active_roots]
+        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_list))
+        if self.live_since is not None:  # refresh gate status so the API shows "would an entry pass right now"
+            for s_ in self.slots.values():
+                with contextlib.suppress(Exception):
+                    s_.signals = self._sentiment_report(s_)
+
+        all_panic_eps: list[Episode] = []
+        for s in self.slots.values():
+            all_panic_eps.extend(s.panic_ep.episodes)
+        declustered_cnt = len(decluster(all_panic_eps, now))
+
+        comm_snaps: dict[str, CommoditySnapshot] = {}
+        for root in UNIVERSE_ORDER:
+            slot = self.slots[root]
+            spec = slot.spec
+            b = slot.last_bar
+            f = slot.last_feats
+            hy, hm = held_contract(spec, d_et, hol=self.hol)
+            r_dt = roll_date(spec, hy, hm, hol=self.hol)
+            days_to_roll = max(0, (r_dt - d_et).days)
+            ev_state = scheduled_event_state(root, now, self.hol)
+            peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
+            m_corr = sector_corr_multiplier(peers, slot.regime.state)
+            pv = spec.exec_point_value(self.settings.prefer_micro)
+            mpc = stressed_margin(spec, slot.regime.state, self.settings.prefer_micro)
+            atr_val = f.atr_1d if (f and f.atr_1d) else ((b.close * 0.018) if b else 1.0)
+            t_chk = check_min_account(equity=eq, point_value=pv, daily_atr=atr_val)
+
+            live_px = self._mark_price_for(root)
+            has_px = b is not None or slot.live_price is not None
+            pan_offset = (b.panama_close - b.close) if b else 0.0
+            live_panama = live_px + pan_offset
+            f_delta = (live_px - f.f1) if (has_px and f is not None and f.f1 > 0) else 0.0
+            live_f1 = live_px if has_px else (f.f1 if f else 0.0)
+            live_f2 = (f.f2 + f_delta) if f else 0.0
+            live_f3 = (f.f3 + f_delta) if f else 0.0
+            chg_pct = 0.0
+            if live_px > 0 and slot.prev_day_close and slot.prev_day_close > 0:
+                chg_pct = (live_px / slot.prev_day_close - 1.0) * 100.0
+
+            ep_id = slot.panic_ep.current_id
+            pk = slot.panic_kind.labels.get(ep_id, PanicKind.UNCLASSIFIED)
+
+            comm_snaps[root] = CommoditySnapshot(
+                root=root,
+                name=spec.name,
+                sector=spec.sector,  # type: ignore[arg-type]
+                exec_symbol=spec.exec_symbol(self.settings.prefer_micro),
+                active_trading=(root in self.active_roots),
+                session_open=globex_session_active(spec, now, self.hol),
+                stale=slot.stale,
+                limit_locked=bool(b.limit_locked) if b else False,
+                in_roll_window=in_roll_window(spec, d_et, hol=self.hol),
+                event_blackout=ev_state.blackout,
+                active_event=ev_state.active_event,
+                held_contract=b.held_contract if b else f"{root}?",
+                second_contract=b.second_contract if b else f"{root}?",
+                third_contract=b.third_contract if b else f"{root}?",
+                roll_date=r_dt.isoformat(),
+                days_to_roll=days_to_roll,
+                point_value=pv,
+                tick=spec.tick,
+                margin_per_contract=round(mpc, 2),
+                close=round(live_px, 4) if has_px else 0.0,
+                panama_close=round(live_panama, 4) if has_px else 0.0,
+                change_pct=round(chg_pct, 3),
+                f1=round(live_f1, 4),
+                f2=round(live_f2, 4),
+                f3=round(live_f3, 4),
+                roll_yield_ann=round(f.roll_yield_ann, 4) if f else 0.0,
+                roll_yield_sa=round(f.roll_yield_sa, 4) if f else 0.0,
+                z_carry=round(f.z_carry, 3) if f else 0.0,
+                carry_comp=round(f.carry_comp, 4) if f else 0.0,
+                trend_comp=round(f.trend_comp, 4) if f else 0.0,
+                direction=round(f.direction, 4) if f else 0.0,
+                m_fear=round(m_fear(f.f_tilde), 3) if f else 1.0,
+                m_fear_ex_conflict=round(m_fear(f.f_tilde - f.conflict_f), 3) if f else 1.0,
+                m_regime=REGIME_MULTIPLIER[slot.regime.state],
+                m_corr=round(m_corr, 3),
+                m_event=ev_state.m_event,
+                target_contracts=slot.target_contracts,
+                fractional_target=slot.fractional_target,
+                held_contracts=self.broker.direction_position(root),
+                binding_cap=slot.binding_cap,
+                book_tradeable=t_chk.book_tradeable,
+                h1_tradeable=t_chk.h1_tradeable,
+                book_min_equity=round(t_chk.book_min_equity, 0),
+                h1_min_equity=round(t_chk.h1_min_equity, 0),
+                full_symbol=spec.root,
+                full_point_value=spec.point_value,
+                lot_ratio=round(pv / spec.point_value, 6),
+                exec_contract=exec_contract_code(spec, b.held_contract if b else "", self.settings.prefer_micro),
+                fractional_target_full=round(slot.fractional_target * pv / spec.point_value, 4),
+                min_equity_one_lot=min_equity_for_one_lot(eq, slot.fractional_target, slot.binding_cap),
+                iv30_pct=round(f.iv30_pct, 2) if f else 0.0,
+                iv30_standin=bool(f.iv30_standin) if f else True,
+                iv_term_ratio=round(f.iv_term_ratio, 4) if (f and f.iv_term_ratio is not None) else None,
+                rr25=round(f.rr25, 3) if (f and f.rr25 is not None) else None,
+                signed_rr25_z=round(f.signed_rr25_z, 3) if f else 0.0,
+                skew_sign=spec.skew_sign,
+                cot_mm_net_pct_oi=round(f.cot_mm_net_pct_oi, 4) if (f and f.cot_mm_net_pct_oi is not None) else None,
+                cot_pct_rank=round(f.cot_pct_rank, 4) if (f and f.cot_pct_rank is not None) else None,
+                crack_321_usd=round(f.crack_321_usd, 2) if (f and f.crack_321_usd is not None) else None,
+                implied_lease=round(f.implied_lease, 4) if (f and f.implied_lease is not None) else None,
+                f_slow=round(f.f_slow, 3) if f else 0.0,
+                f_fast=round(f.f_fast, 3) if f else 0.0,
+                f=round(f.f, 3) if f else 0.0,
+                f_tilde=round(f.f_tilde, 3) if f else 0.0,
+                f_vel=round(f.f_vel, 3) if f else 0.0,
+                g_tilde=round(f.g_tilde, 3) if f else 0.0,
+                news_shock=round(f.news_shock, 3) if f else 0.0,
+                conflict_df=round(f.conflict_f, 4) if f else 0.0,
+                signals=slot.signals.as_dict() if slot.signals is not None else {},
+                signals_ok=slot.signals.ok if slot.signals is not None else True,
+                signals_blocking=slot.signals.blocking if slot.signals is not None else [],
+                stretch=round(f.stretch, 3) if f else 0.0,
+                atr_1d=round(f.atr_1d, 4) if (f and f.atr_1d is not None) else None,
+                rv_ewma_ann=round(f.rv_ewma_ann, 4) if f else 0.0,
+                vol_fc_ann=round(f.vol_fc_ann, 4) if f else 0.0,
+                structural_stress=bool(f.structural_stress) if f else False,
+                stress_reasons=list(f.stress_reasons) if f else [],
+                fear_rising=fear_rising(f, slot.regime.p) if f else False,
+                crowded_short=crowded_short(f, slot.regime.p) if f else False,
+                curve_not_breaking=bool(f.curve_not_breaking) if f else False,
+                weight_mode=f.weight_mode if f else "",
+                iv_var_share=f.iv_var_share if f else 0.0,
+                regime=RegimeDetailView(
+                    state=slot.regime.state.value,  # type: ignore[arg-type]
+                    active_in_state_min=round(slot.regime.active_in_state_min, 1),
+                    pending_target=slot.regime.pending_target.value if slot.regime.pending_target else None,  # type: ignore[arg-type]
+                    pending_elapsed_min=round(slot.regime.pending_elapsed_min, 1),
+                    pending_required_min=slot.regime.pending_required_min,
+                    panic_episode_id=ep_id,
+                    euphoria_episode_id=slot.euph_ep.current_id,
+                    panic_kind=pk.value,  # type: ignore[arg-type]
+                    panic_conflict=(ep_id in slot.panic_kind.conflicts),
+                    h1_eligible=slot.panic_kind.h1_eligible(ep_id),
+                    thresholds={k: float(v) for k, v in asdict(slot.regime.p).items()},
+                ),
+            )
+
+        any_panic = any(s.regime.state is Regime.PANIC for s in self.slots.values())
+        tac_cap = 0.0075 if any_panic else 0.015
+        unreal = sum(p.unrealized_pnl for p in self.broker.positions.values())
+
+        pos_views = [
+            PositionView(
+                id=p.id,
+                root=p.root,
+                exec_symbol=p.exec_symbol,
+                contract=p.contract,
+                sleeve=p.sleeve,
+                hypothesis=p.hypothesis,
+                side=p.side,
+                qty=p.qty,
+                point_value=p.point_value,
+                entry_price=round(p.entry_price, 4),
+                mark_price=round(p.mark_price, 4),
+                notional_usd=round(p.notional_usd, 2),
+                unrealized_pnl=round(p.unrealized_pnl, 2),
+                stop_price=round(p.stop_price, 4),
+                target_price=round(p.target_price, 4) if p.target_price is not None else None,
+                horizon_ts=p.horizon_ts,
+                opened_at=p.entry_ts,
+                open_stop_risk_usd=round(p.open_stop_risk_usd, 2),
+                trimmed_qty=p.trimmed_qty,
+                limit_locked=p.limit_locked,
+            )
+            for p in self.broker.positions.values()
+        ]
+        roll_views = [RollView(**asdict(r)) for r in self.broker.rolls[-25:]]
+        ledger_views = [LedgerView(**row) for row in self.ledgers.summary(eq, len(self.broker.closed_trades))]
+
+        news_views = [
+            NewsItemView(
+                item_id=n.item_id,
+                source=n.source,
+                tier1=n.tier1,
+                publish_ts=n.publish_ts,
+                headline=n.headline,
+                channel=n.channel,
+                commodities=list(n.commodities),
+                fear_pressure=n.fear_pressure,
+                price_direction=n.price_direction,
+                urgency=n.urgency,
+                is_rumor=n.is_rumor,
+                is_retraction=n.is_retraction,
+                cluster_id=n.cluster_id,
+                url=n.url,
+            )
+            for n in reversed(self.news_tracker.items[-35:])
+            if n.commodities
+        ]
+        cluster_views = [
+            ClusterView(
+                cluster_id=c.cluster_id,
+                channel=c.channel,
+                commodities=list(c.commodities),
+                urgency=c.urgency,
+                price_direction=c.price_direction,
+                latest_ts=c.latest_ts,
+                retracted=c.retracted,
+                rumor_only=c.rumor_only,
+            )
+            for c in self.news_tracker.active_summaries(now)[:15]
+        ]
+
+        sel_hist = self.slots[self.selected_root].history
+        live_hwm = max(self.breaker.hwm, eq)
+        peak_20d = max(max(self._eq_20d), eq) if self._eq_20d else eq
+        live_dd_hwm = max(0.0, (live_hwm - eq) / live_hwm) if live_hwm > 0 else self.breaker.last_dd_hwm
+        live_dd_20d = max(0.0, (peak_20d - eq) / peak_20d) if peak_20d > 0 else self.breaker.last_dd_20d
+        sess_eq = self.breaker.session_start_equity
+        live_dd_daily = max(0.0, (sess_eq - eq) / sess_eq) if sess_eq > 0 else self.breaker.last_dd_daily
+
+        return StateSnapshot(
+            engine=EngineView(
+                status=self.status,
+                selected_root=self.selected_root,
+                active_roots=active_list,
+                prefer_micro=self.settings.prefer_micro,
+                bar_interval_s=self.bar_interval_s,
+                bars_processed=self.bars_processed,
+                market_time=self.market_time,
+                data_fault=self.data_fault,
+                feed=self.settings.feed,
+                auth_required=(self.settings.api_token is not None),
+                n_eff=round(n_eff_val, 2),
+                declustered_panic_episodes=declustered_cnt,
+                trials_count=self.store.count_trials(),
+                provider_health=self.provider_health,
+                strategy_profile=self.profile.name,
+                profile=self.profile.as_dict(),
+            ),
+            commodities=comm_snaps,
+            world=self._world_summary(),
+            outlook=self._world_outlook(self.selected_root),
+            breaker=BreakerView(
+                state=self.breaker.state.value,  # type: ignore[arg-type]
+                risk_scale=self.breaker.risk_scale(),
+                hwm=round(live_hwm, 2),
+                dd_20d=round(live_dd_20d, 5),
+                dd_hwm=round(live_dd_hwm, 5),
+                dd_daily=round(live_dd_daily, 5),
+                daily_loss_stop=self.breaker.daily_loss_stop,
+                daily_stopped=self.breaker.daily_stopped,
+                cooldown_until=self.breaker.cooldown_until,
+                probation_trades=self.breaker.probation_trades,
+                halve_dd_20d=self.breaker.halve_dd_20d,
+                halt_dd_20d=self.breaker.halt_dd_20d,
+                halve_dd_hwm=self.breaker.halve_dd_hwm,
+                lock_dd_hwm=self.breaker.lock_dd_hwm,
+                probation_clean_trades=self.breaker.probation_clean_trades,
+                starvation_share=round(self.breaker.starvation_share, 4),
+                opportunities_starved=self.breaker.opportunities_starved,
+                opportunities_total=self.breaker.opportunities_total,
+            ),
+            portfolio=PortfolioView(
+                equity=round(eq, 2),
+                cash=round(self.broker.cash, 2),
+                starting_equity=self.broker.starting_equity,
+                realized_pnl=round(self.broker.cash - self.broker.starting_equity, 2),
+                unrealized_pnl=round(unreal, 2),
+                gross_notional=round(self.broker.gross_notional(), 2),
+                gross_notional_cap=round(3.0 * eq, 2),
+                initial_margin_used=round(self.broker.initial_margin_used(regimes), 2),
+                tactical_reserve=round(self.broker.tactical_reserve_usd(), 2),
+                margin_free_book=round(self.broker.margin_free_for_book(regimes), 2),
+                margin_free_tactical=round(self.broker.margin_free_for_tactical(regimes), 2),
+                excess_margin=round(self.broker.excess_margin(regimes), 2),
+                tactical_open_risk=round(self.broker.tactical_open_risk(), 2),
+                tactical_open_risk_cap=tac_cap,
+                cumulative_fees=round(self.broker.cumulative_fees, 2),
+                cumulative_roll_costs=round(self.broker.cumulative_roll_costs, 2),
+                cumulative_tbill_interest=round(self.broker.cumulative_tbill_interest, 2),
+                positions=pos_views,
+                rolls=roll_views,
+                ledgers=ledger_views,
+            ),
+            hypotheses=[
+                HypothesisView(
+                    id=h.id,
+                    name=h.name,
+                    action=str(h.action),
+                    track=h.track,
+                    description=h.description,
+                    enabled=h.enabled,
+                    implemented=h.implemented,
+                    research_only=h.research_only,
+                )
+                for h in self.hypotheses.values()
+            ],
+            news=news_views,
+            clusters=cluster_views,
+            last_bar=sel_hist[-1] if sel_hist else None,
+        )

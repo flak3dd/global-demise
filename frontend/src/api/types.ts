@@ -1,0 +1,578 @@
+// Wire contract — mirrors backend/src/macrosentiment/api/schemas.py (Spec v3.2 Commodities Edition) 1:1.
+// Datetimes arrive over JSON/WebSocket as ISO-8601 UTC strings.
+
+export type EngineStatus = "warming" | "running" | "paused" | "killed" | "stopped";
+export type RegimeName = "calm" | "anxiety" | "panic" | "euphoria";
+export type PanicKindName = "supply_shock" | "demand_collapse" | "macro_liquidation" | "unclassified";
+export type BreakerName = "normal" | "risk_halved" | "halted" | "probation" | "locked";
+export type EventLevel = "info" | "warn" | "error" | "trade";
+export type SectorName = "energy" | "metals" | "grains";
+
+export interface EngineView {
+  status: EngineStatus;
+  mode: "paper";
+  spec_version: string;
+  selected_root: string;
+  active_roots: string[];
+  prefer_micro: boolean;
+  bar_interval_s: number;
+  bars_processed: number;
+  market_time: string | null;
+  data_fault: boolean;
+  feed: string;
+  auth_required: boolean;
+  n_eff: number;
+  declustered_panic_episodes: number;
+  trials_count: number;
+  provider_health: Record<string, string>;
+  /** Strategy profile (MSA_STRATEGY_PROFILE): balanced | active | patient. */
+  strategy_profile?: string;
+  profile?: Record<string, number | string | null>;
+}
+
+export interface RegimeDetailView {
+  state: RegimeName;
+  active_in_state_min: number;
+  pending_target: RegimeName | null;
+  pending_elapsed_min: number;
+  pending_required_min: number | null;
+  panic_episode_id: string;
+  euphoria_episode_id: string;
+  panic_kind: PanicKindName;
+  panic_conflict: boolean;
+  h1_eligible: boolean;
+  thresholds: Record<string, number>;
+}
+
+export interface CommoditySnapshot {
+  root: string;
+  name: string;
+  sector: SectorName;
+  exec_symbol: string;
+  active_trading: boolean;
+  session_open: boolean;
+  stale: boolean;
+  limit_locked: boolean;
+  in_roll_window: boolean;
+  event_blackout: boolean;
+  active_event: string | null;
+
+  held_contract: string;
+  second_contract: string;
+  third_contract: string;
+  roll_date: string;
+  days_to_roll: number;
+  point_value: number;
+  tick: number;
+  margin_per_contract: number;
+
+  close: number;
+  panama_close: number;
+  change_pct: number;
+  f1: number;
+  f2: number;
+  f3: number;
+  roll_yield_ann: number;
+  roll_yield_sa: number;
+  z_carry: number;
+  carry_comp: number;
+  trend_comp: number;
+  direction: number;
+
+  m_fear: number;
+  m_regime: number;
+  m_corr: number;
+  m_event: number;
+  target_contracts: number;
+  fractional_target: number;
+  held_contracts: number;
+  binding_cap: string;
+  book_tradeable: boolean;
+  h1_tradeable: boolean;
+  book_min_equity: number;
+  h1_min_equity: number;
+  /** Lot units: sizing is in the exec contract (micro when listed). Optional for older backends. */
+  full_symbol?: string;
+  full_point_value?: number;
+  lot_ratio?: number;
+  exec_contract?: string;
+  fractional_target_full?: number;
+  min_equity_one_lot?: number | null;
+
+  iv30_pct: number;
+  iv30_standin: boolean;
+  iv_term_ratio: number | null;
+  rr25: number | null;
+  signed_rr25_z: number;
+  skew_sign: number;
+  cot_mm_net_pct_oi: number | null;
+  cot_pct_rank: number | null;
+  crack_321_usd: number | null;
+  implied_lease: number | null;
+
+  f_slow: number;
+  f_fast: number;
+  f: number;
+  f_tilde: number;
+  f_vel: number;
+  g_tilde: number;
+  news_shock: number;
+  /** ΔF the conflict channel added to fear on the latest bar (0 when off / no data). */
+  conflict_df: number;
+  /** What M_fear would be without the conflict channel. */
+  m_fear_ex_conflict: number;
+  stretch: number;
+  atr_1d: number | null;
+  rv_ewma_ann: number;
+  vol_fc_ann: number;
+  structural_stress: boolean;
+  stress_reasons: string[];
+  fear_rising: boolean;
+  crowded_short: boolean;
+  curve_not_breaking: boolean;
+  weight_mode: string;
+  iv_var_share: number;
+  regime: RegimeDetailView;
+}
+
+export interface BreakerView {
+  state: BreakerName;
+  risk_scale: number;
+  hwm: number;
+  dd_20d: number;
+  dd_hwm: number;
+  dd_daily: number;
+  daily_loss_stop: number;
+  daily_stopped: boolean;
+  cooldown_until: string | null;
+  probation_trades: number;
+  halve_dd_20d: number;
+  halt_dd_20d: number;
+  halve_dd_hwm: number;
+  lock_dd_hwm: number;
+  probation_clean_trades: number;
+  starvation_share: number;
+  opportunities_starved: number;
+  opportunities_total: number;
+}
+
+export interface PositionView {
+  id: string;
+  root: string;
+  exec_symbol: string;
+  contract: string;
+  sleeve: string;
+  hypothesis: string;
+  side: string;
+  qty: number;
+  point_value: number;
+  entry_price: number;
+  mark_price: number;
+  notional_usd: number;
+  unrealized_pnl: number;
+  stop_price: number;
+  target_price: number | null;
+  horizon_ts: string | null;
+  opened_at: string;
+  open_stop_risk_usd: number;
+  trimmed_qty: number;
+  limit_locked: boolean;
+}
+
+export interface RollView {
+  ts: string;
+  root: string;
+  exec_symbol: string;
+  from_contract: string;
+  to_contract: string;
+  qty: number;
+  state: string;
+  near_exit_price: number;
+  far_entry_price: number;
+  realized_pnl: number;
+  roll_cost_usd: number;
+}
+
+export interface LedgerView {
+  id: string;
+  label: string;
+  equity: number;
+  return_pct: number;
+  max_dd_pct: number;
+  trades: number;
+}
+
+export interface PortfolioView {
+  equity: number;
+  cash: number;
+  starting_equity: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  gross_notional: number;
+  gross_notional_cap: number;
+  initial_margin_used: number;
+  tactical_reserve: number;
+  margin_free_book: number;
+  margin_free_tactical: number;
+  excess_margin: number;
+  tactical_open_risk: number;
+  tactical_open_risk_cap: number;
+  cumulative_fees: number;
+  cumulative_roll_costs: number;
+  cumulative_tbill_interest: number;
+  positions: PositionView[];
+  rolls: RollView[];
+  ledgers: LedgerView[];
+}
+
+export interface HypothesisView {
+  id: string;
+  name: string;
+  action: string;
+  track: string;
+  description: string;
+  enabled: boolean;
+  implemented: boolean;
+  research_only: boolean;
+}
+
+export interface NewsItemView {
+  item_id: string;
+  source: string;
+  tier1: boolean;
+  publish_ts: string;
+  headline: string;
+  channel: string;
+  commodities: string[];
+  fear_pressure: Record<string, number>;
+  price_direction: Record<string, number>;
+  urgency: number;
+  is_rumor: boolean;
+  is_retraction: boolean;
+  cluster_id: string;
+  /** Original article link when the wire provides one ("" otherwise). */
+  url?: string;
+  /** CFR conflict slugs whose actors the headline names (World tab). */
+  conflicts?: string[];
+}
+
+export interface ClusterView {
+  cluster_id: string;
+  channel: string;
+  commodities: string[];
+  urgency: number;
+  price_direction: Record<string, number>;
+  latest_ts: string;
+  retracted: boolean;
+  rumor_only: boolean;
+}
+
+export interface EventView {
+  id: number;
+  ts: string;
+  kind: string;
+  level: EventLevel;
+  message: string;
+  data: Record<string, unknown>;
+}
+
+export interface TradeView {
+  id: string;
+  root: string;
+  exec_symbol: string;
+  contract: string;
+  sleeve: string;
+  hypothesis: string;
+  side: string;
+  qty: number;
+  entry_ts: string;
+  exit_ts: string;
+  entry_price: number;
+  exit_price: number;
+  gross_pnl: number;
+  fees: number;
+  net_pnl: number;
+  exit_reason: string;
+}
+
+export interface FillView {
+  id: number;
+  ts: string;
+  root: string;
+  exec_symbol: string;
+  contract: string;
+  sleeve: string;
+  hypothesis: string;
+  side: string;
+  qty: number;
+  pos_qty_after: number;
+  price: number;
+  commission: number;
+  slippage_pts: number;
+  realized_pnl: number;
+  reason: string;
+}
+
+export interface TickPoint {
+  ts: string;
+  root: string;
+  contract: string;
+  price: number;
+  volume: number;
+  equity: number;
+}
+
+export interface BarPoint {
+  ts: string;
+  root: string;
+  contract: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  panama_close: number;
+  f_tilde: number;
+  g_tilde: number;
+  f_vel: number;
+  iv30_pct: number;
+  roll_yield_sa: number;
+  direction: number;
+  equity: number;
+  regime: RegimeName;
+  structural_stress: boolean;
+}
+
+export interface EquityPoint {
+  ts: string;
+  equity: number;
+  /** Parallel twin-ledger equities at the same mark (`full_v32`, `tbill_cash`, `passive_roll`, ...). */
+  ledgers: Record<string, number>;
+}
+
+/** Whole-run account equity curve (`GET /api/equity`): daily marks during warm-up, then one per live bar. */
+export interface EquityHistory {
+  starting_equity: number;
+  /** Market time when warm-up replay ended and the streaming paper run began (null while warming). */
+  live_since: string | null;
+  total_points: number;
+  downsampled: boolean;
+  ledger_labels: Record<string, string>;
+  points: EquityPoint[];
+}
+
+export interface StateSnapshot {
+  engine: EngineView;
+  commodities: Record<string, CommoditySnapshot>;
+  breaker: BreakerView;
+  portfolio: PortfolioView;
+  hypotheses: HypothesisView[];
+  news: NewsItemView[];
+  clusters: ClusterView[];
+  last_bar: BarPoint | null;
+  /** GROK World summary incl. the conflict channel's per-market ΔF on fear. */
+  world?: WorldSummaryView | null;
+  /** GROK outlook for the selected market (analysis; not an order input). */
+  outlook?: OutlookView | null;
+}
+
+// ---- GROK World: CFR Global Conflict Tracker ⨝ live sentiment + conflict channel ----------------
+
+export interface ConflictNewsView {
+  date: string;
+  title: string;
+  bullets: string[];
+  source_names: string[];
+  source_urls: string[];
+  url: string;
+}
+
+export interface ConflictAffectedView {
+  root: string;
+  name: string;
+  weight: number;
+  /** +1: escalation pushes price up (supply / haven); -1: demand-side (escalation pushes price down). */
+  side: number;
+  regime: RegimeName;
+  f: number;
+  f_tilde: number;
+  f_fast: number;
+  f_slow: number;
+  news_shock: number;
+  active_trading: boolean;
+  conflict_df: number;
+}
+
+export interface ConflictView {
+  slug: string;
+  name: string;
+  url: string;
+  region: string;
+  types: string[];
+  us_impact: string;
+  status: string;
+  overview_snippet: string;
+  date_modified: string | null;
+  lat: number | null;
+  lon: number | null;
+  severity: number;
+  severity_parts: Record<string, number>;
+  stale: boolean;
+  latest_news: ConflictNewsView[];
+  exposure: Record<string, number>;
+  affected: ConflictAffectedView[];
+  worst_regime: RegimeName | null;
+  live_wire: NewsItemView[];
+  sentiment_note: string;
+}
+
+export interface WorldTopView {
+  slug: string;
+  name: string;
+  status: string;
+  severity: number;
+  roots: string[];
+}
+
+export interface ConflictChannelRootView {
+  pressure: number;
+  worsening: number;
+  delta_f: number;
+  capped: boolean;
+  as_of: string | null;
+}
+
+/** Conflict trading channel: capped, point-in-time ΔF added to fear F for exposed markets. */
+export interface ConflictChannelView {
+  enabled: boolean;
+  version: string;
+  weight: number;
+  cap: number;
+  n_observations: number;
+  evaluated_at: string;
+  roots: Record<string, ConflictChannelRootView>;
+}
+
+export interface WorldSummaryView {
+  /** False once the conflict channel feeds fear (trading). */
+  display_only: boolean;
+  model_version: string;
+  source: string;
+  source_url: string;
+  stability: number;
+  n_conflicts: number;
+  n_worsening: number;
+  updated_at: string | null;
+  health: string;
+  stale: boolean;
+  version: number;
+  pressure: Record<string, number>;
+  top: WorldTopView[];
+  channel?: ConflictChannelView | null;
+}
+
+export interface StatusChangeView {
+  available_ts: string;
+  slug: string;
+  name: string;
+  old_status: string;
+  new_status: string;
+}
+
+export interface ConflictsResponse {
+  summary: WorldSummaryView;
+  conflicts: ConflictView[];
+  status_changes: StatusChangeView[];
+  /** Live wire headlines per market root (tagged with the root or naming an actor of an exposed conflict). */
+  headlines: Record<string, NewsItemView[]>;
+  n_wire_items: number;
+}
+
+export interface DriverView {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export interface OutlookHorizonView {
+  horizon: string;
+  days: number;
+  sd_pct: number;
+  mid: number;
+  lo68: number;
+  hi68: number;
+  lo95: number;
+  hi95: number;
+}
+
+export interface TrackRecordHorizon {
+  horizon: string;
+  n: number;
+  n_forward: number;
+  cover68: number | null;
+  cover95: number | null;
+  dir_n: number;
+  dir_hit: number | null;
+}
+
+export interface TrackRecordView {
+  scope: string;
+  feed: string;
+  pending: number;
+  horizons: TrackRecordHorizon[];
+  persistent: boolean;
+  n_sessions: number;
+  since: string | null;
+}
+
+export interface OutlookView {
+  display_only: boolean;
+  root: string;
+  model_version: string;
+  made_ts: string | null;
+  price: number;
+  vol_ann_pct: number;
+  base_vol_ann_pct: number;
+  iv_standin: boolean;
+  conflict_pressure: number;
+  vol_drivers: DriverView[];
+  lean: number;
+  p_up: number;
+  direction_drivers: DriverView[];
+  horizons: OutlookHorizonView[];
+  track_record: TrackRecordView;
+  track_record_all: TrackRecordView;
+}
+
+export type ServerMessage =
+  | { type: "hello"; state: StateSnapshot }
+  | {
+      type: "tick";
+      state: StateSnapshot;
+      bars: Record<string, BarPoint>;
+      ticks?: Record<string, TickPoint>;
+      events: EventView[];
+      trades: TradeView[];
+      fills?: FillView[];
+    }
+  | {
+      type: "status";
+      state: StateSnapshot;
+      events: EventView[];
+      trades?: TradeView[];
+      fills?: FillView[];
+    };
+
+export interface HealthResponse {
+  ok: boolean;
+  version: string;
+  spec: string;
+  status: EngineStatus;
+  mode: "paper";
+  feed: string;
+  active_roots: string[];
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+}

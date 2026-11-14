@@ -1,0 +1,915 @@
+/* ============================================================================
+ * World & Geo (`3 · World & Geo`) + GROK Statistical Outlook (`OutlookPanel`)
+ * 100% Unified Dark Terminal Tokens + `--geo` Geopolitical Accent Palette
+ * ============================================================================ */
+
+.world {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ---- 1. Filter & Channel Status Toolbar ----------------------------------- */
+.wbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+}
+
+.wstab {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-right: 10px;
+  border-right: 1px solid var(--hair);
+}
+.wstab-k {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.wstab-v {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.wstab-l {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--geo);
+}
+
+.wsel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.wsel select {
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--hair-strong);
+  background: var(--surface-rail);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.wstatus {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.st-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 3px 7px;
+  border-radius: var(--radius);
+  border: 1px solid var(--hair);
+  background: var(--surface-rail);
+  color: var(--muted);
+}
+.st-toggle:hover {
+  color: var(--text);
+  border-color: var(--hair-strong);
+}
+.st-toggle[aria-pressed="true"] {
+  color: var(--text);
+  border-color: var(--st, var(--geo));
+  background: var(--raised-2);
+}
+
+.dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.wchk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.wchk input {
+  accent-color: var(--geo);
+}
+
+.wbar-spacer {
+  flex: 1 1 auto;
+}
+
+.wdisp {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--hair-strong);
+  background: var(--surface-rail);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.wdisp-on {
+  color: var(--geo);
+  border-color: rgba(249, 115, 22, 0.45);
+  background: rgba(249, 115, 22, 0.1);
+}
+
+/* ---- 2. World Grids (Row 1: Map | 380px Inspector; Row 2: 7fr | 5fr) ------ */
+.world-row-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+.world-row-top > * {
+  min-width: 0;
+}
+
+.world-row-bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+.world-row-bottom > * {
+  min-width: 0;
+}
+
+.world-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ---- 3. WorldMap (Obsidian Ocean #080b10, Graphite Land #131924) ---------- */
+.wlegend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.wlegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wlegend .ring {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--anxiety);
+}
+
+.wmap {
+  position: relative;
+  width: 100%;
+  background: #080b10;
+  border-bottom: 1px solid var(--hair);
+  overflow: hidden;
+}
+.wmap-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 960 / 480;
+}
+.wmap-sea {
+  fill: #080b10;
+}
+.wmap-grat {
+  fill: none;
+  stroke: #10151f;
+}
+.wmap-land path {
+  fill: #131924;
+  stroke: #222c3d;
+}
+
+.wmap-m {
+  cursor: pointer;
+  opacity: 0.22;
+  transition: opacity 160ms ease;
+}
+.wmap-m[data-lit] {
+  opacity: 0.94;
+}
+.wmap-m[data-sel],
+.wmap-m:hover,
+.wmap-m:focus {
+  opacity: 1;
+  outline: none;
+}
+
+.wmap-dot {
+  stroke: #080b10;
+}
+.wmap-sel {
+  fill: rgba(249, 115, 22, 0.14);
+  stroke: var(--text);
+  stroke-dasharray: 3 2;
+}
+.wmap-labels {
+  pointer-events: none;
+}
+.wmap-leader {
+  fill: none;
+  stroke: rgba(197, 204, 216, 0.52);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.wmap-lbl {
+  font-family: var(--sans);
+  font-weight: 600;
+  fill: var(--text);
+  paint-order: stroke;
+  stroke: #080b10;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.wmap-tip {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 12px));
+  z-index: 15;
+  max-width: 240px;
+  padding: 6px 9px;
+  border-radius: var(--radius);
+  background: var(--raised-2);
+  border: 1px solid var(--hair-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  pointer-events: none;
+}
+.wmap-tip strong {
+  color: var(--text);
+}
+
+.wmap-foot {
+  padding: 7px 12px;
+  font-size: 11px;
+}
+
+/* ---- 4. Inspector Hotspots & ConflictDetail ------------------------------- */
+.world-side .panel-body {
+  max-height: 470px;
+  overflow-y: auto;
+}
+
+.wlist {
+  display: flex;
+  flex-direction: column;
+}
+.wlist-ul {
+  display: flex;
+  flex-direction: column;
+}
+.crow {
+  border-bottom: 1px solid var(--hair);
+}
+.crow:last-child {
+  border-bottom: none;
+}
+.crow-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: background 120ms ease;
+}
+.crow-btn:hover {
+  background: var(--raised);
+}
+.crow-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.crow-name {
+  flex: 1 1 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crow-sev {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+}
+.crow-meta {
+  font-size: 10.5px;
+}
+.crow-news {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wchanges {
+  padding: 10px 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--surface-rail);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wchanges ul {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* ConflictDetail Dossier */
+.cdet {
+  display: flex;
+  flex-direction: column;
+}
+.cdet-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.cdet-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cdet-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.cdet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.st-chip {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  color: var(--st, var(--geo));
+  border: 1px solid var(--st, var(--geo));
+  background: var(--surface-rail);
+}
+.chip-soft {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--raised);
+  border: 1px solid var(--hair);
+  color: var(--text-2);
+}
+
+.cdet-sev {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+}
+.sev-bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-rail);
+  overflow: hidden;
+}
+.sev-bar i {
+  display: block;
+  height: 100%;
+}
+.cdet-ov {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.42;
+}
+
+.cdet-sec {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.cdet-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cdet-note {
+  line-height: 1.4;
+}
+
+.cdet-news {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cdet-news li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+.cdet-news-h {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cdet-news ul {
+  padding-left: 14px;
+  list-style: disc;
+  color: var(--muted);
+  font-size: 11px;
+}
+.src-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.src-link {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.cdet-wire {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.cdet-foot {
+  padding: 8px 12px;
+}
+
+/* ---- 5. GeoChannelMatrix (`MarketsPressure` + `ConflictChannelPanel`) ----- */
+.wpress-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cp-bar {
+  display: inline-block;
+  width: 48px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--raised-2);
+  overflow: hidden;
+}
+.cp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--geo);
+}
+.chan-bar i {
+  background: var(--geo-worsening);
+}
+
+.tag-active {
+  display: inline-block;
+  margin-left: 5px;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  color: var(--pos);
+  border: 1px solid rgba(45, 212, 191, 0.36);
+  background: rgba(45, 212, 191, 0.08);
+}
+
+.wpress-links {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.chan-note {
+  padding: 8px 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--surface-rail);
+  font-size: 11px;
+  line-height: 1.42;
+}
+
+/* ---- 6. SentimentScale & LiveHeadlines ------------------------------------ */
+.sscale {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sscale-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.sscale-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 46px;
+  align-items: center;
+  gap: 8px;
+}
+.sscale-lbl {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.sscale-track {
+  position: relative;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+}
+.sscale-track .sg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  opacity: 0.45;
+}
+.sscale-track.cp .sg {
+  background: var(--geo);
+  opacity: 0.85;
+}
+.sscale-track .needle {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2.5px;
+  background: var(--text);
+  border-radius: 1px;
+}
+.sscale-track .needle-raw {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  background: var(--geo);
+}
+.sscale-val {
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sscale-ticks {
+  position: relative;
+  height: 12px;
+  margin-left: 76px;
+  margin-right: 54px;
+  font-size: 9.5px;
+}
+.sscale-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.sscale-comp {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.sscale-comp b {
+  color: var(--text);
+}
+
+.lh-empty {
+  padding: 12px;
+}
+.lh-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.lh-item {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lh-item:last-child {
+  border-bottom: none;
+}
+.lh-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10.5px;
+}
+.lh-src {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.lh-src[data-tier1] {
+  color: var(--pos);
+}
+.lh-head {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.4;
+}
+.lh-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.lh-conf {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--st, var(--geo));
+  color: var(--st, var(--geo));
+  background: var(--surface-rail);
+}
+.lh-conf:hover {
+  background: var(--raised);
+}
+
+/* ---- 7. GROK Statistical Outlook (`OutlookPanel` in `2 · Curve & Phase`) -- */
+.outlook-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ofan {
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ofan-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: center;
+}
+.ofan-h {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.ofan-track {
+  position: relative;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--raised);
+}
+.ofan-track .b95 {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: rgba(96, 165, 250, 0.22);
+  border-radius: 2px;
+}
+.ofan-track .b68 {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  background: rgba(96, 165, 250, 0.52);
+  border-radius: 2px;
+}
+.ofan-track .now {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--text);
+}
+.ofan-r {
+  grid-column: 2;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.ofan-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hair);
+}
+.ofan-key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ofan-key .k68,
+.ofan-key .k95,
+.ofan-key .know {
+  display: inline-block;
+  width: 8px;
+  height: 6px;
+  border-radius: 1px;
+}
+.ofan-key .k68 {
+  background: rgba(96, 165, 250, 0.55);
+}
+.ofan-key .k95 {
+  background: rgba(96, 165, 250, 0.25);
+}
+.ofan-key .know {
+  width: 2px;
+  height: 8px;
+  background: var(--text);
+}
+
+.outlook-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.outlook-col {
+  padding: 9px 10px;
+  border-radius: var(--radius);
+  background: var(--raised);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.olean {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.olean-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-rail);
+  overflow: hidden;
+}
+.olean-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--hair-strong);
+}
+.olean-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.olean-track i.up {
+  background: var(--pos);
+}
+.olean-track i.dn {
+  background: var(--neg);
+}
+.olean-lbl {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.odrv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.odrv li {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.odrv-l {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.odrv-bar {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-rail);
+  overflow: hidden;
+}
+.odrv-bar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--info);
+}
+.odrv-bar i[data-unit="dir"][data-sign="pos"] {
+  background: var(--pos);
+}
+.odrv-bar i[data-unit="dir"][data-sign="neg"] {
+  background: var(--neg);
+}
+.odrv-v {
+  text-align: right;
+  font-size: 10.5px;
+}
+
+.otrack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.otrack-foot {
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+/* ---- 8. World & Outlook Responsive Breakpoints ---------------------------- */
+@media (max-width: 1480px) {
+  .outlook-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1099px) {
+  .world-row-top,
+  .world-row-bottom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wbar-spacer {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .outlook-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wstab {
+    border-right: none;
+    padding-right: 0;
+    width: 100%;
+  }
+}

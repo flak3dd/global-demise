@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>GROK UI Template — Plate 2</title>
+<link rel="stylesheet" href="grok_style.css">
+<script>addEventListener('load',function(){setTimeout(function(){document.title='PAGEH:'+document.documentElement.scrollHeight;},50);});</script></head>
+<body><div class="doc">
+<div class="doc-head"><span class="doc-title">Plate 2 · GrokTensionStrip — Anatomy &amp; States</span><span class="doc-sub">new component · mounts under UniverseStrip · reads snapshot.grok · pure read-only</span></div>
+
+<div class="panel panel-pad">
+  <span class="plaque">WIREFRAME — ANATOMY (2× SCALE)</span>
+  <div class="grok-strip" style="margin-top:8px;font-size:14px">
+    <span class="strip-id">GEO-TENSION</span>
+    <span class="tense-pair" style="transform:scale(1.35);transform-origin:left center;margin:6px 14px 14px 2px"><span class="pair-name">RU–UA</span><span class="tense-blocks"><span class="tblock f3"></span><span class="tblock f3"></span><span class="tblock f3"></span></span><span class="trend up">↑</span><span class="pair-comms"><span class="actor-pill">CL</span><span class="actor-pill">ZW</span><span class="actor-pill">SI</span></span><span class="blk-chip">⛔ BLK</span></span>
+    <span class="aud"><span class="seg"><span class="s on"></span><span class="s on"></span><span class="s on"></span><span class="s warn"></span></span>12/20H · $0.41/$2 · 1 REJ</span>
+  </div>
+  <div class="swatches" style="margin-top:14px">
+    <div class="swatch"><div class="nm">① strip id</div><div class="use">"GEO-TENSION" label + 3px #FF8A4C bar; hidden entirely when grok.enabled=false</div></div>
+    <div class="swatch"><div class="nm">② pair</div><div class="use">mono pair code on raised tile; hover lifts border; click filters NewsPanel to pair</div></div>
+    <div class="swatch"><div class="nm">③ level blocks</div><div class="use">3 blocks; filled count = tension_level 0–3; f1 #F2B33D f2 #FF8A4C f3 #FF4D4F + glow</div></div>
+    <div class="swatch"><div class="nm">④ delta arrow</div><div class="use">Δlevel: ↑ escalating #FF4D4F · → stable #8A93A3 · ↓ de-escalating #3CCFB4</div></div>
+    <div class="swatch"><div class="nm">⑤ exposure pills</div><div class="use">_NATION_COMMODITY_EXPOSURE commodities, reuses selectRoot(); click selects commodity</div></div>
+    <div class="swatch"><div class="nm">⑥ blackout chip</div><div class="use">⛔ BLK shown when tension ≥ 2 → M_event floor 0.50, new entries gated</div></div>
+    <div class="swatch"><div class="nm">⑦ auditor meter</div><div class="use">4-seg budget: fills used vs cap; warn segment on rejects; "12/20H · $0.41/$2 · 1 REJ"</div></div>
+    <div class="swatch"><div class="nm">⑧ NEW tag</div><div class="use">dev-only ribbon marking the new mount point; never ships to prod UI</div></div>
+  </div>
+</div>
+<!--LEVELS-->
+<div class="panel panel-pad" style="margin-top:12px">
+  <span class="plaque">TENSION LEVELS 0–3 — COLOR + LABEL + TRADING CONSEQUENCE</span>
+  <div class="swatches" style="margin-top:10px">
+    <div class="swatch" style="width:172px"><div class="chipx" style="background:var(--t0)"></div><div class="nm">L0 · QUIET</div><div class="hx">#8A93A3</div><div class="use">no pair rendered; strip hidden when all pairs L0 and no audit traffic</div></div>
+    <div class="swatch" style="width:172px"><div class="chipx" style="background:var(--t1)"></div><div class="nm">L1 · POSTURING</div><div class="hx">#F2B33D</div><div class="use">no trade gating; news urgency boost capped at 0.85; sizing panel shows GEO context row only</div></div>
+    <div class="swatch" style="width:172px"><div class="chipx" style="background:var(--t2)"></div><div class="nm">L2 · STANDOFF</div><div class="hx">#FF8A4C</div><div class="use">M_event floor 0.50 for exposed commodities; ⛔ BLK chip on pair + tile border; slippage widened</div></div>
+    <div class="swatch" style="width:172px"><div class="chipx" style="background:var(--t3)"></div><div class="nm">L3 · HOSTILITIES</div><div class="hx">#FF4D4F</div><div class="use">M_event floor 0.50 · M_fear penalized; target size floored to 0 for exposed commodities; kill allowed</div></div>
+  </div>
+</div>
+
+<div class="panel panel-pad" style="margin-top:12px">
+  <span class="plaque">EDGE STATES — FLAG-OFF / EMPTY / DEGRADED</span>
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:10px">
+    <div>
+      <div style="font-size:10px;color:var(--faint);letter-spacing:.1em;margin-bottom:5px">FLAG OFF — MSA_GROK_ENABLE=FALSE</div>
+      <div class="universer" style="padding:9px;border:1px solid var(--hair)">
+        <div class="utile"><span class="r">CL</span><span class="px">71.84</span><span class="ch up">+1.9%</span><span class="st" style="color:var(--anxiety)">ANXIETY</span></div>
+        <div class="utile"><span class="r">GC</span><span class="px">2,431.6</span><span class="ch up">+0.8%</span><span class="st" style="color:var(--anxiety)">ANXIETY</span></div>
+        <div class="utile"><span class="r">NG</span><span class="px">2.917</span><span class="ch dn">−1.2%</span><span class="st" style="color:var(--calm)">CALM</span></div>
+      </div>
+      <div class="grok-strip" style="border:1px dashed var(--panic);border-top:0;padding:8px 9px;opacity:.35">
+        <span class="strip-id">GEO-TENSION</span><span class="pair-name">—</span><span style="font-size:10px;color:var(--faint)">strip not mounted</span>
+      </div>
+      <p class="note" style="margin-top:6px">Renders pixel-identical to pre-GROK build; no strip, no badges, no dots. Acceptance: screenshot diff = 0.</p>
+    </div>
+    <div>
+      <div style="font-size:10px;color:var(--faint);letter-spacing:.1em;margin-bottom:5px">EMPTY — FLAG ON, NO TENSIONS</div>
+      <div class="grok-strip" style="border:1px solid var(--hair)">
+        <span class="strip-id">GEO-TENSION</span><span style="font-size:10.5px;color:var(--faint)">no active tensions</span>
+      </div>
+      <p class="note" style="margin-top:6px">Strip may render a single muted line or nothing — never skeleton, never placeholder blocks.</p>
+    </div>
+    <div>
+      <div style="font-size:10px;color:var(--faint);letter-spacing:.1em;margin-bottom:5px">DEGRADED — AUDITOR UNREACHABLE</div>
+      <div class="grok-strip" style="border:1px solid var(--hair)">
+        <span class="strip-id">GEO-TENSION</span>
+        <span class="tense-pair"><span class="pair-name">RU–UA</span><span class="tense-blocks"><span class="tblock f2"></span><span class="tblock f2"></span><span class="tblock"></span></span><span class="trend flat">→</span><span class="pair-comms"><span class="actor-pill">CL</span></span></span>
+        <span class="aud" style="color:var(--anxiety)"><span class="seg"><span class="s"></span><span class="s"></span><span class="s"></span><span class="s warn"></span></span>AUDITOR STALE · RULES ONLY</span>
+      </div>
+      <p class="note" style="margin-top:6px">Distilled rules keep setting levels; stale auditor shows warn meter; never blocks the strip or trading surface.</p>
+    </div>
+  </div>
+</div></div></body></html>

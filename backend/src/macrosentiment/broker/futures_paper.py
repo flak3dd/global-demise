@@ -1,0 +1,1155 @@
+"""CME/CBOT futures paper broker, margin ledger, calendar-spread roll engine, and §11.1 parallel twins."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from typing import Any
+
+from macrosentiment.config import STRATEGY_PROFILES, StrategyProfile
+from macrosentiment.core.commodity import SPECS, ContractSpec, round_to_tick
+from macrosentiment.core.regime import Regime
+from macrosentiment.core.risk import REGIME_MULTIPLIER
+from macrosentiment.core.sizing_c import (
+    apply_timing,
+    grain_gap_sigma,
+    m_fear,
+    target_contracts,
+    target_contracts_detailed,
+)
+
+SLIPPAGE_TICKS: dict[Regime, float] = {
+    Regime.CALM: 0.5,
+    Regime.EUPHORIA: 0.5,
+    Regime.ANXIETY: 1.5,
+    Regime.PANIC: 3.0,
+}
+
+
+def fee_per_contract(spec: ContractSpec, prefer_micro: bool = True) -> float:
+    """Per-side commission + CME clearing fee in USD."""
+    is_micro = bool(prefer_micro and spec.micro is not None)
+    return 0.85 if is_micro else 2.25
+
+
+def stressed_margin(spec: ContractSpec, regime: Regime, prefer_micro: bool = True) -> float:
+    """Exchange initial margin per contract, stressed x1.5 in Anxiety/Panic (§7.1)."""
+    base = spec.exec_margin(prefer_micro)
+    mult = 1.5 if regime in (Regime.ANXIETY, Regime.PANIC) else 1.0
+    return base * mult
+
+
+@dataclass
+class FuturesPosition:
+    id: str
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str  # "direction" | "tactical"
+    hypothesis: str  # "H5+H6" | "H1" | "H3"
+    lock_key: str
+    qty: int  # signed whole contracts (never 0 while open)
+    point_value: float
+    entry_price: float
+    mark_price: float
+    entry_ts: datetime
+    stop_price: float  # broker-resident disaster stop (direction) or OCO stop (tactical)
+    stop_atr: float
+    k_stop: float
+    target_price: float | None = None
+    trail_atr: float | None = None
+    trail_active: bool = False
+    horizon_ts: datetime | None = None
+    cluster_id: str | None = None
+    limit_locked: bool = False
+    pre_trim_qty: int = 0  # direction-book baseline before active 10% overlay cuts
+    trimmed_qty: int = 0  # cumulative contracts trimmed by H2a / H2a-S / H4a
+
+    @property
+    def side(self) -> str:
+        return "LONG" if self.qty > 0 else "SHORT"
+
+    @property
+    def notional_usd(self) -> float:
+        return abs(self.qty) * max(self.mark_price, 0.0) * self.point_value
+
+    @property
+    def unrealized_pnl(self) -> float:
+        return (self.mark_price - self.entry_price) * self.qty * self.point_value
+
+    @property
+    def open_stop_risk_usd(self) -> float:
+        dist = (
+            max(0.0, self.mark_price - self.stop_price) if self.qty > 0 else max(0.0, self.stop_price - self.mark_price)
+        )
+        return abs(self.qty) * dist * self.point_value
+
+
+@dataclass(frozen=True)
+class FuturesFill:
+    ts: datetime
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str
+    hypothesis: str
+    qty: int  # signed delta contracts filled
+    price: float
+    commission: float
+    slippage_pts: float
+    realized_pnl: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class ClosedFuturesTrade:
+    id: str
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str
+    hypothesis: str
+    side: str
+    qty: int
+    entry_ts: datetime
+    exit_ts: datetime
+    entry_price: float
+    exit_price: float
+    gross_pnl: float
+    fees: float
+    net_pnl: float
+    exit_reason: str
+
+
+@dataclass(frozen=True)
+class RollRecord:
+    ts: datetime
+    root: str
+    exec_symbol: str
+    from_contract: str
+    to_contract: str
+    qty: int
+    state: str  # ROLL_PENDING -> NEAR_CLOSED -> FAR_OPENED -> BRACKET_REPEGGED
+    near_exit_price: float
+    far_entry_price: float
+    realized_pnl: float
+    roll_cost_usd: float
+
+
+class FuturesPaperBroker:
+    """Roll-aware, margin-enforced CME/CBOT futures paper broker (spec v3.2 §7–§9)."""
+
+    def __init__(
+        self,
+        starting_equity: float = 250_000.0,
+        prefer_micro: bool = True,
+        tbill_rate: float = 0.0425,
+        tactical_reserve_frac: float = 0.10,
+        max_margin_frac: float = 0.40,
+        dir_k_stop: float = 3.0,
+        trail_atr_mult: float = 1.5,
+    ) -> None:
+        self.dir_k_stop = dir_k_stop  # strategy profile: direction-book disaster stop in daily ATRs
+        self.trail_atr_mult = trail_atr_mult  # strategy profile: tactical trailing-stop distance
+        self.starting_equity = starting_equity
+        self.cash = starting_equity
+        self.prefer_micro = prefer_micro
+        self.tbill_rate = tbill_rate
+        self.tactical_reserve_frac = tactical_reserve_frac
+        self.max_margin_frac = max_margin_frac
+
+        self.positions: dict[str, FuturesPosition] = {}  # key: f"{sleeve}:{root}"
+        self.fills: list[FuturesFill] = []
+        self.closed_trades: list[ClosedFuturesTrade] = []
+        self.rolls: list[RollRecord] = []
+        self._seq = 0
+        self.cumulative_fees = 0.0
+        self.cumulative_roll_costs = 0.0
+        self.cumulative_tbill_interest = 0.0
+
+    # ---- Equity & Margin Accounting --------------------------------------------------------
+
+    def equity(self) -> float:
+        return self.cash + sum(p.unrealized_pnl for p in self.positions.values())
+
+    def gross_notional(self) -> float:
+        return sum(p.notional_usd for p in self.positions.values())
+
+    def direction_position(self, root: str) -> int:
+        pos = self.positions.get(f"direction:{root}")
+        return pos.qty if pos is not None else 0
+
+    def initial_margin_used(self, regimes: dict[str, Regime]) -> float:
+        total = 0.0
+        for pos in self.positions.values():
+            spec = SPECS[pos.root]
+            reg = regimes.get(pos.root, Regime.CALM)
+            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+        return total
+
+    def direction_margin_used(self, regimes: dict[str, Regime], exclude_root: str | None = None) -> float:
+        total = 0.0
+        for pos in self.positions.values():
+            if pos.sleeve != "direction" or pos.root == exclude_root:
+                continue
+            spec = SPECS[pos.root]
+            reg = regimes.get(pos.root, Regime.CALM)
+            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+        return total
+
+    def tactical_margin_used(self, regimes: dict[str, Regime]) -> float:
+        total = 0.0
+        for pos in self.positions.values():
+            if pos.sleeve != "tactical":
+                continue
+            spec = SPECS[pos.root]
+            reg = regimes.get(pos.root, Regime.CALM)
+            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+        return total
+
+    def tactical_reserve_usd(self) -> float:
+        return max(0.0, self.tactical_reserve_frac * self.equity())
+
+    def margin_free_for_book(self, regimes: dict[str, Regime], exclude_root: str | None = None) -> float:
+        eq = self.equity()
+        cap = self.max_margin_frac * eq - self.tactical_reserve_frac * eq
+        return max(0.0, cap - self.direction_margin_used(regimes, exclude_root=exclude_root))
+
+    def margin_free_for_tactical(self, regimes: dict[str, Regime]) -> float:
+        return max(0.0, self.tactical_reserve_usd() - self.tactical_margin_used(regimes))
+
+    def excess_margin(self, regimes: dict[str, Regime]) -> float:
+        return self.equity() - self.initial_margin_used(regimes)
+
+    def tactical_open_risk(self) -> float:
+        return sum(p.open_stop_risk_usd for p in self.positions.values() if p.sleeve == "tactical")
+
+    def accrue_daily_tbill(self) -> float:
+        """Credit 1 trading day of T-bill yield on cash collateral (§8 item 8)."""
+        if self.cash <= 0.0:
+            return 0.0
+        interest = self.cash * (self.tbill_rate / 252.0)
+        self.cash += interest
+        self.cumulative_tbill_interest += interest
+        return interest
+
+    # ---- Execution Helpers -----------------------------------------------------------------
+
+    def _exec_price(self, spec: ContractSpec, ref_price: float, side_qty: int, regime: Regime) -> tuple[float, float]:
+        slip_ticks = SLIPPAGE_TICKS.get(regime, 1.0)
+        slip_pts = slip_ticks * spec.tick * (1.0 if side_qty > 0 else -1.0)
+        px = round_to_tick(ref_price + slip_pts, spec.tick)
+        return px, abs(slip_pts)
+
+    def _disaster_stop(
+        self, spec: ContractSpec, ref_price: float, qty: int, atr_1d: float, k_stop: float = 3.0
+    ) -> float:
+        dist = k_stop * max(atr_1d, spec.tick * 4.0)
+        raw = ref_price - dist if qty > 0 else ref_price + dist
+        return round_to_tick(raw, spec.tick)
+
+    # ---- Marking, Protective Stops, Limit-Lock Shadow Price & Margin Call ------------------
+
+    def on_bar_mark_and_stops(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        contract: str,
+        open_px: float,
+        high_px: float,
+        low_px: float,
+        close_px: float,
+        regime: Regime,
+        limit_locked: bool = False,
+        retracted_clusters: set[str] | None = None,
+        conflicted_episodes: set[str] | None = None,
+    ) -> tuple[list[FuturesFill], int]:
+        """Mark open positions for ``root`` and trigger stops/targets/horizons/invalidations.
+
+        Returns ``(fills, closed_trades_count_for_probation)``.
+        """
+        spec = SPECS[root]
+        out_fills: list[FuturesFill] = []
+        closed_for_probation = 0
+
+        for key in (f"direction:{root}", f"tactical:{root}"):
+            pos = self.positions.get(key)
+            if pos is None or pos.contract != contract:
+                continue
+
+            pos.limit_locked = limit_locked
+            if limit_locked and spec.daily_limit is not None:
+                # §7.3 Shadow price: 1 extra limit move against position; NO stop fills while locked
+                adverse = -spec.daily_limit if pos.qty > 0 else spec.daily_limit
+                pos.mark_price = close_px + adverse
+                continue
+
+            pos.mark_price = close_px
+            exit_reason: str | None = None
+            raw_exit_px: float | None = None
+
+            # 1. Gap-through or intrabar protective stop (§8 item 7)
+            if pos.qty > 0 and low_px <= pos.stop_price:
+                raw_exit_px = open_px if open_px < pos.stop_price else pos.stop_price
+                exit_reason = "disaster_stop" if pos.sleeve == "direction" else "stop_loss"
+            elif pos.qty < 0 and high_px >= pos.stop_price:
+                raw_exit_px = open_px if open_px > pos.stop_price else pos.stop_price
+                exit_reason = "disaster_stop" if pos.sleeve == "direction" else "stop_loss"
+
+            # 2. Tactical target / trailing stop / horizon / cluster retraction / panic conflict
+            if exit_reason is None and pos.sleeve == "tactical":
+                hit_tp = pos.target_price is not None and (
+                    (pos.qty > 0 and high_px >= pos.target_price) or (pos.qty < 0 and low_px <= pos.target_price)
+                )
+                if hit_tp and pos.target_price is not None:
+                    raw_exit_px = pos.target_price
+                    exit_reason = "profit_target_2R"
+
+                if exit_reason is None and pos.horizon_ts is not None and ts >= pos.horizon_ts:
+                    raw_exit_px = close_px
+                    exit_reason = "time_horizon_exit"
+
+                if (
+                    exit_reason is None
+                    and pos.cluster_id is not None
+                    and retracted_clusters
+                    and pos.cluster_id in retracted_clusters
+                ):
+                    raw_exit_px = close_px
+                    exit_reason = "cluster_retracted"
+
+                if (
+                    exit_reason is None
+                    and pos.hypothesis == "H1"
+                    and conflicted_episodes
+                    and pos.lock_key in conflicted_episodes
+                ):
+                    raw_exit_px = close_px
+                    exit_reason = "panic_kind_conflict"
+
+                # Ratchet +1R trailing stop if still open
+                if exit_reason is None and pos.trail_atr:
+                    one_r = pos.k_stop * pos.stop_atr
+                    if pos.qty > 0 and high_px - pos.entry_price >= one_r:
+                        pos.trail_active = True
+                        new_stop = round_to_tick(high_px - pos.trail_atr, spec.tick)
+                        pos.stop_price = max(pos.stop_price, new_stop)
+                    elif pos.qty < 0 and pos.entry_price - low_px >= one_r:
+                        pos.trail_active = True
+                        new_stop = round_to_tick(low_px + pos.trail_atr, spec.tick)
+                        pos.stop_price = min(pos.stop_price, new_stop)
+
+            if exit_reason is not None and raw_exit_px is not None:
+                fill = self._close_position(key, ts, raw_exit_px, regime, exit_reason)
+                if fill is not None:
+                    out_fills.append(fill)
+                    closed_for_probation += 1
+
+        return out_fills, closed_for_probation
+
+    def _close_position(
+        self, key: str, ts: datetime, ref_price: float, regime: Regime, reason: str
+    ) -> FuturesFill | None:
+        pos = self.positions.pop(key, None)
+        if pos is None:
+            return None
+        spec = SPECS[pos.root]
+        delta_qty = -pos.qty
+        fill_px, slip_pts = self._exec_price(spec, ref_price, delta_qty, regime)
+        comm = abs(delta_qty) * fee_per_contract(spec, self.prefer_micro)
+        gross = (fill_px - pos.entry_price) * pos.qty * pos.point_value
+        net = gross - comm
+        self.cash += net
+        self.cumulative_fees += comm
+
+        fill = FuturesFill(
+            ts=ts,
+            root=pos.root,
+            exec_symbol=pos.exec_symbol,
+            contract=pos.contract,
+            sleeve=pos.sleeve,
+            hypothesis=pos.hypothesis,
+            qty=delta_qty,
+            price=fill_px,
+            commission=comm,
+            slippage_pts=slip_pts,
+            realized_pnl=net,
+            reason=reason,
+        )
+        self.fills.append(fill)
+        self.closed_trades.append(
+            ClosedFuturesTrade(
+                id=pos.id,
+                root=pos.root,
+                exec_symbol=pos.exec_symbol,
+                contract=pos.contract,
+                sleeve=pos.sleeve,
+                hypothesis=pos.hypothesis,
+                side=pos.side,
+                qty=abs(pos.qty),
+                entry_ts=pos.entry_ts,
+                exit_ts=ts,
+                entry_price=pos.entry_price,
+                exit_price=fill_px,
+                gross_pnl=gross,
+                fees=comm,
+                net_pnl=net,
+                exit_reason=reason,
+            )
+        )
+        return fill
+
+    # ---- Calendar-Spread Contract Roll (§8 item 3, §9.2) -----------------------------------
+
+    def execute_calendar_roll(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        to_contract: str,
+        near_price: float,
+        far_price: float,
+        atr_1d: float,
+    ) -> RollRecord | None:
+        """Roll direction-book position via exchange calendar spread (0 probation trade count)."""
+        key = f"direction:{root}"
+        pos = self.positions.get(key)
+        if pos is None or pos.contract == to_contract:
+            return None
+        spec = SPECS[root]
+        from_contract = pos.contract
+        qty = pos.qty
+
+        # Half-spread roll cost of 0.5 tick per leg + fees on both legs
+        leg_slip = 0.5 * spec.tick * (1.0 if qty < 0 else -1.0)
+        near_exit = round_to_tick(near_price + leg_slip, spec.tick)
+        far_entry = round_to_tick(far_price - leg_slip, spec.tick)
+        comm = 2.0 * abs(qty) * fee_per_contract(spec, self.prefer_micro)
+        spread_slip_usd = abs(qty) * spec.tick * pos.point_value
+        gross_near = (near_exit - pos.entry_price) * qty * pos.point_value
+        net_near = gross_near - comm
+        self.cash += net_near
+        self.cumulative_fees += comm
+        self.cumulative_roll_costs += comm + spread_slip_usd
+
+        pos.contract = to_contract
+        pos.entry_price = far_entry
+        pos.mark_price = far_entry
+        pos.stop_price = self._disaster_stop(spec, far_entry, qty, atr_1d, k_stop=self.dir_k_stop)
+
+        rec = RollRecord(
+            ts=ts,
+            root=root,
+            exec_symbol=pos.exec_symbol,
+            from_contract=from_contract,
+            to_contract=to_contract,
+            qty=qty,
+            state="BRACKET_REPEGGED",
+            near_exit_price=near_exit,
+            far_entry_price=far_entry,
+            realized_pnl=net_near,
+            roll_cost_usd=comm + spread_slip_usd,
+        )
+        self.rolls.append(rec)
+        self.fills.append(
+            FuturesFill(
+                ts=ts,
+                root=root,
+                exec_symbol=pos.exec_symbol,
+                contract=to_contract,
+                sleeve="direction",
+                hypothesis="ROLL",
+                qty=qty,
+                price=far_entry,
+                commission=comm,
+                slippage_pts=spec.tick,
+                realized_pnl=net_near,
+                reason=f"calendar_roll {from_contract}->{to_contract}",
+            )
+        )
+        return rec
+
+    # ---- Daily Direction-Book Rebalance (H5 + H6) & 10% Overlay Trims ----------------------
+
+    def rebalance_direction_book(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        contract: str,
+        target_qty: int,
+        ref_price: float,
+        atr_1d: float,
+        regime: Regime,
+        limit_locked: bool = False,
+        reason: str = "daily_rebalance",
+    ) -> tuple[FuturesFill | None, int]:
+        """Rebalance direction sleeve to ``target_qty``; returns ``(fill, closed_trades_count)``."""
+        if limit_locked:
+            return None, 0
+        spec = SPECS[root]
+        key = f"direction:{root}"
+        pos = self.positions.get(key)
+        cur_qty = pos.qty if pos is not None else 0
+        if target_qty == cur_qty:
+            if pos is not None:
+                pos.stop_price = self._disaster_stop(spec, ref_price, pos.qty, atr_1d, k_stop=self.dir_k_stop)
+            return None, 0
+
+        if target_qty == 0:
+            fill = self._close_position(key, ts, ref_price, regime, reason)
+            return fill, (1 if fill is not None else 0)
+
+        # Sign flip: close existing side first, then open new side cleanly
+        closed_cnt = 0
+        if pos is not None and (pos.qty > 0) != (target_qty > 0):
+            self._close_position(key, ts, ref_price, regime, f"{reason}_flip_close")
+            pos = None
+            cur_qty = 0
+            closed_cnt = 1
+
+        delta = target_qty - cur_qty
+        fill_px, slip_pts = self._exec_price(spec, ref_price, delta, regime)
+        comm = abs(delta) * fee_per_contract(spec, self.prefer_micro)
+        realized = -comm
+
+        if pos is None:
+            self._seq += 1
+            exec_sym = spec.exec_symbol(self.prefer_micro)
+            pv = spec.exec_point_value(self.prefer_micro)
+            self.cash -= comm
+            self.cumulative_fees += comm
+            self.positions[key] = FuturesPosition(
+                id=f"dir-{root}-{self._seq}",
+                root=root,
+                exec_symbol=exec_sym,
+                contract=contract,
+                sleeve="direction",
+                hypothesis="H5+H6",
+                lock_key=f"{root}:direction",
+                qty=target_qty,
+                point_value=pv,
+                entry_price=fill_px,
+                mark_price=ref_price,
+                entry_ts=ts,
+                stop_price=self._disaster_stop(spec, fill_px, target_qty, atr_1d, k_stop=self.dir_k_stop),
+                stop_atr=atr_1d,
+                k_stop=self.dir_k_stop,
+                pre_trim_qty=target_qty,
+                trimmed_qty=0,
+            )
+        elif abs(target_qty) > abs(pos.qty):
+            # Adding to same-direction position -> weighted average entry price
+            old_abs, add_abs = abs(pos.qty), abs(delta)
+            pos.entry_price = (pos.entry_price * old_abs + fill_px * add_abs) / (old_abs + add_abs)
+            pos.qty = target_qty
+            pos.mark_price = ref_price
+            pos.pre_trim_qty = target_qty
+            pos.stop_price = self._disaster_stop(spec, ref_price, target_qty, atr_1d, k_stop=self.dir_k_stop)
+            self.cash -= comm
+            self.cumulative_fees += comm
+        else:
+            # Partial reduction (`reduce_only`) -> realizes proportional P&L and counts for PROBATION
+            closed_units = abs(delta)
+            side_sgn = 1.0 if pos.qty > 0 else -1.0
+            gross = (fill_px - pos.entry_price) * side_sgn * closed_units * pos.point_value
+            realized = gross - comm
+            self.cash += realized
+            self.cumulative_fees += comm
+            pos.qty = target_qty
+            pos.mark_price = ref_price
+            pos.stop_price = self._disaster_stop(spec, ref_price, target_qty, atr_1d, k_stop=self.dir_k_stop)
+            closed_cnt += 1
+
+        fill = FuturesFill(
+            ts=ts,
+            root=root,
+            exec_symbol=spec.exec_symbol(self.prefer_micro),
+            contract=contract,
+            sleeve="direction",
+            hypothesis="H5+H6",
+            qty=delta,
+            price=fill_px,
+            commission=comm,
+            slippage_pts=slip_pts,
+            realized_pnl=realized,
+            reason=reason,
+        )
+        self.fills.append(fill)
+        return fill, closed_cnt
+
+    def apply_overlay_trim(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        hypothesis: str,
+        ref_price: float,
+        atr_1d: float,
+        regime: Regime,
+        frac: float = 0.10,
+        max_cum: float = 0.30,
+    ) -> tuple[FuturesFill | None, str]:
+        """§5.1: Cut 10% of pre-trim direction-book position (truncated, 30% cumulative cap)."""
+        key = f"direction:{root}"
+        pos = self.positions.get(key)
+        if pos is None or pos.qty == 0:
+            return None, "no_direction_position"
+        if pos.limit_locked:
+            return None, "limit_locked"
+
+        base_abs = max(abs(pos.pre_trim_qty), abs(pos.qty))
+        pos.pre_trim_qty = base_abs if pos.qty > 0 else -base_abs
+        step_units = math.floor(base_abs * frac)
+        max_trim_units = math.floor(base_abs * max_cum)
+        remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
+        cut = min(step_units, remaining_cap, abs(pos.qty))
+        if cut <= 0:
+            return None, "below_min_trim" if step_units == 0 else "cum_trim_cap_30pct"
+
+        sgn = 1 if pos.qty > 0 else -1
+        new_qty = pos.qty - sgn * cut
+        fill, _ = self.rebalance_direction_book(
+            ts=ts,
+            root=root,
+            contract=pos.contract,
+            target_qty=new_qty,
+            ref_price=ref_price,
+            atr_1d=atr_1d,
+            regime=regime,
+            reason=f"{hypothesis}_trim_10pct",
+        )
+        if pos.root and f"direction:{root}" in self.positions:
+            self.positions[f"direction:{root}"].trimmed_qty += sgn * cut
+        return fill, "filled"
+
+    # ---- Tactical Sleeve Execution (H1 2nd Contract / H3 Playbooks) ------------------------
+
+    def open_tactical(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        contract: str,
+        hypothesis: str,
+        lock_key: str,
+        qty: int,
+        ref_price: float,
+        stop_atr: float,
+        k_stop: float,
+        target_r: float,
+        horizon_ts: datetime,
+        regime: Regime,
+        cluster_id: str | None = None,
+    ) -> FuturesFill | None:
+        if qty == 0 or f"tactical:{root}" in self.positions:
+            return None
+        spec = SPECS[root]
+        fill_px, slip_pts = self._exec_price(spec, ref_price, qty, regime)
+        comm = abs(qty) * fee_per_contract(spec, self.prefer_micro)
+        self.cash -= comm
+        self.cumulative_fees += comm
+
+        sgn = 1.0 if qty > 0 else -1.0
+        stop_dist = k_stop * stop_atr
+        stop_px = round_to_tick(fill_px - sgn * stop_dist, spec.tick)
+        target_px = round_to_tick(fill_px + sgn * target_r * stop_dist, spec.tick)
+
+        self._seq += 1
+        exec_sym = spec.exec_symbol(self.prefer_micro)
+        pv = spec.exec_point_value(self.prefer_micro)
+        self.positions[f"tactical:{root}"] = FuturesPosition(
+            id=f"tac-{root}-{self._seq}",
+            root=root,
+            exec_symbol=exec_sym,
+            contract=contract,
+            sleeve="tactical",
+            hypothesis=hypothesis,
+            lock_key=lock_key,
+            qty=qty,
+            point_value=pv,
+            entry_price=fill_px,
+            mark_price=ref_price,
+            entry_ts=ts,
+            stop_price=stop_px,
+            stop_atr=stop_atr,
+            k_stop=k_stop,
+            target_price=target_px,
+            trail_atr=self.trail_atr_mult * stop_atr,
+            horizon_ts=horizon_ts,
+            cluster_id=cluster_id,
+        )
+        fill = FuturesFill(
+            ts=ts,
+            root=root,
+            exec_symbol=exec_sym,
+            contract=contract,
+            sleeve="tactical",
+            hypothesis=hypothesis,
+            qty=qty,
+            price=fill_px,
+            commission=comm,
+            slippage_pts=slip_pts,
+            realized_pnl=-comm,
+            reason=f"{hypothesis}_entry",
+        )
+        self.fills.append(fill)
+        return fill
+
+    def enforce_margin_call(
+        self, ts: datetime, prices: dict[str, float], regimes: dict[str, Regime]
+    ) -> list[FuturesFill]:
+        """§8 item 5: If excess margin < 0, force reduce_only cuts until margin is restored."""
+        forced: list[FuturesFill] = []
+        while self.positions and self.excess_margin(regimes) < 0.0:
+            # Cut 1 contract from the position consuming the most margin
+            worst_key = max(
+                self.positions,
+                key=lambda k: (
+                    abs(self.positions[k].qty)
+                    * stressed_margin(
+                        SPECS[self.positions[k].root],
+                        regimes.get(self.positions[k].root, Regime.CALM),
+                        self.prefer_micro,
+                    )
+                ),
+            )
+            pos = self.positions[worst_key]
+            px = prices.get(pos.root, pos.mark_price)
+            reg = regimes.get(pos.root, Regime.PANIC)
+            if abs(pos.qty) <= 1 or pos.sleeve == "tactical":
+                fill = self._close_position(worst_key, ts, px, reg, "margin_call_liquidation")
+                if fill:
+                    forced.append(fill)
+            else:
+                sgn = 1 if pos.qty > 0 else -1
+                fill, _ = self.rebalance_direction_book(
+                    ts=ts,
+                    root=pos.root,
+                    contract=pos.contract,
+                    target_qty=pos.qty - sgn,
+                    ref_price=px,
+                    atr_1d=pos.stop_atr,
+                    regime=reg,
+                    reason="margin_call_reduction",
+                )
+                if fill:
+                    forced.append(fill)
+        return forced
+
+    def flatten_all(
+        self, ts: datetime, prices: dict[str, float], regimes: dict[str, Regime], reason: str
+    ) -> list[FuturesFill]:
+        out: list[FuturesFill] = []
+        for key in list(self.positions.keys()):
+            pos = self.positions[key]
+            px = prices.get(pos.root, pos.mark_price)
+            reg = regimes.get(pos.root, Regime.PANIC)
+            fill = self._close_position(key, ts, px, reg, reason)
+            if fill is not None:
+                out.append(fill)
+        return out
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "starting_equity": self.starting_equity,
+            "cash": self.cash,
+            "prefer_micro": self.prefer_micro,
+            "seq": self._seq,
+            "cumulative_fees": self.cumulative_fees,
+            "cumulative_roll_costs": self.cumulative_roll_costs,
+            "cumulative_tbill_interest": self.cumulative_tbill_interest,
+            "positions": {
+                k: {
+                    **asdict(v),
+                    "entry_ts": v.entry_ts.isoformat(),
+                    "horizon_ts": v.horizon_ts.isoformat() if v.horizon_ts else None,
+                }
+                for k, v in self.positions.items()
+            },
+        }
+
+    @classmethod
+    def from_snapshot(cls, snap: dict[str, Any]) -> FuturesPaperBroker:
+        b = cls(
+            starting_equity=float(snap["starting_equity"]),
+            prefer_micro=bool(snap.get("prefer_micro", True)),
+        )
+        b.cash = float(snap["cash"])
+        b._seq = int(snap.get("seq", 0))
+        b.cumulative_fees = float(snap.get("cumulative_fees", 0.0))
+        b.cumulative_roll_costs = float(snap.get("cumulative_roll_costs", 0.0))
+        b.cumulative_tbill_interest = float(snap.get("cumulative_tbill_interest", 0.0))
+        for k, p in snap.get("positions", {}).items():
+            b.positions[k] = FuturesPosition(
+                id=p["id"],
+                root=p["root"],
+                exec_symbol=p["exec_symbol"],
+                contract=p["contract"],
+                sleeve=p["sleeve"],
+                hypothesis=p["hypothesis"],
+                lock_key=p["lock_key"],
+                qty=int(p["qty"]),
+                point_value=float(p["point_value"]),
+                entry_price=float(p["entry_price"]),
+                mark_price=float(p["mark_price"]),
+                entry_ts=datetime.fromisoformat(p["entry_ts"]),
+                stop_price=float(p["stop_price"]),
+                stop_atr=float(p["stop_atr"]),
+                k_stop=float(p["k_stop"]),
+                target_price=p.get("target_price"),
+                trail_atr=p.get("trail_atr"),
+                trail_active=bool(p.get("trail_active", False)),
+                horizon_ts=datetime.fromisoformat(p["horizon_ts"]) if p.get("horizon_ts") else None,
+                cluster_id=p.get("cluster_id"),
+                limit_locked=bool(p.get("limit_locked", False)),
+                pre_trim_qty=int(p.get("pre_trim_qty", p["qty"])),
+                trimmed_qty=int(p.get("trimmed_qty", 0)),
+            )
+        return b
+
+
+# ---- §11.1 Parallel Validation & Ablation Ledgers ------------------------------------------
+
+
+@dataclass
+class ShadowSleeveBook:
+    """Lightweight continuous or whole-unit twin ledger marked on identical fills & costs."""
+
+    name: str
+    label: str
+    cash: float
+    fractional: bool = False
+    positions: dict[str, float] = field(default_factory=dict)  # root -> signed contracts
+    last_prices: dict[str, float] = field(default_factory=dict)
+    contracts: dict[str, str] = field(default_factory=dict)
+    peak_equity: float = 0.0
+    max_drawdown: float = 0.0
+    trades: int = 0
+
+    def __post_init__(self) -> None:
+        self.peak_equity = self.cash
+
+    def mark(self, root: str, contract: str, price: float, prefer_micro: bool = True) -> None:
+        spec = SPECS[root]
+        pv = spec.exec_point_value(prefer_micro)
+        qty = self.positions.get(root, 0.0)
+        prev_px = self.last_prices.get(root)
+        prev_c = self.contracts.get(root)
+        if qty != 0.0 and prev_px is not None and prev_c == contract:
+            self.cash += (price - prev_px) * qty * pv
+        elif qty != 0.0 and prev_c is not None and prev_c != contract:
+            # Calendar roll cost in twin ledger
+            self.cash -= abs(qty) * (2.0 * fee_per_contract(spec, prefer_micro) + spec.tick * pv)
+        self.last_prices[root] = price
+        self.contracts[root] = contract
+        self._update_dd()
+
+    def set_target(
+        self,
+        root: str,
+        contract: str,
+        target_qty: float,
+        price: float,
+        regime: Regime,
+        prefer_micro: bool = True,
+    ) -> None:
+        spec = SPECS[root]
+        pv = spec.exec_point_value(prefer_micro)
+        cur = self.positions.get(root, 0.0)
+        delta = target_qty - cur
+        if abs(delta) < (0.02 if self.fractional else 1.0):
+            return
+        slip_pts = SLIPPAGE_TICKS.get(regime, 1.0) * spec.tick
+        cost = abs(delta) * (fee_per_contract(spec, prefer_micro) + slip_pts * pv)
+        self.cash -= cost
+        self.positions[root] = target_qty
+        self.last_prices[root] = price
+        self.contracts[root] = contract
+        self.trades += 1
+        self._update_dd()
+
+    def accrue_tbill(self, rate: float) -> None:
+        if self.cash > 0.0:
+            self.cash += self.cash * (rate / 252.0)
+            self._update_dd()
+
+    def _update_dd(self) -> None:
+        self.peak_equity = max(self.peak_equity, self.cash)
+        if self.peak_equity > 0:
+            self.max_drawdown = max(self.max_drawdown, (self.peak_equity - self.cash) / self.peak_equity)
+
+
+PROFILE_LEDGERS: tuple[str, ...] = ("active", "patient")
+
+
+def gate_increase(cur: float, target: float, allowed: bool) -> float:
+    """When new risk is not ``allowed``, keep reductions/exits but never open, add or flip into new risk."""
+    if allowed or target == 0.0:
+        return target
+    if cur == 0.0:
+        return 0.0
+    if (target > 0) != (cur > 0):
+        return 0.0  # a flip becomes a close
+    return target if abs(target) <= abs(cur) else cur
+
+
+class ParallelLedgerSuite:
+    """Maintains all 5 §11.1 pilot comparison ledgers + fractional_shadow + strategy-profile shadows."""
+
+    def __init__(
+        self,
+        starting_equity: float = 250_000.0,
+        prefer_micro: bool = True,
+        tbill_rate: float = 0.0425,
+    ) -> None:
+        self.starting_equity = starting_equity
+        self.prefer_micro = prefer_micro
+        self.tbill_rate = tbill_rate
+        self.full_peak = starting_equity
+        self.full_max_dd = 0.0
+
+        self.no_fear = ShadowSleeveBook("no_fear_twin", "No-Fear Twin (M_fear=1, w_iv=0, no timing)", starting_equity)
+        self.no_trim = ShadowSleeveBook("no_trim_twin", "No-Trim Twin (10% overlays off)", starting_equity)
+        self.passive_roll = ShadowSleeveBook("passive_roll", "Passive Equal-Risk Long Roll", starting_equity)
+        self.tbill_cash = ShadowSleeveBook("tbill_cash", "T-Bill Cash Hurdle", starting_equity)
+        self.fractional_shadow = ShadowSleeveBook(
+            "fractional_shadow", "Fractional Shadow (0 lot-rounding)", starting_equity, fractional=True
+        )
+        # Strategy-profile shadows: whole-lot direction books run with the profile table's own parameters.
+        self.profile_specs: dict[str, StrategyProfile] = {k: STRATEGY_PROFILES[k] for k in PROFILE_LEDGERS}
+        self.profile_books: dict[str, ShadowSleeveBook] = {
+            k: ShadowSleeveBook(
+                f"profile_{k}",
+                f"Profile: {k.title()} (×{p.size_mult:g} size, band {p.rebalance_band:g}, "
+                f"k_stop {p.dir_k_stop:g}, |D|≥{p.entry_threshold:g})",
+                starting_equity,
+            )
+            for k, p in self.profile_specs.items()
+        }
+
+    def mark_bar(self, root: str, contract: str, price: float, full_equity: float) -> None:
+        self.full_peak = max(self.full_peak, full_equity)
+        if self.full_peak > 0:
+            self.full_max_dd = max(self.full_max_dd, (self.full_peak - full_equity) / self.full_peak)
+        twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow)
+        for book in (*twins, *self.profile_books.values()):
+            book.mark(root, contract, price, self.prefer_micro)
+
+    def on_daily_settlement(
+        self,
+        *,
+        active_roots: tuple[str, ...],
+        prices: dict[str, float],
+        contracts: dict[str, str],
+        directions: dict[str, float],
+        rv_anns: dict[str, float],
+        vol_fc_anns: dict[str, float],
+        f_tildes: dict[str, float],
+        fear_risings: dict[str, bool],
+        atr_1ds: dict[str, float],
+        regimes: dict[str, Regime],
+        m_cb: float,
+        m_corrs: dict[str, float],
+        m_events: dict[str, float],
+        n_eff: float,
+        sigma_target: float = 0.10,
+        book_risk_frac: float = 0.006,
+        base_sigma_target: float | None = None,
+        base_book_risk_frac: float | None = None,
+        entry_ok: dict[str, bool] | None = None,
+    ) -> None:
+        """``sigma_target``/``book_risk_frac`` are the live profile's effective values (used by the original
+        twins); profile shadows apply their own ``size_mult`` to ``base_*`` (defaults: the same values).
+        ``entry_ok[root] is False`` (sentiment gate) blocks new risk in the profile shadows only."""
+        for book in (
+            self.no_fear,
+            self.no_trim,
+            self.passive_roll,
+            self.tbill_cash,
+            self.fractional_shadow,
+            *self.profile_books.values(),
+        ):
+            book.accrue_tbill(self.tbill_rate)
+        b_sigma = sigma_target if base_sigma_target is None else base_sigma_target
+        b_risk = book_risk_frac if base_book_risk_frac is None else base_book_risk_frac
+
+        for root in active_roots:
+            px = prices.get(root, 0.0)
+            atr = atr_1ds.get(root, 0.0)
+            if px <= 0.0 or atr <= 0.0:
+                continue
+            spec = SPECS[root]
+            pv = spec.exec_point_value(self.prefer_micro)
+            reg = regimes.get(root, Regime.CALM)
+            m_reg = REGIME_MULTIPLIER[reg]
+            mpc = stressed_margin(spec, reg, self.prefer_micro)
+            gap_sig = grain_gap_sigma(spec, atr)
+            d_c = directions.get(root, 0.0)
+            contract = contracts[root]
+
+            # 1. No-Fear Twin: M_fear = 1.0, w_iv = 0 (rv_ewma_ann only), no apply_timing
+            nf_eq = max(self.no_fear.cash, 1.0)
+            nf_tgt = target_contracts(
+                equity=nf_eq,
+                direction=d_c,
+                sigma_target_ann=sigma_target,
+                sigma_fc_ann=max(rv_anns.get(root, 0.20), 0.05),
+                price=px,
+                point_value=pv,
+                n_eff=n_eff,
+                stop_atr=atr,
+                k_stop=3.0,
+                daily_atr=atr,
+                risk_frac=book_risk_frac,
+                margin_per_contract=mpc,
+                margin_available=0.30 * nf_eq,
+                m_fear_c=1.0,
+                m_regime=1.0,
+                m_cb=m_cb,
+                m_corr=m_corrs.get(root, 1.0),
+                m_event=m_events.get(root, 1.0),
+                gap_sigma=gap_sig,
+            )
+            self.no_fear.set_target(root, contract, float(nf_tgt), px, reg, self.prefer_micro)
+
+            # 2. No-Trim Twin: Full M_fear + w_iv + apply_timing, but 0 overlay trims
+            nt_eq = max(self.no_trim.cash, 1.0)
+            mf = m_fear(f_tildes.get(root, 0.0))
+            nt_raw = target_contracts(
+                equity=nt_eq,
+                direction=d_c,
+                sigma_target_ann=sigma_target,
+                sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                price=px,
+                point_value=pv,
+                n_eff=n_eff,
+                stop_atr=atr,
+                k_stop=3.0,
+                daily_atr=atr,
+                risk_frac=book_risk_frac,
+                margin_per_contract=mpc,
+                margin_available=0.30 * nt_eq,
+                m_fear_c=mf,
+                m_regime=m_reg,
+                m_cb=m_cb,
+                m_corr=m_corrs.get(root, 1.0),
+                m_event=m_events.get(root, 1.0),
+                gap_sigma=gap_sig,
+            )
+            nt_timed = apply_timing(
+                int(self.no_trim.positions.get(root, 0.0)),
+                nt_raw,
+                fear_risings.get(root, False),
+            )
+            self.no_trim.set_target(root, contract, float(nt_timed), px, reg, self.prefer_micro)
+
+            # 3. Passive Equal-Risk Long Roll (+1.0 direction, RV vol target)
+            pr_eq = max(self.passive_roll.cash, 1.0)
+            pr_notional = pr_eq * (sigma_target / max(rv_anns.get(root, 0.20), 0.05)) / max(len(active_roots), 1)
+            pr_units = max(0, math.floor(min(pr_notional / (px * pv), (0.35 * pr_eq) / mpc)))
+            self.passive_roll.set_target(root, contract, float(pr_units), px, Regime.CALM, self.prefer_micro)
+
+            # 4. Fractional Shadow Ledger
+            fs_eq = max(self.fractional_shadow.cash, 1.0)
+            _, frac_u, _ = target_contracts_detailed(
+                equity=fs_eq,
+                direction=d_c,
+                sigma_target_ann=sigma_target,
+                sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                price=px,
+                point_value=pv,
+                n_eff=n_eff,
+                stop_atr=atr,
+                k_stop=3.0,
+                daily_atr=atr,
+                risk_frac=book_risk_frac,
+                margin_per_contract=mpc,
+                margin_available=0.30 * fs_eq,
+                m_fear_c=mf,
+                m_regime=m_reg,
+                m_cb=m_cb,
+                m_corr=m_corrs.get(root, 1.0),
+                m_event=m_events.get(root, 1.0),
+                gap_sigma=gap_sig,
+            )
+            if fear_risings.get(root, False):
+                cur_f = self.fractional_shadow.positions.get(root, 0.0)
+                if cur_f == 0.0 or (frac_u != 0.0 and (frac_u > 0) != (cur_f > 0)):
+                    frac_u = 0.0
+                elif abs(frac_u) > abs(cur_f):
+                    frac_u = cur_f
+            self.fractional_shadow.set_target(root, contract, frac_u, px, reg, self.prefer_micro)
+
+            # 5. Strategy-profile shadows (whole lots; direction book only — no tactical sleeve, no trims)
+            for key, prof in self.profile_specs.items():
+                book = self.profile_books[key]
+                p_eq = max(book.cash, 1.0)
+                whole, _, _ = target_contracts_detailed(
+                    equity=p_eq,
+                    direction=d_c,
+                    sigma_target_ann=b_sigma * prof.size_mult,
+                    sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                    price=px,
+                    point_value=pv,
+                    n_eff=n_eff,
+                    stop_atr=atr,
+                    k_stop=prof.dir_k_stop,
+                    daily_atr=atr,
+                    risk_frac=b_risk * prof.risk_mult,
+                    margin_per_contract=mpc,
+                    margin_available=max(0.0, prof.max_margin_frac - prof.tactical_reserve_frac) * p_eq,
+                    m_fear_c=mf,
+                    m_regime=m_reg,
+                    m_cb=m_cb,
+                    m_corr=m_corrs.get(root, 1.0),
+                    m_event=m_events.get(root, 1.0),
+                    max_gap_loss_frac=prof.max_gap_loss_frac,
+                    gap_sigma=gap_sig,
+                    min_lot_frac=prof.min_lot_frac,
+                    hold_qty=int(book.positions.get(root, 0.0)),
+                    hold_frac=prof.hold_frac,
+                )
+                cur_p = int(book.positions.get(root, 0.0))
+                allowed = (entry_ok is None or entry_ok.get(root, True)) and abs(d_c) >= prof.entry_threshold
+                tgt = int(gate_increase(float(cur_p), float(whole), allowed))
+                timed = apply_timing(cur_p, tgt, fear_risings.get(root, False), band=prof.rebalance_band)
+                book.set_target(root, contract, float(timed), px, reg, self.prefer_micro)
+
+    def apply_fractional_trim(self, root: str, contract: str, price: float, regime: Regime, frac: float = 0.10) -> None:
+        cur = self.fractional_shadow.positions.get(root, 0.0)
+        if abs(cur) > 1e-4:
+            self.fractional_shadow.set_target(root, contract, cur * (1.0 - frac), price, regime, self.prefer_micro)
+
+    def summary(self, full_equity: float, full_trades: int) -> list[dict[str, Any]]:
+        rows = [
+            {
+                "id": "full_v32",
+                "label": "Full v3.2 Book (Fear Sizing + Timing + 10% Trims)",
+                "equity": round(full_equity, 2),
+                "return_pct": round((full_equity / self.starting_equity - 1.0) * 100.0, 3),
+                "max_dd_pct": round(self.full_max_dd * 100.0, 3),
+                "trades": full_trades,
+            }
+        ]
+        for b in (
+            self.no_fear,
+            self.no_trim,
+            self.passive_roll,
+            self.tbill_cash,
+            self.fractional_shadow,
+            *self.profile_books.values(),
+        ):
+            rows.append(
+                {
+                    "id": b.name,
+                    "label": b.label,
+                    "equity": round(b.cash, 2),
+                    "return_pct": round((b.cash / self.starting_equity - 1.0) * 100.0, 3),
+                    "max_dd_pct": round(b.max_drawdown * 100.0, 3),
+                    "trades": b.trades,
+                }
+            )
+        return rows

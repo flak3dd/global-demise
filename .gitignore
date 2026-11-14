@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+backend/.venv/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+
+# Node / TypeScript
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Runtime data, logs & backups
+/data/
+/backend/data/
+*.sqlite3
+*.sqlite3-*
+*.log
+*.log.*
+*.pid
+*.bak*
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.kombai/
+

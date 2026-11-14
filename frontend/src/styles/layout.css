@@ -1,0 +1,1022 @@
+/* ============================================================================
+ * Shell Layout, Calm Single-Row CommandBar, Position-First CommodityRail,
+ * Sticky 5-Tab WorkspaceNav & Deterministic Responsive Breakpoints
+ * ============================================================================ */
+
+.app {
+  position: relative;
+  isolation: isolate;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  transition: --accent 420ms var(--ease-regime);
+}
+
+/* Subtle top chromatic regime ambient wash (opacity <= 0.06) */
+.app::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 220px;
+  background: radial-gradient(ellipse 68% 100% at 50% -25%, var(--accent), transparent 72%);
+  opacity: 0.055;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ---- 1. Calm Single-Row CommandBar (`54px` on Desktop >= 1160px) ---------- */
+.cmdbar {
+  position: relative;
+  z-index: 30;
+  flex-shrink: 0;
+  min-height: 54px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 16px;
+  background: var(--surface-rail);
+  border-bottom: 1px solid var(--hair);
+}
+
+.cmd-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mark-trace {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.mark-trace path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mark-word {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.mark-alpha {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.paper-badge {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 8px;
+  border-radius: 99px;
+  color: var(--anxiety);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  white-space: nowrap;
+}
+
+/* Center 3-KPI Account & Positions Summary */
+.cmd-hud {
+  justify-self: center;
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.hud-cell {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 16px;
+  border-right: 1px solid var(--hair);
+  min-width: max-content;
+  text-align: left;
+}
+.hud-cell:last-child {
+  border-right: none;
+}
+
+.hud-cell-btn {
+  transition: background 120ms ease;
+}
+.hud-cell-btn:hover {
+  background: var(--raised);
+}
+
+.hud-cell-positions[data-open="pos"] {
+  background: rgba(45, 212, 191, 0.06);
+}
+.hud-cell-positions[data-open="pos"]:hover {
+  background: rgba(45, 212, 191, 0.11);
+}
+.hud-cell-positions[data-open="neg"] {
+  background: rgba(251, 113, 133, 0.07);
+}
+.hud-cell-positions[data-open="neg"]:hover {
+  background: rgba(251, 113, 133, 0.12);
+}
+
+.hud-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hud-val-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.hud-val {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.hud-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.hud-pos-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 650;
+  padding: 1px 9px;
+  border-radius: 99px;
+  line-height: 1.35;
+}
+.hud-pos-pill-long {
+  color: var(--pos);
+  background: rgba(45, 212, 191, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.42);
+}
+.hud-pos-pill-short {
+  color: var(--neg);
+  background: rgba(251, 113, 133, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.42);
+}
+
+.hud-pos-flat {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+/* Right Quiet System Status Pill + Execution Controls */
+.cmd-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.sys-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 550;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel);
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.sys-pill:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.sys-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pos);
+  flex-shrink: 0;
+}
+.sys-pill-warn {
+  color: var(--anxiety);
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+.sys-pill-warn .sys-pill-dot {
+  background: var(--anxiety);
+}
+.sys-pill-bad {
+  color: var(--panic);
+  border-color: rgba(244, 63, 94, 0.48);
+  background: rgba(244, 63, 94, 0.12);
+}
+.sys-pill-bad .sys-pill-dot {
+  background: var(--panic);
+}
+
+.cmd-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Replay Speed Segmented Control (inside System Status Dialog) */
+.speed {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-rail);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--radius);
+  padding: 2px;
+  gap: 2px;
+}
+.speed-opt {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+.speed-opt:hover:not(:disabled) {
+  color: var(--text);
+}
+.speed-opt[aria-checked="true"] {
+  background: var(--raised-2);
+  color: var(--text);
+}
+
+.sys-dialog-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sys-dialog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.inline-icon-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Alert Banners Below CommandBar */
+.banner {
+  position: relative;
+  z-index: 25;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--hair);
+}
+.banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.banner-detail {
+  color: var(--text-2);
+}
+.banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.banner-conn {
+  background: rgba(245, 158, 11, 0.1);
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+}
+.banner-conn[data-conn="closed"] {
+  background: rgba(244, 63, 94, 0.12);
+  border-bottom-color: rgba(244, 63, 94, 0.4);
+}
+.conn-banner-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--anxiety);
+  flex-shrink: 0;
+}
+.banner-conn[data-conn="closed"] .conn-banner-dot {
+  background: var(--panic);
+}
+
+.banner-bad {
+  background: rgba(220, 38, 38, 0.16);
+  border-bottom-color: rgba(251, 113, 133, 0.45);
+  color: var(--text);
+}
+.banner-bad svg {
+  color: var(--kill-edge);
+  flex-shrink: 0;
+}
+
+/* ---- 2. Main Workstation Shell (CommodityRail + WorkspaceStage) ----------- */
+.console-shell {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  min-width: 0;
+}
+
+/* Left Docked 8-Commodity Watchlist Rail (Position-First, Low-Noise) */
+.crail {
+  flex: 0 0 256px;
+  width: 256px;
+  min-height: 0;
+  background: var(--surface-rail);
+  border-right: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  transition: width 200ms var(--ease-regime), flex-basis 200ms var(--ease-regime);
+}
+
+.crail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px;
+  min-height: 42px;
+  border-bottom: 1px solid var(--hair);
+  flex-shrink: 0;
+}
+
+.crail-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.crail-filters {
+  display: inline-flex;
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius);
+  padding: 1px;
+  gap: 1px;
+}
+
+.crail-filter-btn {
+  font-size: 11px;
+  font-weight: 550;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+}
+.crail-filter-btn:hover {
+  color: var(--text);
+}
+.crail-filter-btn[aria-pressed="true"] {
+  background: var(--raised-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.crail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.rail-item {
+  position: relative;
+  border-bottom: 1px solid var(--hair);
+  border-left: 3px solid transparent;
+  transition: background 120ms ease, border-color 180ms ease;
+}
+.rail-item:hover {
+  background: rgba(20, 26, 36, 0.65);
+}
+.rail-item[data-pos="long"] {
+  background: rgba(45, 212, 191, 0.065);
+  border-left-color: var(--pos);
+}
+.rail-item[data-pos="short"] {
+  background: rgba(251, 113, 133, 0.07);
+  border-left-color: var(--neg);
+}
+.rail-item[data-selected] {
+  background: var(--raised);
+  border-left-color: var(--row-regime, var(--accent));
+}
+.rail-item[data-pos="long"][data-selected] {
+  background: rgba(45, 212, 191, 0.11);
+  border-left-color: var(--pos);
+}
+.rail-item[data-pos="short"][data-selected] {
+  background: rgba(251, 113, 133, 0.12);
+  border-left-color: var(--neg);
+}
+.rail-item[data-inactive]:not([data-selected]) .rail-select {
+  opacity: 0.86;
+}
+
+.rail-select {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+}
+
+.rail-mini-face {
+  display: none;
+}
+
+.rail-full-face {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rail-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rail-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rail-regime-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--row-regime, var(--calm));
+  flex-shrink: 0;
+}
+
+.rail-root {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.rail-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-ticker {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.rail-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rail-px {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rail-chg {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.rail-row-sub {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  padding-right: 60px; /* leaves clean room for sibling Active/Watch toggle */
+}
+
+.rail-pos-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.rail-pos-long {
+  color: var(--pos);
+  background: rgba(45, 212, 191, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.42);
+}
+.rail-pos-short {
+  color: var(--neg);
+  background: rgba(251, 113, 133, 0.15);
+  border: 1px solid rgba(251, 113, 133, 0.42);
+}
+.rail-pos-sep {
+  opacity: 0.65;
+}
+
+.rail-mood-text {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding-left: 13px;
+}
+
+/* Shared Regime Pill (used in MarketSummaryCard & MainChart integrated header) */
+.rail-regime-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.rail-regime-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.rail-regime-pill[data-regime="calm"] {
+  color: var(--calm);
+  border-color: rgba(45, 212, 191, 0.34);
+  background: rgba(45, 212, 191, 0.08);
+}
+.rail-regime-pill[data-regime="anxiety"] {
+  color: var(--anxiety);
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.09);
+}
+.rail-regime-pill[data-regime="panic"] {
+  color: var(--panic);
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(244, 63, 94, 0.11);
+}
+.rail-regime-pill[data-regime="euphoria"] {
+  color: var(--euphoria);
+  border-color: rgba(192, 132, 252, 0.38);
+  background: rgba(192, 132, 252, 0.1);
+}
+
+/* Sibling Button 2: Quiet Active / Watch Toggle */
+.rail-exec {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--hair);
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.rail-exec-on {
+  color: var(--pos);
+  border-color: rgba(45, 212, 191, 0.32);
+  background: rgba(45, 212, 191, 0.08);
+}
+.rail-exec-on:hover:not(:disabled) {
+  background: rgba(45, 212, 191, 0.16);
+}
+.rail-exec-off {
+  color: var(--muted);
+  background: transparent;
+}
+.rail-exec-off:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--hair-strong);
+  background: var(--panel);
+}
+
+.crail-skeleton,
+.crail-empty {
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.crail-skel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+/* Desktop 64px Collapsed Mini-Rail */
+@media (min-width: 1100px) {
+  .crail[data-collapsed] {
+    flex: 0 0 64px;
+    width: 64px;
+  }
+  .crail[data-collapsed] .crail-head {
+    justify-content: center;
+    padding: 7px 4px;
+  }
+  .crail[data-collapsed] .crail-title,
+  .crail[data-collapsed] .rail-full-face,
+  .crail[data-collapsed] .rail-exec {
+    display: none;
+  }
+  .crail[data-collapsed] .rail-select {
+    padding: 9px 4px;
+  }
+  .crail[data-collapsed] .rail-mini-face {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+  }
+  .rail-mini-top {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .rail-mini-chg {
+    font-size: 10.5px;
+  }
+  .rail-mini-pos {
+    font-size: 10px;
+    font-weight: 650;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: var(--panel);
+    border: 1px solid var(--hair-strong);
+  }
+}
+
+/* ---- 3. Right Scrollable Workspace Stage & Sticky 5-Tab WorkspaceNav ------ */
+.workspace-stage {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-nav {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0 16px;
+  background: rgba(11, 14, 20, 0.94);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--hair);
+}
+
+.ws-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+}
+.ws-tabs::-webkit-scrollbar {
+  height: 0;
+}
+
+.ws-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+.ws-tab:hover {
+  color: var(--text);
+}
+.ws-tab[aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+}
+.ws-tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.ws-tab-short {
+  display: none;
+}
+
+.ws-tab-badge {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 99px;
+  line-height: 1.35;
+}
+.ws-tab-badge-pos {
+  color: var(--pos);
+  background: rgba(45, 212, 191, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.38);
+}
+.ws-tab-badge-neg {
+  color: var(--neg);
+  background: rgba(251, 113, 133, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.38);
+}
+.ws-tab-badge-muted {
+  color: var(--text-2);
+  background: var(--raised-2);
+  border: 1px solid var(--hair-strong);
+}
+
+/* Workspace Body & Grids */
+.workspace-body {
+  flex: 1 0 auto;
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.ws-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ws-grid {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.ws-grid > * {
+  min-width: 0;
+}
+
+.ws-grid-trading {
+  grid-template-columns: minmax(0, 1fr) 336px;
+  align-items: stretch;
+}
+
+.ws-col-main,
+.ws-col-side,
+.ws-col-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ws-grid-market {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+}
+
+.ws-grid-risk {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+}
+
+.ws-grid-strategy {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--hair);
+  background: var(--surface-rail);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ============================================================================
+ * Deterministic Responsive Cascade (Desktop -> Compact Laptop -> Tablet -> Mobile)
+ * ============================================================================ */
+
+@media (max-width: 1159px) {
+  .cmdbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "left right"
+      "hud  hud";
+    gap: 8px 12px;
+    padding: 8px 14px;
+  }
+  .cmd-left {
+    grid-area: left;
+  }
+  .cmd-right {
+    grid-area: right;
+    justify-self: end;
+  }
+  .cmd-hud {
+    grid-area: hud;
+    justify-self: stretch;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .hud-cell {
+    min-width: 0;
+    padding: 5px 12px;
+  }
+}
+
+@media (max-width: 1099px) {
+  .app {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .console-shell {
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  /* CommodityRail transforms into a clean horizontal scrollable market strip */
+  .crail {
+    flex: 0 0 auto;
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--hair);
+  }
+
+  .crail-head {
+    min-height: 36px;
+    padding: 5px 12px;
+  }
+
+  .crail-collapse-btn,
+  .rail-mini-face {
+    display: none;
+  }
+
+  .crail-list {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+    padding: 8px 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .rail-item {
+    flex: 0 0 218px;
+    border: 1px solid var(--hair);
+    border-left-width: 3px;
+    border-radius: var(--radius-md);
+    background: var(--panel);
+  }
+
+  .workspace-stage {
+    overflow: visible;
+  }
+
+  .ws-grid-trading,
+  .ws-grid-market,
+  .ws-grid-risk,
+  .ws-grid-strategy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .cmdbar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "left"
+      "right"
+      "hud";
+    padding: 8px 12px;
+  }
+
+  .cmd-right {
+    justify-self: stretch;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .cmd-hud {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hud-cell:nth-child(1),
+  .hud-cell:nth-child(2) {
+    border-bottom: 1px solid var(--hair);
+  }
+  .hud-cell:nth-child(2) {
+    border-right: none;
+  }
+  .hud-cell:nth-child(3) {
+    grid-column: 1 / -1;
+    border-right: none;
+  }
+
+  .ws-nav {
+    padding: 0 10px;
+  }
+  .ws-tab {
+    padding: 8px 9px;
+    gap: 5px;
+    font-size: 12.5px;
+  }
+  .ws-tab-label {
+    display: none;
+  }
+  .ws-tab-short {
+    display: inline;
+  }
+
+  .workspace-body {
+    padding: 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .sys-pill {
+    width: 100%;
+    justify-content: center;
+  }
+  .cmd-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+  }
+  .hud-val {
+    font-size: 13.5px;
+  }
+}

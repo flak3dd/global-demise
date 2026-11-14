@@ -1,0 +1,596 @@
+"""Wire schemas for MacroSentiment Alpha v3.2 Commodities Edition (REST + WebSocket).
+
+Mirrored in ``frontend/src/api/types.ts``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+EngineStatus = Literal["warming", "running", "paused", "killed", "stopped"]
+RegimeName = Literal["calm", "anxiety", "panic", "euphoria"]
+PanicKindName = Literal["supply_shock", "demand_collapse", "macro_liquidation", "unclassified"]
+BreakerName = Literal["normal", "risk_halved", "halted", "probation", "locked"]
+EventLevel = Literal["info", "warn", "error", "trade"]
+SectorName = Literal["energy", "metals", "grains"]
+
+
+class EngineView(BaseModel):
+    status: EngineStatus
+    mode: Literal["paper"] = "paper"
+    spec_version: str = "3.2"
+    selected_root: str
+    active_roots: list[str]
+    prefer_micro: bool
+    bar_interval_s: float
+    bars_processed: int
+    market_time: datetime | None
+    data_fault: bool
+    feed: str
+    auth_required: bool
+    n_eff: float
+    declustered_panic_episodes: int
+    trials_count: int
+    provider_health: dict[str, str] = Field(default_factory=dict)
+    strategy_profile: str = "balanced"
+    profile: dict[str, Any] = Field(default_factory=dict)  # resolved profile parameters (after env overrides)
+
+
+class RegimeDetailView(BaseModel):
+    state: RegimeName
+    active_in_state_min: float
+    pending_target: RegimeName | None
+    pending_elapsed_min: float
+    pending_required_min: float | None = None
+    panic_episode_id: str
+    euphoria_episode_id: str
+    panic_kind: PanicKindName
+    panic_conflict: bool
+    h1_eligible: bool
+    thresholds: dict[str, float] = Field(default_factory=dict)
+
+
+class CommoditySnapshot(BaseModel):
+    root: str
+    name: str
+    sector: SectorName
+    exec_symbol: str
+    active_trading: bool
+    session_open: bool
+    stale: bool
+    limit_locked: bool
+    in_roll_window: bool
+    event_blackout: bool
+    active_event: str | None = None
+
+    held_contract: str
+    second_contract: str
+    third_contract: str
+    roll_date: str
+    days_to_roll: int
+    point_value: float
+    tick: float
+    margin_per_contract: float
+
+    close: float
+    panama_close: float
+    change_pct: float
+    f1: float
+    f2: float
+    f3: float
+    roll_yield_ann: float
+    roll_yield_sa: float
+    z_carry: float
+    carry_comp: float
+    trend_comp: float
+    direction: float  # D_c in [-1, 1] (H5 carry + H6 trend)
+
+    m_fear: float
+    m_regime: float
+    m_corr: float
+    m_event: float
+    target_contracts: int
+    fractional_target: float
+    held_contracts: int
+    binding_cap: str
+    # Pre-trade sentiment gate: per-signal {status: ok|stale|missing|n/a, value, age_min, limit_min, required}
+    signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    signals_ok: bool = True
+    signals_blocking: list[str] = Field(default_factory=list)
+    book_tradeable: bool
+    h1_tradeable: bool
+    book_min_equity: float
+    h1_min_equity: float
+    # Lot units (additive, v3.2.1): sizing is denominated in the EXEC contract (micro when listed).
+    full_symbol: str = ""  # full-size root, e.g. CL
+    full_point_value: float = 0.0  # USD per 1.0 move for the full-size contract
+    lot_ratio: float = 1.0  # exec point value / full point value (MCL = 0.1)
+    exec_contract: str = ""  # held month in exec symbol, e.g. MCLF27
+    fractional_target_full: float = 0.0  # fractional_target expressed in full-size contracts
+    min_equity_one_lot: float | None = None  # equity at which today's caps give >= 1 exec lot
+
+    iv30_pct: float
+    iv30_standin: bool
+    iv_term_ratio: float | None = None
+    rr25: float | None = None
+    signed_rr25_z: float
+    skew_sign: int
+    cot_mm_net_pct_oi: float | None = None
+    cot_pct_rank: float | None = None
+    crack_321_usd: float | None = None
+    implied_lease: float | None = None
+
+    f_slow: float
+    f_fast: float
+    f: float
+    f_tilde: float
+    f_vel: float
+    g_tilde: float
+    news_shock: float
+    conflict_df: float = 0.0  # ΔF added by the conflict channel on the latest bar (0 when off / no data)
+    m_fear_ex_conflict: float = 1.0  # what M_fear would be without the conflict channel
+    stretch: float
+    atr_1d: float | None = None
+    rv_ewma_ann: float
+    vol_fc_ann: float
+    structural_stress: bool
+    stress_reasons: list[str] = Field(default_factory=list)
+    fear_rising: bool
+    crowded_short: bool
+    curve_not_breaking: bool
+    weight_mode: str
+    iv_var_share: float
+    regime: RegimeDetailView
+
+
+class BreakerView(BaseModel):
+    state: BreakerName
+    risk_scale: float
+    hwm: float
+    dd_20d: float
+    dd_hwm: float
+    dd_daily: float
+    daily_loss_stop: float
+    daily_stopped: bool
+    cooldown_until: datetime | None
+    probation_trades: int
+    halve_dd_20d: float
+    halt_dd_20d: float
+    halve_dd_hwm: float
+    lock_dd_hwm: float
+    probation_clean_trades: int
+    starvation_share: float
+    opportunities_starved: int
+    opportunities_total: int
+
+
+class PositionView(BaseModel):
+    id: str
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str
+    hypothesis: str
+    side: str
+    qty: int
+    point_value: float
+    entry_price: float
+    mark_price: float
+    notional_usd: float
+    unrealized_pnl: float
+    stop_price: float
+    target_price: float | None = None
+    horizon_ts: datetime | None = None
+    opened_at: datetime
+    open_stop_risk_usd: float
+    trimmed_qty: int = 0
+    limit_locked: bool = False
+
+
+class RollView(BaseModel):
+    ts: datetime
+    root: str
+    exec_symbol: str
+    from_contract: str
+    to_contract: str
+    qty: int
+    state: str
+    near_exit_price: float
+    far_entry_price: float
+    realized_pnl: float
+    roll_cost_usd: float
+
+
+class LedgerView(BaseModel):
+    id: str
+    label: str
+    equity: float
+    return_pct: float
+    max_dd_pct: float
+    trades: int
+
+
+class PortfolioView(BaseModel):
+    equity: float
+    cash: float
+    starting_equity: float
+    realized_pnl: float
+    unrealized_pnl: float
+    gross_notional: float
+    gross_notional_cap: float
+    initial_margin_used: float
+    tactical_reserve: float
+    margin_free_book: float
+    margin_free_tactical: float
+    excess_margin: float
+    tactical_open_risk: float
+    tactical_open_risk_cap: float
+    cumulative_fees: float
+    cumulative_roll_costs: float
+    cumulative_tbill_interest: float
+    positions: list[PositionView]
+    rolls: list[RollView] = Field(default_factory=list)
+    ledgers: list[LedgerView] = Field(default_factory=list)
+
+
+class HypothesisView(BaseModel):
+    id: str
+    name: str
+    action: str
+    track: str
+    description: str
+    enabled: bool
+    implemented: bool
+    research_only: bool
+
+
+class NewsItemView(BaseModel):
+    item_id: str
+    source: str
+    tier1: bool
+    publish_ts: datetime
+    headline: str
+    channel: str
+    commodities: list[str]
+    fear_pressure: dict[str, float]
+    price_direction: dict[str, int]
+    urgency: float
+    is_rumor: bool
+    is_retraction: bool
+    cluster_id: str
+    url: str = ""
+    conflicts: list[str] = Field(default_factory=list)  # CFR conflict slugs whose actors the headline names
+
+
+class ClusterView(BaseModel):
+    cluster_id: str
+    channel: str
+    commodities: list[str]
+    urgency: float
+    price_direction: dict[str, int]
+    latest_ts: datetime
+    retracted: bool
+    rumor_only: bool
+
+
+class EventView(BaseModel):
+    id: int
+    ts: datetime
+    kind: str
+    level: EventLevel
+    message: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class TradeView(BaseModel):
+    id: str
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str
+    hypothesis: str
+    side: str
+    qty: int
+    entry_ts: datetime
+    exit_ts: datetime
+    entry_price: float
+    exit_price: float
+    gross_pnl: float
+    fees: float
+    net_pnl: float
+    exit_reason: str
+
+
+class FillView(BaseModel):
+    id: int
+    ts: datetime
+    root: str
+    exec_symbol: str
+    contract: str
+    sleeve: str
+    hypothesis: str
+    side: str
+    qty: int
+    pos_qty_after: int = 0
+    price: float
+    commission: float
+    slippage_pts: float = 0.0
+    realized_pnl: float = 0.0
+    reason: str
+
+
+class TickPoint(BaseModel):
+    ts: datetime
+    root: str
+    contract: str
+    price: float
+    volume: float = 0.0
+    equity: float
+
+
+class BarPoint(BaseModel):
+    ts: datetime
+    root: str
+    contract: str
+    open: float
+    high: float
+    low: float
+    close: float
+    panama_close: float
+    f_tilde: float
+    g_tilde: float
+    f_vel: float
+    iv30_pct: float
+    roll_yield_sa: float
+    direction: float
+    equity: float
+    regime: RegimeName
+    structural_stress: bool
+
+
+class EquityPoint(BaseModel):
+    ts: datetime
+    equity: float
+    # Parallel twin-ledger equities at the same mark (`full_v32`, `tbill_cash`, `passive_roll`, ...).
+    ledgers: dict[str, float] = Field(default_factory=dict)
+
+
+class EquityHistory(BaseModel):
+    """Whole-run account equity curve (daily marks during warm-up replay, then one mark per live bar)."""
+
+    starting_equity: float
+    # Market time at which warm-up replay ended and the live / streaming paper run began (None while warming).
+    live_since: datetime | None = None
+    total_points: int
+    downsampled: bool
+    ledger_labels: dict[str, str] = Field(default_factory=dict)
+    points: list[EquityPoint]
+
+
+# ---- GROK World: CFR conflict tracker, conflict trading channel + outlook ---------------------------
+
+
+class ConflictNewsView(BaseModel):
+    date: str
+    title: str
+    bullets: list[str]
+    source_names: list[str]
+    source_urls: list[str]
+    url: str
+
+
+class ConflictAffectedView(BaseModel):
+    root: str
+    name: str
+    weight: float
+    side: int  # +1 supply/haven (escalation → up), -1 demand (escalation → down)
+    regime: str
+    f: float
+    f_tilde: float
+    f_fast: float
+    f_slow: float
+    news_shock: float
+    active_trading: bool
+    conflict_df: float = 0.0
+
+
+class ConflictView(BaseModel):
+    slug: str
+    name: str
+    url: str
+    region: str
+    types: list[str]
+    us_impact: str
+    status: str
+    overview_snippet: str
+    date_modified: str | None
+    lat: float | None
+    lon: float | None
+    severity: float
+    severity_parts: dict[str, float]
+    stale: bool
+    latest_news: list[ConflictNewsView]
+    exposure: dict[str, float]
+    affected: list[ConflictAffectedView]
+    worst_regime: str | None
+    live_wire: list[NewsItemView]
+    sentiment_note: str
+
+
+class WorldTopView(BaseModel):
+    slug: str
+    name: str
+    status: str
+    severity: float
+    roots: list[str]
+
+
+class ConflictChannelRootView(BaseModel):
+    pressure: float  # 0–1 fear pressure of the observation in force
+    worsening: float  # summed decaying "status → Worsening" bump
+    delta_f: float  # capped ΔF added to fear F
+    capped: bool
+    as_of: str | None  # available_ts of the conflict observation used (point-in-time)
+
+
+class ConflictChannelView(BaseModel):
+    enabled: bool
+    version: str
+    weight: float
+    cap: float
+    n_observations: int
+    evaluated_at: str
+    roots: dict[str, ConflictChannelRootView]
+
+
+class WorldSummaryView(BaseModel):
+    display_only: bool = True  # False once the conflict trading channel is enabled
+    model_version: str
+    source: str = "CFR Global Conflict Tracker"
+    source_url: str
+    stability: float
+    n_conflicts: int
+    n_worsening: int
+    updated_at: str | None
+    health: str
+    stale: bool
+    version: int
+    pressure: dict[str, float]
+    top: list[WorldTopView]
+    channel: ConflictChannelView | None = None
+
+
+class StatusChangeView(BaseModel):
+    available_ts: str
+    slug: str
+    name: str
+    old_status: str
+    new_status: str
+
+
+class ConflictsResponse(BaseModel):
+    summary: WorldSummaryView
+    conflicts: list[ConflictView]
+    status_changes: list[StatusChangeView]
+    headlines: dict[str, list[NewsItemView]] = Field(default_factory=dict)  # live wire per market root
+    n_wire_items: int = 0
+
+
+class DriverView(BaseModel):
+    key: str
+    label: str
+    value: float
+
+
+class OutlookHorizonView(BaseModel):
+    horizon: str
+    days: int
+    sd_pct: float
+    mid: float
+    lo68: float
+    hi68: float
+    lo95: float
+    hi95: float
+
+
+class TrackRecordHorizon(BaseModel):
+    horizon: str
+    n: int
+    n_forward: int  # scored forecasts made after warm-up (the rest replay point-in-time history)
+    cover68: float | None
+    cover95: float | None
+    dir_n: int
+    dir_hit: float | None
+
+
+class TrackRecordView(BaseModel):
+    scope: str
+    feed: str
+    pending: int
+    horizons: list[TrackRecordHorizon]
+    persistent: bool = True
+    n_sessions: int = 0
+    since: str | None = None
+
+
+class OutlookView(BaseModel):
+    display_only: bool = True
+    root: str
+    model_version: str
+    made_ts: datetime | None
+    price: float
+    vol_ann_pct: float
+    base_vol_ann_pct: float
+    iv_standin: bool
+    conflict_pressure: float
+    vol_drivers: list[DriverView]
+    lean: float
+    p_up: float
+    direction_drivers: list[DriverView]
+    horizons: list[OutlookHorizonView]
+    track_record: TrackRecordView
+    track_record_all: TrackRecordView
+
+
+class StateSnapshot(BaseModel):
+    engine: EngineView
+    commodities: dict[str, CommoditySnapshot]
+    breaker: BreakerView
+    portfolio: PortfolioView
+    hypotheses: list[HypothesisView]
+    news: list[NewsItemView] = Field(default_factory=list)
+    clusters: list[ClusterView] = Field(default_factory=list)
+    last_bar: BarPoint | None = None
+    world: WorldSummaryView | None = None
+    outlook: OutlookView | None = None
+
+
+class TickMessage(BaseModel):
+    type: Literal["tick"] = "tick"
+    state: StateSnapshot
+    bars: dict[str, BarPoint]
+    ticks: dict[str, TickPoint] = Field(default_factory=dict)
+    events: list[EventView]
+    trades: list[TradeView]
+    fills: list[FillView] = Field(default_factory=list)
+
+
+class StatusMessage(BaseModel):
+    type: Literal["status"] = "status"
+    state: StateSnapshot
+    events: list[EventView]
+    trades: list[TradeView] = Field(default_factory=list)
+    fills: list[FillView] = Field(default_factory=list)
+
+
+# ---- Control Requests ---------------------------------------------------------------------
+
+
+class SpeedRequest(BaseModel):
+    bar_interval_s: float = Field(ge=0.05, le=60.0)
+
+
+class HypothesisToggle(BaseModel):
+    enabled: bool
+
+
+class CommodityToggleRequest(BaseModel):
+    active: bool
+
+
+class SelectCommodityRequest(BaseModel):
+    root: str
+
+
+class BreakerResetRequest(BaseModel):
+    confirm: Literal["RESET"]
+    reviewer: str = Field(default="operator", max_length=80)
+    note: str = Field(default="", max_length=500)
+
+
+class ActionResult(BaseModel):
+    ok: bool = True
+    message: str = ""
