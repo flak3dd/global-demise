@@ -184,7 +184,7 @@ def write_csv(path: Path, cols: list[str], rows: list[dict]) -> None:
 
 
 TRADE_COLS = ["fill_id", "run_id", "ts_utc", "ts_aedt", "symbol", "contract", "sleeve", "side", "qty", "price",
-              "commission", "reason", "tag"]  # fmt: skip
+              "commission", "reason", "tag", "origin", "config_hash"]  # fmt: skip
 CLOSED_COLS = ["id", "root", "exec_symbol", "contract", "sleeve", "hypothesis", "side", "qty", "entry_ts_utc",
                "entry_ts_aedt", "exit_ts_utc", "exit_ts_aedt", "entry_price", "exit_price", "gross_pnl", "fees",
                "net_pnl", "exit_reason"]  # fmt: skip
@@ -219,6 +219,8 @@ Money is USD. Quantities are in exec contracts (micros when `prefer_micro` is tr
 | commission | fees charged for the fill (USD) |
 | reason | engine reason (rebalance, roll, stop, trim, flatten…) |
 | tag | hypothesis / ledger tag |
+| origin | provenance: `live` (post-warm-up paper session), `replay` (warm-up replay), empty = row predates tagging |
+| config_hash | effective-config hash in force when the row was written (matches `runs.config.config_hash`) |
 
 ## closed_trades.csv — closed round trips held in the live engine (GET /api/trades, last 500)
 id, root, exec_symbol, contract, sleeve, hypothesis, side (LONG/SHORT), qty, entry_ts_utc, entry_ts_aedt,
@@ -433,6 +435,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out-root", type=Path, default=OUT_ROOT)
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
+    ap.add_argument(
+        "--origin", choices=("all", "live", "replay", "untagged"), default="all",
+        help="filter fills/equity rows by provenance tag (live = post-warm-up paper session; replay = warm-up replay; "
+        "untagged = rows written before tagging existed). Default: all (previous behaviour).",
+    )
     args = ap.parse_args()
 
     now_utc = datetime.now(UTC)
@@ -462,9 +469,16 @@ def main() -> int:
         if cands:
             live_run = cands[0]["id"]
     fills = [dict(r) for r in con.execute("SELECT * FROM fills ORDER BY ts, id")]
+    eq_cols = {r[1] for r in con.execute("PRAGMA table_info(equity)")}
+    eq_sel = "run_id, ts, equity, ledgers" + (", origin" if "origin" in eq_cols else "")
     eq_rows = [
-        dict(r) for r in con.execute("SELECT run_id, ts, equity, ledgers FROM equity WHERE run_id=? ORDER BY ts", (live_run,))
+        dict(r) for r in con.execute(f"SELECT {eq_sel} FROM equity WHERE run_id=? ORDER BY ts", (live_run,))
     ]
+    if args.origin != "all":  # rows with a NULL/absent origin predate tagging
+        want = None if args.origin == "untagged" else args.origin
+        fills = [f for f in fills if f.get("origin") == want]
+        eq_rows = [e for e in eq_rows if e.get("origin") == want]
+        caveats.append(f"--origin {args.origin}: fills/equity rows filtered by provenance tag.")
     con.close()
 
     # trades.csv
@@ -474,6 +488,7 @@ def main() -> int:
             "symbol": f["symbol"], "contract": f.get("contract", ""), "sleeve": f.get("sleeve", ""),
             "side": "BUY" if f["qty"] > 0 else "SELL", "qty": f["qty"], "price": f["price"],
             "commission": f["commission"], "reason": f["reason"], "tag": f["tag"],
+            "origin": f.get("origin") or "", "config_hash": f.get("config_hash") or "",
         }
         for f in fills
     ]  # fmt: skip

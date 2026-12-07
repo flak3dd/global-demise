@@ -105,6 +105,9 @@ class Store:
         retry_locked(lambda: self._db.executescript(_SCHEMA))
         self._migrate_columns()
         self.run_id: int = 0
+        # Provenance stamped on every new fill/trade/equity row (the engine flips origin to 'live' after warm-up).
+        self.origin: str = "replay"
+        self.config_hash: str | None = None
 
     def _migrate_columns(self) -> None:
         """Idempotently add v3.2 columns when opening an older SQLite database."""
@@ -116,6 +119,14 @@ class Store:
         eq_cols = {r[1] for r in self._db.execute("PRAGMA table_info(equity)").fetchall()}
         if "ledgers" not in eq_cols:
             self._db.execute("ALTER TABLE equity ADD COLUMN ledgers TEXT NOT NULL DEFAULT '{}'")
+        # Provenance tags (additive, nullable: rows written before this migration stay NULL = "untagged"; nothing is
+        # ever rewritten). origin: 'replay' (warm-up replay / backtest) | 'live' (post-warm-up, paper-live session).
+        for table in ("fills", "trades", "equity"):
+            cols = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "origin" not in cols:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN origin TEXT DEFAULT NULL")
+            if "config_hash" not in cols:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN config_hash TEXT DEFAULT NULL")
         self._db.commit()
 
     def start_run(self, config: dict[str, Any]) -> int:
@@ -144,15 +155,18 @@ class Store:
         sleeve: str = "direction",
     ) -> None:
         self._db.execute(
-            "INSERT INTO fills (run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (self.run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag),
+            "INSERT INTO fills (run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag, "
+            "origin, config_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                self.run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag,
+                self.origin, self.config_hash,
+            ),
         )
 
     def add_trade(self, data: dict[str, Any]) -> None:
         self._db.execute(
-            "INSERT INTO trades (run_id, data) VALUES (?, ?)",
-            (self.run_id, json.dumps(data, default=str)),
+            "INSERT INTO trades (run_id, data, origin, config_hash) VALUES (?, ?, ?, ?)",
+            (self.run_id, json.dumps(data, default=str), self.origin, self.config_hash),
         )
 
     def add_roll(
@@ -240,8 +254,8 @@ class Store:
 
     def add_equity(self, ts: str, equity: float, ledgers: dict[str, float] | None = None) -> None:
         self._db.execute(
-            "INSERT OR REPLACE INTO equity (run_id, ts, equity, ledgers) VALUES (?,?,?,?)",
-            (self.run_id, ts, equity, json.dumps(ledgers or {})),
+            "INSERT OR REPLACE INTO equity (run_id, ts, equity, ledgers, origin, config_hash) VALUES (?,?,?,?,?,?)",
+            (self.run_id, ts, equity, json.dumps(ledgers or {}), self.origin, self.config_hash),
         )
 
     def put_state(self, key: str, value: dict[str, Any]) -> None:
@@ -273,12 +287,31 @@ class Store:
             for r in rows
         ]
 
-    def recent_trades(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self._db.execute(
-            "SELECT data FROM trades WHERE run_id = ? ORDER BY id DESC LIMIT ?",
-            (self.run_id, limit),
-        ).fetchall()
+    def recent_trades(self, limit: int = 200, origin: str | None = None) -> list[dict[str, Any]]:
+        """Closed trades of this run, newest first. ``origin`` ('live' | 'replay') filters by provenance tag."""
+        if origin is None:
+            rows = self._db.execute(
+                "SELECT data FROM trades WHERE run_id = ? ORDER BY id DESC LIMIT ?",
+                (self.run_id, limit),
+            ).fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT data FROM trades WHERE run_id = ? AND origin = ? ORDER BY id DESC LIMIT ?",
+                (self.run_id, origin, limit),
+            ).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    def counts_by_origin(self, table: str = "fills", run_id: int | None = None) -> dict[str, int]:
+        """Row counts per provenance tag ('untagged' = rows that predate the origin column) for fills/trades/equity.
+
+        ``run_id=None`` pools every run - use the tag (not the pooled total) when judging live paper performance."""
+        if table not in {"fills", "trades", "equity"}:
+            raise ValueError(f"unsupported table {table!r}")
+        where, args = ("", ()) if run_id is None else ("WHERE run_id = ?", (run_id,))
+        rows = self._db.execute(
+            f"SELECT COALESCE(origin, 'untagged'), COUNT(*) FROM {table} {where} GROUP BY 1", args
+        ).fetchall()
+        return {str(k): int(n) for k, n in rows}
 
     def recent_news(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._db.execute(

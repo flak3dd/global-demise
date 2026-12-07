@@ -342,6 +342,8 @@ class Engine:
         self._code_version = _git_describe()
         self.config_snapshot: dict[str, Any] = self._build_config_snapshot()
         self.config_hash: str = config_hash(self.config_snapshot)
+        self.store.origin = "replay"  # everything written before warm-up completes is replay, not live paper
+        self.store.config_hash = self.config_hash
         self.store.start_run(
             {
                 "version": "3.2.0",
@@ -379,6 +381,7 @@ class Engine:
         diff = config_diff(self.config_snapshot, new_cfg)
         old_hash = self.config_hash
         self.config_snapshot, self.config_hash = new_cfg, new_hash
+        self.store.config_hash = new_hash
         ts = self.market_time or datetime.now(UTC)
         self._emit_event(
             ts,
@@ -758,6 +761,7 @@ class Engine:
         self._last_broadcast_fill_id = self.fills[-1].id if self.fills else 0
         self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
         self.live_since = self.market_time
+        self.store.origin = "live"  # rows written from here on are live paper-session rows
         self._restore_state()
         if self.market_time is not None:
             self._record_current_equity_point(self.market_time)  # post-restore equity (first live mark)
