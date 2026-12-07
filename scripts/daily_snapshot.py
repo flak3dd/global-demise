@@ -193,7 +193,7 @@ POS_COLS = ["id", "root", "exec_symbol", "contract", "sleeve", "hypothesis", "si
             "horizon_ts", "opened_at_utc", "opened_at_aedt", "open_stop_risk_usd", "trimmed_qty",
             "limit_locked"]  # fmt: skip
 LEDGER_IDS = ["full_v32", "no_fear_twin", "no_trim_twin", "passive_roll", "tbill_cash", "fractional_shadow",
-              "profile_active", "profile_patient"]  # fmt: skip
+              "profile_active", "profile_patient", "whole_contract_realistic"]  # fmt: skip
 PNL_COLS = ["source", "run_id", "ts_utc", "ts_aedt", "equity", "pnl_usd", "return_pct", "drawdown_pct"] + [
     f"ledger_{x}" for x in LEDGER_IDS
 ]
@@ -256,7 +256,7 @@ the final row `source=api_live` is the live portfolio at snapshot time.
 | pnl_usd | equity − starting_equity |
 | return_pct | pnl_usd / starting_equity × 100 |
 | drawdown_pct | (equity / running peak − 1) × 100 |
-| ledger_* | equity of each parallel validation ledger: full_v32, no_fear_twin, no_trim_twin, passive_roll, tbill_cash, fractional_shadow, profile_active, profile_patient (strategy-profile shadows; blank before the profiles deploy) |
+| ledger_* | equity of each parallel validation ledger: full_v32, no_fear_twin, no_trim_twin, passive_roll, tbill_cash, fractional_shadow, profile_active, profile_patient (strategy-profile shadows; blank before the profiles deploy), whole_contract_realistic (whole-contract shadow with realistic costs; blank before it deployed) |
 
 ## summary.json
 snapshot_time_utc/aedt, market_time_utc/aedt, engine status/feed, live_run_id, equity, cash, starting_equity,

@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite
+from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite, fee_per_contract
+from macrosentiment.core.commodity import SPECS
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import concentration_cap
 from macrosentiment.core.signals import Episode, EpisodeLocks, EpisodeTracker, decluster
@@ -265,5 +266,55 @@ def test_parallel_ledger_suite_runs_all_six_ledgers():
         "fractional_shadow",
         "profile_active",
         "profile_patient",
+        "whole_contract_realistic",
     ]
     assert suite.tbill_cash.cash > 250_000.0
+
+
+def _settle(suite, *, direction=0.65, entry_ok=None):
+    suite.on_daily_settlement(
+        active_roots=("CL",),
+        prices={"CL": 72.0},
+        contracts={"CL": "CLF27"},
+        directions={"CL": direction},
+        rv_anns={"CL": 0.28},
+        vol_fc_anns={"CL": 0.32},
+        f_tildes={"CL": 0.2},
+        fear_risings={"CL": False},
+        atr_1ds={"CL": 2.1},
+        regimes={"CL": Regime.CALM},
+        m_cb=1.0,
+        m_corrs={"CL": 1.0},
+        m_events={"CL": 1.0},
+        n_eff=1.7,
+        entry_ok=entry_ok,
+    )
+
+
+def test_whole_contract_realistic_shadow_is_whole_lots_with_slippage_floor():
+    from macrosentiment.broker.futures_paper import (
+        REALISTIC_LEDGER_ID,
+        REALISTIC_SLIP_FLOOR_TICKS,
+        SLIPPAGE_TICKS,
+    )
+
+    big = ParallelLedgerSuite(starting_equity=5_000_000.0, prefer_micro=True, lot_step=0.001)  # live book fractional
+    _settle(big)
+    pos = big.whole_realistic.positions.get("CL", 0.0)
+    assert pos != 0 and float(pos).is_integer()  # whole contracts even when the live book is fractional
+    spec = SPECS["CL"]
+    pv = spec.exec_point_value(True)
+    spent = 5_000_000.0 * (1 + 0.0425 / 252) - big.whole_realistic.cash  # tbill accrues first, then costs
+    expected = abs(pos) * (fee_per_contract(spec, True) + REALISTIC_SLIP_FLOOR_TICKS * spec.tick * pv)
+    assert spent == pytest.approx(expected, rel=1e-6)
+    assert SLIPPAGE_TICKS[Regime.CALM] < REALISTIC_SLIP_FLOOR_TICKS  # strictly more pessimistic than the regime table
+    assert big.summary(5_000_000.0, 0)[-1]["id"] == REALISTIC_LEDGER_ID
+
+    small = ParallelLedgerSuite(starting_equity=10_000.0, prefer_micro=True, lot_step=0.001)
+    _settle(small)
+    assert small.whole_realistic.positions.get("CL", 0.0) == 0.0  # one lot too big: honest "can't trade it" result
+    assert small.whole_realistic.trades == 0
+
+    gated = ParallelLedgerSuite(starting_equity=5_000_000.0, prefer_micro=True)
+    _settle(gated, entry_ok={"CL": False})
+    assert gated.whole_realistic.positions.get("CL", 0.0) == 0.0  # sentiment gate blocks new risk here too

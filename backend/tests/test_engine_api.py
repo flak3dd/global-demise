@@ -120,7 +120,7 @@ def test_engine_and_fastapi_v32_contract(tmp_path):
         assert snap["commodities"]["GC"]["exec_symbol"] == "MGC"
         assert snap["commodities"]["CL"]["active_trading"] is True
         assert snap["commodities"]["NG"]["active_trading"] is False
-        assert len(snap["portfolio"]["ledgers"]) == 8  # 6 validation ledgers + 2 strategy-profile shadows
+        assert len(snap["portfolio"]["ledgers"]) == 9  # 6 validation + 2 profile shadows + whole-contract
         assert snap["engine"]["trials_count"] == 8  # 8 mechanical quantile_remap logs
 
         # Unauthenticated control rejected with 401

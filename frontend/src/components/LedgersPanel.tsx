@@ -30,6 +30,7 @@ const LEDGER_BADGE: Record<string, { text: string; cls: string }> = {
   tbill_cash: { text: "Hurdle", cls: "lbadge-muted" },
   profile_active: { text: "Profile Shadow", cls: "lbadge-muted" },
   profile_patient: { text: "Profile Shadow", cls: "lbadge-muted" },
+  whole_contract_realistic: { text: "Reality Check", cls: "lbadge-shadow" },
 };
 
 const LEDGER_DESC: Record<string, string> = {
@@ -42,6 +43,8 @@ const LEDGER_DESC: Record<string, string> = {
   h1_only: "Panic rebound trades in isolation",
   profile_active: "Active profile shadow — ×1.75 size, band 0.06, k_stop 2.25, trims 15%/40%: bigger, faster, tighter",
   profile_patient: "Patient profile shadow — ×0.5 size, band 0.30, k_stop 4.5, |D|≥0.12: smaller, slower, wider",
+  whole_contract_realistic:
+    "Whole contracts only, ≥1 tick slippage per fill: could this account actually trade the strategy? (shadow; sits in cash if one lot is too big)",
 };
 
 export function LedgersPanel({ view }: { view: ConsoleView }) {

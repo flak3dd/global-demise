@@ -31,6 +31,7 @@ LEDGER_IDS = (
     "fractional_shadow",
     "profile_active",
     "profile_patient",
+    "whole_contract_realistic",
 )
 
 COMMODITY_SCHEMA = {

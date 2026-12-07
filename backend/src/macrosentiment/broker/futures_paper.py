@@ -939,6 +939,9 @@ class ShadowSleeveBook:
     trades: int = 0
     min_delta: float | None = None  # no-trade threshold override (contracts); default 0.02 fractional / 1 whole
     lot_step: float | None = None  # fractional quantity granularity; quantises targets toward zero when set
+    # Minimum slippage per fill in ticks (default 0 = regime table only). The realistic-cost shadow sets this so a
+    # calm-market fill never assumes better than a full tick of slippage.
+    slip_floor_ticks: float = 0.0
 
     def __post_init__(self) -> None:
         self.peak_equity = self.cash
@@ -987,7 +990,7 @@ class ShadowSleeveBook:
         closing = self.min_delta is not None and target_qty == 0.0 and cur != 0.0  # explicit threshold: exits go
         if abs(delta) < thr and not closing:
             return
-        slip_pts = SLIPPAGE_TICKS.get(regime, 1.0) * spec.tick
+        slip_pts = max(SLIPPAGE_TICKS.get(regime, 1.0), self.slip_floor_ticks) * spec.tick
         cost = abs(delta) * (fee_per_contract(spec, prefer_micro) + slip_pts * pv)
         self.cash -= cost
         self.positions[root] = target_qty
@@ -1008,6 +1011,12 @@ class ShadowSleeveBook:
 
 
 PROFILE_LEDGERS: tuple[str, ...] = ("active", "patient")
+
+# "whole_contract_realistic": shadow ledger that answers "could this account actually trade the strategy?":
+# integer contracts only (no fractional fills, no lot-step), full fee schedule, and at least one full tick of
+# slippage per fill even in calm regimes (regime table: calm 0.5 / anxiety 1.5 / panic 3.0 ticks).
+REALISTIC_SLIP_FLOOR_TICKS = 1.0
+REALISTIC_LEDGER_ID = "whole_contract_realistic"
 
 # Defining book names for the 8 parallel ledgers (Portfolio Book panel). The technical
 # parameters each book isolates live in the frontend description line; the label is the name.
@@ -1081,6 +1090,14 @@ class ParallelLedgerSuite:
         self.fractional_shadow = ShadowSleeveBook(
             "fractional_shadow", "The Pure Signal", starting_equity, fractional=True
         )
+        # NEW ledger (does not touch any existing one): whole contracts + realistic costs, always, even when the live
+        # book trades fractionally. On a small account this is expected to sit in cash when one lot is too big.
+        self.whole_realistic = ShadowSleeveBook(
+            REALISTIC_LEDGER_ID,
+            "The Whole-Lot Reality Check",
+            starting_equity,
+            slip_floor_ticks=REALISTIC_SLIP_FLOOR_TICKS,
+        )
         # Strategy-profile shadows: whole-lot direction books run with the profile table's own parameters.
         self.profile_specs: dict[str, StrategyProfile] = {k: STRATEGY_PROFILES[k] for k in PROFILE_LEDGERS}
         self.profile_books: dict[str, ShadowSleeveBook] = {
@@ -1098,7 +1115,7 @@ class ParallelLedgerSuite:
         self.full_peak = max(self.full_peak, full_equity)
         if self.full_peak > 0:
             self.full_max_dd = max(self.full_max_dd, (self.full_peak - full_equity) / self.full_peak)
-        twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow)
+        twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow, self.whole_realistic)
         for book in (*twins, *self.profile_books.values()):
             book.mark(root, contract, price, self.prefer_micro)
 
@@ -1146,6 +1163,7 @@ class ParallelLedgerSuite:
             self.passive_roll,
             self.tbill_cash,
             self.fractional_shadow,
+            self.whole_realistic,
             *self.profile_books.values(),
         ):
             book.accrue_tbill(self.tbill_rate)
@@ -1264,6 +1282,38 @@ class ParallelLedgerSuite:
                     frac_u = cur_f
             self.fractional_shadow.set_target(root, contract, frac_u, px, reg, self.prefer_micro)
 
+            # 4b. Whole-contract, realistic-cost shadow: integer lots from the same live sizing inputs, new risk
+            #     blocked by the sentiment gate like the live book, 1-tick slippage floor (see REALISTIC_*).
+            wr_eq = max(self.whole_realistic.cash, 1.0)
+            wr_raw = float(
+                target_contracts(
+                    equity=wr_eq,
+                    direction=d_c,
+                    sigma_target_ann=sigma_target,
+                    sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                    price=px,
+                    point_value=pv,
+                    n_eff=n_eff,
+                    stop_atr=atr,
+                    k_stop=3.0,
+                    daily_atr=atr,
+                    risk_frac=book_risk_frac,
+                    margin_per_contract=mpc,
+                    margin_available=0.30 * wr_eq,
+                    m_fear_c=mf,
+                    m_regime=m_reg,
+                    m_cb=m_cb,
+                    m_corr=m_corrs.get(root, 1.0),
+                    m_event=m_events.get(root, 1.0),
+                    gap_sigma=gap_sig,
+                )
+            )
+            wr_cur = int(self.whole_realistic.positions.get(root, 0.0))
+            wr_ok = entry_ok is None or entry_ok.get(root, True)
+            wr_tgt = float(gate_increase(float(wr_cur), wr_raw, wr_ok))
+            wr_timed = apply_timing(wr_cur, int(wr_tgt), fear_risings.get(root, False))
+            self.whole_realistic.set_target(root, contract, float(int(wr_timed)), px, reg, self.prefer_micro)
+
             # 5. Strategy-profile shadows (whole lots, or lot-step fractions in fractional mode; direction book only —
             #    no tactical sleeve, no trims)
             for key, prof in self.profile_specs.items():
@@ -1332,6 +1382,7 @@ class ParallelLedgerSuite:
             self.tbill_cash,
             self.fractional_shadow,
             *self.profile_books.values(),
+            self.whole_realistic,
         ):
             rows.append(
                 {

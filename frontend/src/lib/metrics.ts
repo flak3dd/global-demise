@@ -138,6 +138,7 @@ const HUMAN: Record<string, string> = {
   passive_roll: "Passive roll",
   profile_active: "Active profile",
   profile_patient: "Patient profile",
+  whole_contract_realistic: "Whole-lot reality check",
 };
 
 /** Map internal snake_case ids to human labels (`rv_standin` → "RV stand-in"). */
