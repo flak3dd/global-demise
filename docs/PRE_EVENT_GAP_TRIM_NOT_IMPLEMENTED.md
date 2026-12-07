@@ -24,5 +24,5 @@ What is ambiguous (so this was **skipped** rather than guessed, because it chang
    wait for the next settlement?
 
 Suggested next step: write the five answers into §7.2, extend the event calendar, then implement as a
-reduce-only step in `Engine.step_bars` using `FuturesPaperBroker.reduce_position`-style partial closes, with a
+reduce-only step in `Engine.step_bars` using partial closes (reduce-only), with a
 property test (`gap exposure ≤ 1.0% after trim`). Nothing in the current code loosens any limit in the meantime.

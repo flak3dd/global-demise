@@ -14,6 +14,7 @@ import uvicorn
 from macrosentiment import __init__ as _pkg  # noqa: F401
 from macrosentiment.api.app import create_app
 from macrosentiment.config import Settings
+from macrosentiment.log_hygiene import install_token_redaction
 
 log = logging.getLogger("macrosentiment")
 
@@ -48,6 +49,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # CLI server runs live real-world paper trading by default unless MSA_FEED overrides it
     settings = Settings.from_env(default_feed="live")
+    install_token_redaction(settings.api_token)  # token must never reach log files (uvicorn access log, ws ?token=)
     if not _is_loopback(settings.host) and settings.api_token is None:
         sys.exit(
             f"Refusing to bind {settings.host} without MSA_API_TOKEN: control endpoints "

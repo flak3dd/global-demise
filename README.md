@@ -189,6 +189,7 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 |---|---|---|
 | `MSA_HOST` / `MSA_PORT` | `127.0.0.1` / `8000` | Non-loopback binding requires `MSA_API_TOKEN` |
 | `MSA_API_TOKEN` | unset | Guards all `POST` endpoints (`X-API-Key`) and `/ws?token=` |
+| `MSA_API_TOKEN_FILE` | unset | Path to a `0600` file whose first line is the token (preferred: keeps the secret out of `ps`/argv and shell history; wins over `MSA_API_TOKEN`; a set-but-unreadable file is a hard error). Log lines mask the token and any `?token=` value. Example: `install -m 600 /dev/null data/.api_token && $EDITOR data/.api_token`, then `MSA_API_TOKEN_FILE=data/.api_token make backend` |
 | `MSA_ENABLE_H2B` | `0` | `1` promotes `H2b` (Standalone Euphoria Tactical Short) out of research-only so the audited `POST /api/hypotheses/H2b` toggle can enable it |
 | `MSA_FEED` | `live` (default for `make`, `python -m macrosentiment`, `create_app()`) / `synthetic` (tests, `make synthetic`) | `live` connects to CME/CBOT, Cboe, CFTC, and RSS wires |
 | `MSA_CONFLICTS` | `1` | Poll the CFR Global Conflict Tracker (≤ every 6 h) |
