@@ -186,6 +186,25 @@ def _parse_cnbc_quote_ts(raw_lt: object, now_utc: datetime) -> tuple[datetime, b
 # ---- 1. Live Real-World Multi-Commodity Feed ----------------------------------------------
 
 
+def pit_surface(surf, ts: datetime):
+    """The option-surface snapshot only if it was observable at ``ts`` (``as_of <= ts``), else None.
+
+    The ETF option surface is fetched once at start-up; attaching it to earlier replay bars is look-ahead."""
+    if surf is None:
+        return None
+    as_of = getattr(surf, "as_of", None)
+    return surf if (as_of is not None and as_of <= ts) else None
+
+
+def prior_close_value(hist: dict[date, float], d: date) -> tuple[date, float] | None:
+    """Latest (date, value) in a daily-close map strictly before ``d`` (what was known at the start of ``d``)."""
+    keys = [k for k, v in hist.items() if k < d and v]
+    if not keys:
+        return None
+    k = max(keys)
+    return k, hist[k]
+
+
 class LiveCommodityFeed:
     """Real-world 8-commodity curve, CFTC COT (PIT), Cboe OVX/GVZ + 25d skew, and multi-wire feed."""
 
@@ -417,18 +436,20 @@ class LiveCommodityFeed:
                 prev_close = c
 
                 ts_settle = datetime(d.year, d.month, d.day, 19, 30, tzinfo=UTC)
+                # Point-in-time: today's option surface / inventory z must not be attached to bars that precede it.
+                surf_d = pit_surface(surf, ts_settle)
                 iv_d: float | None = None
-                iv_d_asof: datetime | None = surf.as_of if surf is not None else None
+                iv_d_asof: datetime | None = surf_d.as_of if surf_d is not None else None
                 if root == "CL":
-                    iv_d = ovx_hist.get(d) or (surf.iv30_pct if surf else None)
+                    iv_d = ovx_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
                     if ovx_hist.get(d):
                         iv_d_asof = ts_settle
                 elif root == "GC":
-                    iv_d = gvz_hist.get(d) or (surf.iv30_pct if surf else None)
+                    iv_d = gvz_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
                     if gvz_hist.get(d):
                         iv_d_asof = ts_settle
-                elif surf is not None:
-                    iv_d = surf.iv30_pct
+                elif surf_d is not None:
+                    iv_d = surf_d.iv30_pct
 
                 cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_settle)
                 oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_settle)
@@ -459,20 +480,20 @@ class LiveCommodityFeed:
                         held_ret_1d=ret_1d,
                         pnl_pts_1d=pnl_1d,
                         iv30_pct=iv_d,
-                        iv_term_ratio=surf.iv_term_ratio if surf else None,
-                        rr25=surf.rr25 if surf else None,
+                        iv_term_ratio=surf_d.iv_term_ratio if surf_d else None,
+                        rr25=surf_d.rr25 if surf_d else None,
                         iv_live=False,
                         cot_mm_net_pct_oi=cot_rec.value if cot_rec else None,
                         open_interest=oi_rec.value if oi_rec else None,
-                        etf_flow_20d=surf.opt_flow_imbalance if surf else None,
-                        inventory_z=self.inventory_z.get(root),
+                        etf_flow_20d=surf_d.opt_flow_imbalance if surf_d else None,
+                        inventory_z=None,  # today's inventory z is not point-in-time for a past settlement
                         rb_price=rb_map[d][3] if (root == "CL" and d in rb_map) else None,
                         ho_price=ho_map[d][3] if (root == "CL" and d in ho_map) else None,
                         r_usd=self.tbill_rate,
                         vix=vix_map[d][3] if d in vix_map else self.latest_vix,
                         dxy_change_20d=dxy_chg20_by_date.get(d),
                         iv_asof=iv_d_asof,
-                        options_asof=surf.as_of if surf is not None else None,
+                        options_asof=surf_d.as_of if surf_d is not None else None,
                         cot_asof=cot_rec.event_ts if cot_rec else None,
                         bar_of_day=77,
                         session_close=True,
@@ -496,13 +517,20 @@ class LiveCommodityFeed:
                 is_last = idx_b == len(recent_5m) - 1
                 et_5m = ts_5m.astimezone(ET)
                 rth = 9 * 60 + 30 <= (et_5m.hour * 60 + et_5m.minute) <= 16 * 60
-                iv_now = (
-                    (self.live_ovx or (surf.iv30_pct if surf else None))
-                    if root == "CL"
-                    else (self.live_gvz or (surf.iv30_pct if surf else None))
-                    if root == "GC"
-                    else (surf.iv30_pct if surf else None)
-                )
+                surf_b = pit_surface(surf, ts_5m)
+                # Live OVX/GVZ belong to the newest bar only; earlier replayed bars use the last daily close dated
+                # before their own date (point-in-time), then the PIT-gated ETF surface.
+                hist = ovx_hist if root == "CL" else gvz_hist if root == "GC" else None
+                live_v = self.live_ovx if root == "CL" else self.live_gvz if root == "GC" else None
+                prior = prior_close_value(hist, d_5m) if hist else None
+                if is_last and live_v:
+                    iv_now, iv_asof_b = live_v, self._iv_asof(root, surf_b)
+                elif prior is not None:
+                    iv_now = prior[1]
+                    iv_asof_b = datetime(prior[0].year, prior[0].month, prior[0].day, 19, 30, tzinfo=UTC)
+                else:
+                    iv_now = surf_b.iv30_pct if surf_b else None
+                    iv_asof_b = surf_b.as_of if surf_b else None
                 cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_5m)
                 oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_5m)
                 bod = ((et_5m.hour * 60 + et_5m.minute - 18 * 60) % 1440) // 5
@@ -536,20 +564,20 @@ class LiveCommodityFeed:
                         front_month=c1[1],
                         held_ret_1d=ret_1d,
                         iv30_pct=iv_now,
-                        iv_term_ratio=surf.iv_term_ratio if surf else None,
-                        rr25=surf.rr25 if surf else None,
+                        iv_term_ratio=surf_b.iv_term_ratio if surf_b else None,
+                        rr25=surf_b.rr25 if surf_b else None,
                         iv_live=rth,
                         cot_mm_net_pct_oi=cot_rec.value if cot_rec else None,
                         open_interest=oi_rec.value if oi_rec else None,
-                        etf_flow_20d=surf.opt_flow_imbalance if surf else None,
-                        inventory_z=self.inventory_z.get(root),
+                        etf_flow_20d=surf_b.opt_flow_imbalance if surf_b else None,
+                        inventory_z=self.inventory_z.get(root) if is_last else None,
                         rb_price=self.latest_rb if root == "CL" else None,
                         ho_price=self.latest_ho if root == "CL" else None,
                         r_usd=self.tbill_rate,
                         vix=self.latest_vix,
                         dxy_change_20d=self.latest_dxy_chg20,
-                        iv_asof=self._iv_asof(root, surf),
-                        options_asof=surf.as_of if surf is not None else None,
+                        iv_asof=iv_asof_b,
+                        options_asof=surf_b.as_of if surf_b is not None else None,
                         cot_asof=cot_rec.event_ts if cot_rec else None,
                         bar_of_day=bod,
                         session_close=is_settle,
