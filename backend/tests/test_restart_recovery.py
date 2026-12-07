@@ -113,3 +113,46 @@ def test_lock_union_semantics():
     locks.consume("H1", "CL:panic:1")
     clone = EpisodeLocks.from_snapshot(locks.snapshot())
     assert ("H1", "CL:panic:1") in clone._consumed
+
+
+def test_seed_from_api_capture_round_trips(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "seed_state_from_api", Path(__file__).resolve().parents[2] / "scripts" / "seed_state_from_api.py"
+    )
+    seed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed)
+    api = {
+        "engine": {"feed": "synthetic", "market_time": "2026-12-07T08:53:00Z", "status": "running",
+                   "prefer_micro": True, "active_roots": ["CL", "GC", "ZC"]},
+        "breaker": {"state": "halted", "hwm": 10063.06, "daily_stopped": False, "dd_daily": 0.0003,
+                    "probation_trades": 0, "opportunities_total": 5, "opportunities_starved": 1},
+        "portfolio": {
+            "equity": 10002.3, "cash": 9994.45, "starting_equity": 10000.0, "cumulative_fees": 2.73,
+            "cumulative_roll_costs": 0.0, "cumulative_tbill_interest": 26.98,
+            "positions": [{
+                "id": "dir-ZC-1", "root": "ZC", "exec_symbol": "ZC", "contract": "ZCH27", "sleeve": "direction",
+                "hypothesis": "H5+H6", "qty": -0.057, "point_value": 50.0, "entry_price": 456.9709,
+                "mark_price": 460.25, "stop_price": 486.0, "target_price": None, "horizon_ts": None,
+                "opened_at": "2026-11-12T19:30:00Z", "trimmed_qty": 0, "limit_locked": False,
+            }],
+        },
+        "commodities": {"ZC": {"atr_1d": 8.4155}},
+        "hypotheses": [{"id": "H5", "enabled": False}, {"id": "H6", "enabled": False}, {"id": "H1", "enabled": True}],
+    }
+    state = seed.build_state(api)
+    s = Settings(db_path=tmp_path / "s.sqlite3", feed="synthetic", active_roots=("CL", "GC", "ZC"),
+                 warmup_days=120, autostart=False)
+    store = Store(s.db_path)
+    store.put_state(engine_state.STATE_KEY, state)
+    store.commit()
+    eng = Engine(s, store, hub=Hub())
+    eng.warmup()
+    assert eng.breaker.state is BreakerState.HALTED
+    assert eng.hypotheses["H5"].enabled is False and eng.hypotheses["H6"].enabled is False
+    pos = eng.broker.positions["direction:ZC"]
+    assert pos.id == "dir-ZC-1" and pos.qty == pytest.approx(-0.057) and pos.stop_price == 486.0
+    assert eng.broker.cash == pytest.approx(9994.45)
+    store.close()

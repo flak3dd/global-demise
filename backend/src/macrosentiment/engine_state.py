@@ -95,9 +95,21 @@ def restore(eng: Engine, saved: dict[str, Any] | None) -> list[str]:
         sb = CircuitBreaker.from_snapshot(saved["breaker"])
         cur = eng.breaker
         if _SEVERITY[sb.state] >= _SEVERITY[cur.state]:
-            sb.hwm = max(sb.hwm, cur.hwm)
-            eng.breaker = sb
-            notes.append(f"breaker restored: {sb.state.value} (hwm {sb.hwm:.2f}, daily_stopped={sb.daily_stopped})")
+            # copy the dynamic fields onto the live object: its configured thresholds are kept
+            for f in (
+                "state",
+                "session_start_equity",
+                "daily_stopped",
+                "probation_start_equity",
+                "anchor_peak",
+                "cooldown_until",
+                "probation_trades",
+                "opportunities_total",
+                "opportunities_starved",
+            ):
+                setattr(cur, f, getattr(sb, f))
+            cur.hwm = max(sb.hwm, cur.hwm)
+            notes.append(f"breaker restored: {cur.state.value} (hwm {cur.hwm:.2f}, daily_stopped={cur.daily_stopped})")
         else:
             cur.hwm = max(cur.hwm, sb.hwm)
             notes.append(
