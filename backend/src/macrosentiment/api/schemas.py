@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 EngineStatus = Literal["warming", "running", "paused", "killed", "stopped"]
 RegimeName = Literal["calm", "anxiety", "panic", "euphoria"]
@@ -36,7 +36,14 @@ class EngineView(BaseModel):
     trials_count: int
     provider_health: dict[str, str] = Field(default_factory=dict)
     strategy_profile: str = "balanced"
-    profile: dict[str, Any] = Field(default_factory=dict)  # resolved profile parameters (after env overrides)
+    profile: dict[str, Any] = Field(default_factory=dict)  # technical values (preset + value overrides)
+    # 100-point influence budget per parameter (console weight sliders); uniform split = profile as configured
+    profile_weights: dict[str, float] = Field(default_factory=dict)
+    # what the engine actually trades: technical values blended by the weights (balanced = neutral)
+    profile_effective: dict[str, Any] = Field(default_factory=dict)
+    # Weight-control capability: "groups-v1" = 3 sliders (margin/risk/tempo) + POST /api/profile/preset.
+    # Absent/empty on older servers, which clients must treat as read-only for the weight panel.
+    profile_schema: str = ""
 
 
 class RegimeDetailView(BaseModel):
@@ -92,9 +99,9 @@ class CommoditySnapshot(BaseModel):
     m_regime: float
     m_corr: float
     m_event: float
-    target_contracts: int
+    target_contracts: int | float  # whole lots, or lot-step fractions in fractional mode
     fractional_target: float
-    held_contracts: int
+    held_contracts: int | float
     binding_cap: str
     # Pre-trade sentiment gate: per-signal {status: ok|stale|missing|n/a, value, age_min, limit_min, required}
     signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -175,7 +182,7 @@ class PositionView(BaseModel):
     sleeve: str
     hypothesis: str
     side: str
-    qty: int
+    qty: int | float
     point_value: float
     entry_price: float
     mark_price: float
@@ -186,7 +193,7 @@ class PositionView(BaseModel):
     horizon_ts: datetime | None = None
     opened_at: datetime
     open_stop_risk_usd: float
-    trimmed_qty: int = 0
+    trimmed_qty: int | float = 0
     limit_locked: bool = False
 
 
@@ -196,7 +203,7 @@ class RollView(BaseModel):
     exec_symbol: str
     from_contract: str
     to_contract: str
-    qty: int
+    qty: int | float
     state: str
     near_exit_price: float
     far_entry_price: float
@@ -234,6 +241,12 @@ class PortfolioView(BaseModel):
     positions: list[PositionView]
     rolls: list[RollView] = Field(default_factory=list)
     ledgers: list[LedgerView] = Field(default_factory=list)
+    # Manual-intervention telemetry (review §4.4): `operator_flatten` exits are an overlay on the strategy, not
+    # evidence about it, so the rate and the two P&L totals are reported separately.
+    intervention_rate: float = 0.0
+    operator_flatten_trades: int = 0
+    operator_net_pnl: float = 0.0
+    system_net_pnl: float = 0.0
 
 
 class HypothesisView(BaseModel):
@@ -293,7 +306,7 @@ class TradeView(BaseModel):
     sleeve: str
     hypothesis: str
     side: str
-    qty: int
+    qty: int | float
     entry_ts: datetime
     exit_ts: datetime
     entry_price: float
@@ -313,8 +326,8 @@ class FillView(BaseModel):
     sleeve: str
     hypothesis: str
     side: str
-    qty: int
-    pos_qty_after: int = 0
+    qty: int | float
+    pos_qty_after: int | float = 0
     price: float
     commission: float
     slippage_pts: float = 0.0
@@ -583,6 +596,54 @@ class CommodityToggleRequest(BaseModel):
 
 class SelectCommodityRequest(BaseModel):
     root: str
+
+
+class ProfileUpdateRequest(BaseModel):
+    """Partial runtime adjustment of StrategyProfile parameters (console profile sliders).
+
+    Only fields explicitly set are applied (``model_dump(exclude_unset=True)``). Bounds mirror
+    ``config.PROFILE_BOUNDS``; ``min_lot_frac`` / ``hold_frac`` also accept ``null`` to switch the
+    helper off. Unknown fields are rejected (extra="forbid").
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    size_mult: float | None = Field(default=None, ge=0.25, le=3.0)
+    risk_mult: float | None = Field(default=None, ge=0.25, le=3.0)
+    rebalance_band: float | None = Field(default=None, ge=0.0, le=0.5)
+    entry_threshold: float | None = Field(default=None, ge=0.0, le=0.5)
+    h3_min_urgency: float | None = Field(default=None, ge=0.0, le=1.0)
+    dir_k_stop: float | None = Field(default=None, ge=1.0, le=8.0)
+    tactical_horizon_mult: float | None = Field(default=None, ge=0.25, le=4.0)
+    tactical_k_stop_mult: float | None = Field(default=None, ge=0.25, le=3.0)
+    tactical_target_r: float | None = Field(default=None, ge=0.5, le=5.0)
+    trail_atr_mult: float | None = Field(default=None, ge=0.5, le=5.0)
+    trim_frac: float | None = Field(default=None, ge=0.0, le=0.5)
+    trim_max_cum: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_margin_frac: float | None = Field(default=None, ge=0.05, le=0.95)
+    tactical_reserve_frac: float | None = Field(default=None, ge=0.0, le=0.5)
+    max_gap_loss_frac: float | None = Field(default=None, ge=0.0, le=0.10)
+    tactical_risk_cap_mult: float | None = Field(default=None, ge=0.25, le=3.0)
+    min_lot_frac: float | None = Field(default=None, ge=0.0, le=1.0)
+    hold_frac: float | None = Field(default=None, ge=0.0, le=5.0)
+
+
+class ProfileWeightsRequest(BaseModel):
+    """3-slider 100-point influence weights (``margin``, ``risk``, ``tempo``).
+
+    Each slider weight is 0–100 pts (uniform neutral = 33.33 pts each). When ``rebalance`` is True,
+    unlocked peer sliders automatically absorb/donate points proportionally so the total remains 100 pts.
+    """
+
+    weights: dict[str, float] = Field(min_length=1)
+    rebalance: bool = False
+    locked: list[str] = Field(default_factory=list)
+
+
+class ProfilePresetRequest(BaseModel):
+    """Switch the active StrategyProfile preset at runtime (`balanced`, `active`, or `patient`)."""
+
+    profile: Literal["balanced", "active", "patient"]
 
 
 class BreakerResetRequest(BaseModel):

@@ -10,7 +10,7 @@ from typing import Any
 from macrosentiment.config import STRATEGY_PROFILES, StrategyProfile
 from macrosentiment.core.commodity import SPECS, ContractSpec, round_to_tick
 from macrosentiment.core.regime import Regime
-from macrosentiment.core.risk import REGIME_MULTIPLIER
+from macrosentiment.core.risk import REGIME_MULTIPLIER, floor_to_step
 from macrosentiment.core.sizing_c import (
     apply_timing,
     grain_gap_sigma,
@@ -33,6 +33,12 @@ def fee_per_contract(spec: ContractSpec, prefer_micro: bool = True) -> float:
     return 0.85 if is_micro else 2.25
 
 
+def _qty(x: Any) -> float:
+    """Snapshot quantity: an int when whole (whole-lot mode stays int-typed), else the float."""
+    f = float(x)
+    return int(f) if f.is_integer() else f
+
+
 def stressed_margin(spec: ContractSpec, regime: Regime, prefer_micro: bool = True) -> float:
     """Exchange initial margin per contract, stressed x1.5 in Anxiety/Panic (§7.1)."""
     base = spec.exec_margin(prefer_micro)
@@ -49,7 +55,7 @@ class FuturesPosition:
     sleeve: str  # "direction" | "tactical"
     hypothesis: str  # "H5+H6" | "H1" | "H3"
     lock_key: str
-    qty: int  # signed whole contracts (never 0 while open)
+    qty: float  # signed contracts (whole lots, or multiples of the lot step in fractional mode; never 0 while open)
     point_value: float
     entry_price: float
     mark_price: float
@@ -63,8 +69,8 @@ class FuturesPosition:
     horizon_ts: datetime | None = None
     cluster_id: str | None = None
     limit_locked: bool = False
-    pre_trim_qty: int = 0  # direction-book baseline before active 10% overlay cuts
-    trimmed_qty: int = 0  # cumulative contracts trimmed by H2a / H2a-S / H4a
+    pre_trim_qty: float = 0  # direction-book baseline before active 10% overlay cuts
+    trimmed_qty: float = 0  # cumulative contracts trimmed by H2a / H2a-S / H4a
 
     @property
     def side(self) -> str:
@@ -94,7 +100,7 @@ class FuturesFill:
     contract: str
     sleeve: str
     hypothesis: str
-    qty: int  # signed delta contracts filled
+    qty: float  # signed delta contracts filled
     price: float
     commission: float
     slippage_pts: float
@@ -111,7 +117,7 @@ class ClosedFuturesTrade:
     sleeve: str
     hypothesis: str
     side: str
-    qty: int
+    qty: float
     entry_ts: datetime
     exit_ts: datetime
     entry_price: float
@@ -129,7 +135,7 @@ class RollRecord:
     exec_symbol: str
     from_contract: str
     to_contract: str
-    qty: int
+    qty: float
     state: str  # ROLL_PENDING -> NEAR_CLOSED -> FAR_OPENED -> BRACKET_REPEGGED
     near_exit_price: float
     far_entry_price: float
@@ -149,7 +155,16 @@ class FuturesPaperBroker:
         max_margin_frac: float = 0.40,
         dir_k_stop: float = 3.0,
         trail_atr_mult: float = 1.5,
+        lot_step: float | None = None,
+        min_trade_notional: float = 0.0,
+        min_commission: float = 0.0,
     ) -> None:
+        # Fractional-contract mode (``lot_step`` set): quantities are multiples of ``lot_step``; fills below
+        # ``min_trade_notional`` USD are skipped (exits to flat always go through); commission is the per-contract
+        # fee × |qty| with a ``min_commission`` floor per fill. ``lot_step=None`` ⇒ whole lots, exactly as before.
+        self.lot_step = lot_step
+        self.min_trade_notional = min_trade_notional if lot_step else 0.0
+        self.min_commission = min_commission if lot_step else 0.0
         self.dir_k_stop = dir_k_stop  # strategy profile: direction-book disaster stop in daily ATRs
         self.trail_atr_mult = trail_atr_mult  # strategy profile: tactical trailing-stop distance
         self.starting_equity = starting_equity
@@ -176,7 +191,37 @@ class FuturesPaperBroker:
     def gross_notional(self) -> float:
         return sum(p.notional_usd for p in self.positions.values())
 
-    def direction_position(self, root: str) -> int:
+    @property
+    def fractional(self) -> bool:
+        return bool(self.lot_step)
+
+    def quantize(self, qty: float) -> float:
+        """Whole lots (truncated toward 0) or, in fractional mode, multiples of the lot step."""
+        if self.lot_step:
+            return floor_to_step(qty, self.lot_step)
+        return int(qty)
+
+    def commission(self, spec: ContractSpec, qty: float) -> float:
+        """Per-contract fee × |qty|; fractional fills pay at least ``min_commission``."""
+        if qty == 0:
+            return 0.0
+        base = abs(qty) * fee_per_contract(spec, self.prefer_micro)
+        return max(base, self.min_commission) if self.lot_step else base
+
+    def below_min_trade(self, spec: ContractSpec, delta: float, ref_price: float, reducing: bool = False) -> bool:
+        """True when a fractional-mode fill of ``delta`` contracts is under the minimum notional.
+
+        ``reducing=True`` (a cut toward zero produced by a risk-reducing path — an overlay trim, a stop-driven
+        exit) bypasses the USD filter: refusing a *de-risking* fill to save commission inverts the intent of the
+        threshold. Quantity rounding is still enforced by the caller, so a trim that rounds to 0 lots is still
+        skipped per spec §7.1.
+        """
+        if not self.lot_step or self.min_trade_notional <= 0.0 or reducing:
+            return False
+        pv = spec.exec_point_value(self.prefer_micro)
+        return abs(delta) * max(ref_price, 0.0) * pv < self.min_trade_notional
+
+    def direction_position(self, root: str) -> float:
         pos = self.positions.get(f"direction:{root}")
         return pos.qty if pos is not None else 0
 
@@ -236,14 +281,14 @@ class FuturesPaperBroker:
 
     # ---- Execution Helpers -----------------------------------------------------------------
 
-    def _exec_price(self, spec: ContractSpec, ref_price: float, side_qty: int, regime: Regime) -> tuple[float, float]:
+    def _exec_price(self, spec: ContractSpec, ref_price: float, side_qty: float, regime: Regime) -> tuple[float, float]:
         slip_ticks = SLIPPAGE_TICKS.get(regime, 1.0)
         slip_pts = slip_ticks * spec.tick * (1.0 if side_qty > 0 else -1.0)
         px = round_to_tick(ref_price + slip_pts, spec.tick)
         return px, abs(slip_pts)
 
     def _disaster_stop(
-        self, spec: ContractSpec, ref_price: float, qty: int, atr_1d: float, k_stop: float = 3.0
+        self, spec: ContractSpec, ref_price: float, qty: float, atr_1d: float, k_stop: float = 3.0
     ) -> float:
         dist = k_stop * max(atr_1d, spec.tick * 4.0)
         raw = ref_price - dist if qty > 0 else ref_price + dist
@@ -358,7 +403,7 @@ class FuturesPaperBroker:
         spec = SPECS[pos.root]
         delta_qty = -pos.qty
         fill_px, slip_pts = self._exec_price(spec, ref_price, delta_qty, regime)
-        comm = abs(delta_qty) * fee_per_contract(spec, self.prefer_micro)
+        comm = self.commission(spec, delta_qty)
         gross = (fill_px - pos.entry_price) * pos.qty * pos.point_value
         net = gross - comm
         self.cash += net
@@ -426,7 +471,7 @@ class FuturesPaperBroker:
         leg_slip = 0.5 * spec.tick * (1.0 if qty < 0 else -1.0)
         near_exit = round_to_tick(near_price + leg_slip, spec.tick)
         far_entry = round_to_tick(far_price - leg_slip, spec.tick)
-        comm = 2.0 * abs(qty) * fee_per_contract(spec, self.prefer_micro)
+        comm = 2.0 * self.commission(spec, qty)
         spread_slip_usd = abs(qty) * spec.tick * pos.point_value
         gross_near = (near_exit - pos.entry_price) * qty * pos.point_value
         net_near = gross_near - comm
@@ -479,7 +524,7 @@ class FuturesPaperBroker:
         ts: datetime,
         root: str,
         contract: str,
-        target_qty: int,
+        target_qty: float,
         ref_price: float,
         atr_1d: float,
         regime: Regime,
@@ -493,6 +538,16 @@ class FuturesPaperBroker:
         key = f"direction:{root}"
         pos = self.positions.get(key)
         cur_qty = pos.qty if pos is not None else 0
+        if self.lot_step:
+            target_qty = self.quantize(target_qty)
+            same_side = pos is not None and target_qty != 0 and (pos.qty > 0) == (target_qty > 0)
+            shrinking = pos is not None and same_side and abs(target_qty) < abs(pos.qty)
+            if same_side and self.below_min_trade(spec, target_qty - cur_qty, ref_price, reducing=shrinking):
+                target_qty = cur_qty  # resize too small to be worth a fill; exits/flips always go through
+            elif target_qty != 0 and not same_side and self.below_min_trade(spec, target_qty, ref_price):
+                if pos is None:
+                    return None, 0  # opening fill below the minimum notional
+                target_qty = 0  # flip into a below-minimum position ⇒ just close
         if target_qty == cur_qty:
             if pos is not None:
                 pos.stop_price = self._disaster_stop(spec, ref_price, pos.qty, atr_1d, k_stop=self.dir_k_stop)
@@ -511,8 +566,10 @@ class FuturesPaperBroker:
             closed_cnt = 1
 
         delta = target_qty - cur_qty
+        if self.lot_step:
+            delta = round(delta, 9)
         fill_px, slip_pts = self._exec_price(spec, ref_price, delta, regime)
-        comm = abs(delta) * fee_per_contract(spec, self.prefer_micro)
+        comm = self.commission(spec, delta)
         realized = -comm
 
         if pos is None:
@@ -602,15 +659,24 @@ class FuturesPaperBroker:
 
         base_abs = max(abs(pos.pre_trim_qty), abs(pos.qty))
         pos.pre_trim_qty = base_abs if pos.qty > 0 else -base_abs
-        step_units = math.floor(base_abs * frac)
-        max_trim_units = math.floor(base_abs * max_cum)
-        remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
-        cut = min(step_units, remaining_cap, abs(pos.qty))
+        if self.lot_step:
+            step_units = floor_to_step(base_abs * frac, self.lot_step)
+            max_trim_units = floor_to_step(base_abs * max_cum, self.lot_step)
+            remaining_cap = max(0.0, round(max_trim_units - abs(pos.trimmed_qty), 9))
+            cut = floor_to_step(min(step_units, remaining_cap, abs(pos.qty)), self.lot_step)
+            spec = SPECS[root]
+            if cut > 0 and self.below_min_trade(spec, cut, ref_price, reducing=True):
+                return None, "below_min_trim"
+        else:
+            step_units = math.floor(base_abs * frac)
+            max_trim_units = math.floor(base_abs * max_cum)
+            remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
+            cut = min(step_units, remaining_cap, abs(pos.qty))
         if cut <= 0:
             return None, "below_min_trim" if step_units == 0 else "cum_trim_cap_30pct"
 
         sgn = 1 if pos.qty > 0 else -1
-        new_qty = pos.qty - sgn * cut
+        new_qty = round(pos.qty - sgn * cut, 9) if self.lot_step else pos.qty - sgn * cut
         fill, _ = self.rebalance_direction_book(
             ts=ts,
             root=root,
@@ -622,7 +688,8 @@ class FuturesPaperBroker:
             reason=f"{hypothesis}_trim_10pct",
         )
         if pos.root and f"direction:{root}" in self.positions:
-            self.positions[f"direction:{root}"].trimmed_qty += sgn * cut
+            tp = self.positions[f"direction:{root}"]
+            tp.trimmed_qty = round(tp.trimmed_qty + sgn * cut, 9) if self.lot_step else tp.trimmed_qty + sgn * cut
         return fill, "filled"
 
     # ---- Tactical Sleeve Execution (H1 2nd Contract / H3 Playbooks) ------------------------
@@ -635,7 +702,7 @@ class FuturesPaperBroker:
         contract: str,
         hypothesis: str,
         lock_key: str,
-        qty: int,
+        qty: float,
         ref_price: float,
         stop_atr: float,
         k_stop: float,
@@ -644,11 +711,15 @@ class FuturesPaperBroker:
         regime: Regime,
         cluster_id: str | None = None,
     ) -> FuturesFill | None:
+        if self.lot_step:
+            qty = self.quantize(qty)
         if qty == 0 or f"tactical:{root}" in self.positions:
             return None
         spec = SPECS[root]
+        if self.below_min_trade(spec, qty, ref_price):
+            return None
         fill_px, slip_pts = self._exec_price(spec, ref_price, qty, regime)
-        comm = abs(qty) * fee_per_contract(spec, self.prefer_micro)
+        comm = self.commission(spec, qty)
         self.cash -= comm
         self.cumulative_fees += comm
 
@@ -729,7 +800,7 @@ class FuturesPaperBroker:
                     ts=ts,
                     root=pos.root,
                     contract=pos.contract,
-                    target_qty=pos.qty - sgn,
+                    target_qty=self.quantize(pos.qty - sgn) if self.lot_step else pos.qty - sgn,
                     ref_price=px,
                     atr_1d=pos.stop_atr,
                     regime=reg,
@@ -738,6 +809,26 @@ class FuturesPaperBroker:
                 if fill:
                     forced.append(fill)
         return forced
+
+    def intervention_stats(self) -> dict[str, Any]:
+        """Manual-intervention telemetry (review §4.4).
+
+        ``operator_flatten`` closes are *not* evidence about the strategy: they are the operator overriding it. On
+        the pilot 8 of 12 closed trades (67%) were operator flattens, so any attribution that counts them measures
+        the operator, not the system. This splits the closed-trade book into operator-driven and system-driven
+        exits so the rate can be tracked as a health metric and excluded from strategy attribution.
+        """
+        operator = [t for t in self.closed_trades if t.exit_reason == "operator_flatten"]
+        system = [t for t in self.closed_trades if t.exit_reason != "operator_flatten"]
+        total = len(self.closed_trades)
+        return {
+            "closed_trades": total,
+            "operator_flatten": len(operator),
+            "system_exits": len(system),
+            "intervention_rate": round(len(operator) / total, 4) if total else 0.0,
+            "operator_net_pnl": round(math.fsum(t.net_pnl for t in operator), 2),
+            "system_net_pnl": round(math.fsum(t.net_pnl for t in system), 2),
+        }
 
     def flatten_all(
         self, ts: datetime, prices: dict[str, float], regimes: dict[str, Regime], reason: str
@@ -757,6 +848,9 @@ class FuturesPaperBroker:
             "starting_equity": self.starting_equity,
             "cash": self.cash,
             "prefer_micro": self.prefer_micro,
+            "lot_step": self.lot_step,
+            "min_trade_notional": self.min_trade_notional,
+            "min_commission": self.min_commission,
             "seq": self._seq,
             "cumulative_fees": self.cumulative_fees,
             "cumulative_roll_costs": self.cumulative_roll_costs,
@@ -776,6 +870,9 @@ class FuturesPaperBroker:
         b = cls(
             starting_equity=float(snap["starting_equity"]),
             prefer_micro=bool(snap.get("prefer_micro", True)),
+            lot_step=snap.get("lot_step"),
+            min_trade_notional=float(snap.get("min_trade_notional", 0.0)),
+            min_commission=float(snap.get("min_commission", 0.0)),
         )
         b.cash = float(snap["cash"])
         b._seq = int(snap.get("seq", 0))
@@ -791,7 +888,7 @@ class FuturesPaperBroker:
                 sleeve=p["sleeve"],
                 hypothesis=p["hypothesis"],
                 lock_key=p["lock_key"],
-                qty=int(p["qty"]),
+                qty=_qty(p["qty"]),
                 point_value=float(p["point_value"]),
                 entry_price=float(p["entry_price"]),
                 mark_price=float(p["mark_price"]),
@@ -805,8 +902,8 @@ class FuturesPaperBroker:
                 horizon_ts=datetime.fromisoformat(p["horizon_ts"]) if p.get("horizon_ts") else None,
                 cluster_id=p.get("cluster_id"),
                 limit_locked=bool(p.get("limit_locked", False)),
-                pre_trim_qty=int(p.get("pre_trim_qty", p["qty"])),
-                trimmed_qty=int(p.get("trimmed_qty", 0)),
+                pre_trim_qty=_qty(p.get("pre_trim_qty", p["qty"])),
+                trimmed_qty=_qty(p.get("trimmed_qty", 0)),
             )
         return b
 
@@ -828,9 +925,22 @@ class ShadowSleeveBook:
     peak_equity: float = 0.0
     max_drawdown: float = 0.0
     trades: int = 0
+    min_delta: float | None = None  # no-trade threshold override (contracts); default 0.02 fractional / 1 whole
+    lot_step: float | None = None  # fractional quantity granularity; quantises targets toward zero when set
 
     def __post_init__(self) -> None:
         self.peak_equity = self.cash
+
+    def quantize(self, qty: float) -> float:
+        """Round a target toward zero to the lot step, when a lot step is configured.
+
+        With ``lot_step`` unset the value is returned unchanged: callers in whole-lot mode already pass whole
+        contracts, while fractional-mode books that keep their own granularity (the strategy-profile shadows) must
+        not be truncated to integers here.
+        """
+        if self.lot_step:
+            return floor_to_step(qty, self.lot_step)
+        return qty
 
     def mark(self, root: str, contract: str, price: float, prefer_micro: bool = True) -> None:
         spec = SPECS[root]
@@ -859,8 +969,11 @@ class ShadowSleeveBook:
         spec = SPECS[root]
         pv = spec.exec_point_value(prefer_micro)
         cur = self.positions.get(root, 0.0)
+        target_qty = self.quantize(target_qty)
         delta = target_qty - cur
-        if abs(delta) < (0.02 if self.fractional else 1.0):
+        thr = self.min_delta if self.min_delta is not None else (0.02 if self.fractional else 1.0)
+        closing = self.min_delta is not None and target_qty == 0.0 and cur != 0.0  # explicit threshold: exits go
+        if abs(delta) < thr and not closing:
             return
         slip_pts = SLIPPAGE_TICKS.get(regime, 1.0) * spec.tick
         cost = abs(delta) * (fee_per_contract(spec, prefer_micro) + slip_pts * pv)
@@ -884,6 +997,10 @@ class ShadowSleeveBook:
 
 PROFILE_LEDGERS: tuple[str, ...] = ("active", "patient")
 
+# Defining book names for the 8 parallel ledgers (Portfolio Book panel). The technical
+# parameters each book isolates live in the frontend description line; the label is the name.
+PROFILE_LEDGER_TITLES: dict[str, str] = {"active": "The Sprinter", "patient": "The Marathoner"}
+
 
 def gate_increase(cur: float, target: float, allowed: bool) -> float:
     """When new risk is not ``allowed``, keep reductions/exits but never open, add or flip into new risk."""
@@ -904,28 +1021,63 @@ class ParallelLedgerSuite:
         starting_equity: float = 250_000.0,
         prefer_micro: bool = True,
         tbill_rate: float = 0.0425,
+        lot_step: float | None = None,
     ) -> None:
         self.starting_equity = starting_equity
         self.prefer_micro = prefer_micro
+        # Fractional-contract mode: the strategy-profile shadows size in ``lot_step`` units like the live book
+        # (whole lots otherwise). ``fractional_shadow`` is unchanged — in fractional mode it largely duplicates
+        # the live book (it keeps its own 0.02-contract no-trade threshold and fixed 30% margin budget).
+        self.lot_step = lot_step
         self.tbill_rate = tbill_rate
         self.full_peak = starting_equity
         self.full_max_dd = 0.0
 
-        self.no_fear = ShadowSleeveBook("no_fear_twin", "No-Fear Twin (M_fear=1, w_iv=0, no timing)", starting_equity)
-        self.no_trim = ShadowSleeveBook("no_trim_twin", "No-Trim Twin (10% overlays off)", starting_equity)
-        self.passive_roll = ShadowSleeveBook("passive_roll", "Passive Equal-Risk Long Roll", starting_equity)
-        self.tbill_cash = ShadowSleeveBook("tbill_cash", "T-Bill Cash Hurdle", starting_equity)
+        # The §11.1 comparison twins MUST size in the same units as the live book. In fractional mode they take the
+        # lot step plus a lot-step no-trade band. Without this they floor every vol-targeted target into whole lots,
+        # which is 0 on a small account, so the entire ablation degenerates into "strategy vs cash" (all four
+        # ledgers pinned to the settlement count — review §3).
+        twin_fractional = bool(lot_step)
+        twin_min_delta = lot_step * 5 if lot_step else None
+        self.no_fear = ShadowSleeveBook(
+            "no_fear_twin",
+            "The Fearless Twin",
+            starting_equity,
+            fractional=twin_fractional,
+            min_delta=twin_min_delta,
+            lot_step=lot_step,
+        )
+        self.no_trim = ShadowSleeveBook(
+            "no_trim_twin",
+            "The Untrimmed Twin",
+            starting_equity,
+            fractional=twin_fractional,
+            min_delta=twin_min_delta,
+            lot_step=lot_step,
+        )
+        self.passive_roll = ShadowSleeveBook(
+            "passive_roll",
+            "The Passive Roll",
+            starting_equity,
+            fractional=twin_fractional,
+            min_delta=twin_min_delta,
+            lot_step=lot_step,
+        )
+        # The cash hurdle is flat *by construction* (collateral + T-bill accrual, no futures). It is deliberately
+        # left whole-lot so it stays a clean benchmark even when the strategy runs fractional.
+        self.tbill_cash = ShadowSleeveBook("tbill_cash", "The Cash Hurdle", starting_equity)
         self.fractional_shadow = ShadowSleeveBook(
-            "fractional_shadow", "Fractional Shadow (0 lot-rounding)", starting_equity, fractional=True
+            "fractional_shadow", "The Pure Signal", starting_equity, fractional=True
         )
         # Strategy-profile shadows: whole-lot direction books run with the profile table's own parameters.
         self.profile_specs: dict[str, StrategyProfile] = {k: STRATEGY_PROFILES[k] for k in PROFILE_LEDGERS}
         self.profile_books: dict[str, ShadowSleeveBook] = {
             k: ShadowSleeveBook(
                 f"profile_{k}",
-                f"Profile: {k.title()} (×{p.size_mult:g} size, band {p.rebalance_band:g}, "
-                f"k_stop {p.dir_k_stop:g}, |D|≥{p.entry_threshold:g})",
+                f"{PROFILE_LEDGER_TITLES.get(k, f'Profile: {k.title()}')} ({k.title()} Profile)",
                 starting_equity,
+                fractional=bool(lot_step),
+                min_delta=lot_step * 5 if lot_step else None,
             )
             for k, p in self.profile_specs.items()
         }
@@ -937,6 +1089,18 @@ class ParallelLedgerSuite:
         twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow)
         for book in (*twins, *self.profile_books.values()):
             book.mark(root, contract, price, self.prefer_micro)
+
+    def _twin_target(self, **kw: Any) -> float:
+        """Size a §11.1 twin in the same units as the live book (whole lots, or ``lot_step`` fractions).
+
+        Whole-lot mode keeps the original ``target_contracts`` int semantics. Fractional mode uses
+        ``target_contracts_detailed``'s raw capped value rounded down to the lot step, so a small account still
+        holds a proportional position instead of flooring every target to zero.
+        """
+        if not self.lot_step:
+            return float(target_contracts(**kw))
+        _, raw_f, _ = target_contracts_detailed(**kw, lot_step=self.lot_step)
+        return floor_to_step(raw_f, self.lot_step)
 
     def on_daily_settlement(
         self,
@@ -992,7 +1156,7 @@ class ParallelLedgerSuite:
 
             # 1. No-Fear Twin: M_fear = 1.0, w_iv = 0 (rv_ewma_ann only), no apply_timing
             nf_eq = max(self.no_fear.cash, 1.0)
-            nf_tgt = target_contracts(
+            nf_tgt = self._twin_target(
                 equity=nf_eq,
                 direction=d_c,
                 sigma_target_ann=sigma_target,
@@ -1013,12 +1177,12 @@ class ParallelLedgerSuite:
                 m_event=m_events.get(root, 1.0),
                 gap_sigma=gap_sig,
             )
-            self.no_fear.set_target(root, contract, float(nf_tgt), px, reg, self.prefer_micro)
+            self.no_fear.set_target(root, contract, nf_tgt, px, reg, self.prefer_micro)
 
             # 2. No-Trim Twin: Full M_fear + w_iv + apply_timing, but 0 overlay trims
             nt_eq = max(self.no_trim.cash, 1.0)
             mf = m_fear(f_tildes.get(root, 0.0))
-            nt_raw = target_contracts(
+            nt_raw = self._twin_target(
                 equity=nt_eq,
                 direction=d_c,
                 sigma_target_ann=sigma_target,
@@ -1040,17 +1204,22 @@ class ParallelLedgerSuite:
                 gap_sigma=gap_sig,
             )
             nt_timed = apply_timing(
-                int(self.no_trim.positions.get(root, 0.0)),
+                self.no_trim.positions.get(root, 0.0),
                 nt_raw,
                 fear_risings.get(root, False),
+                min_change=self.lot_step or 1.0,
             )
-            self.no_trim.set_target(root, contract, float(nt_timed), px, reg, self.prefer_micro)
+            self.no_trim.set_target(root, contract, nt_timed, px, reg, self.prefer_micro)
 
             # 3. Passive Equal-Risk Long Roll (+1.0 direction, RV vol target)
             pr_eq = max(self.passive_roll.cash, 1.0)
             pr_notional = pr_eq * (sigma_target / max(rv_anns.get(root, 0.20), 0.05)) / max(len(active_roots), 1)
-            pr_units = max(0, math.floor(min(pr_notional / (px * pv), (0.35 * pr_eq) / mpc)))
-            self.passive_roll.set_target(root, contract, float(pr_units), px, Regime.CALM, self.prefer_micro)
+            pr_cap = min(pr_notional / (px * pv), (0.35 * pr_eq) / mpc)
+            if self.lot_step:
+                pr_units = max(0.0, floor_to_step(pr_cap, self.lot_step))
+            else:
+                pr_units = float(max(0, math.floor(pr_cap)))
+            self.passive_roll.set_target(root, contract, pr_units, px, Regime.CALM, self.prefer_micro)
 
             # 4. Fractional Shadow Ledger
             fs_eq = max(self.fractional_shadow.cash, 1.0)
@@ -1083,7 +1252,8 @@ class ParallelLedgerSuite:
                     frac_u = cur_f
             self.fractional_shadow.set_target(root, contract, frac_u, px, reg, self.prefer_micro)
 
-            # 5. Strategy-profile shadows (whole lots; direction book only — no tactical sleeve, no trims)
+            # 5. Strategy-profile shadows (whole lots, or lot-step fractions in fractional mode; direction book only —
+            #    no tactical sleeve, no trims)
             for key, prof in self.profile_specs.items():
                 book = self.profile_books[key]
                 p_eq = max(book.cash, 1.0)
@@ -1109,11 +1279,20 @@ class ParallelLedgerSuite:
                     max_gap_loss_frac=prof.max_gap_loss_frac,
                     gap_sigma=gap_sig,
                     min_lot_frac=prof.min_lot_frac,
-                    hold_qty=int(book.positions.get(root, 0.0)),
+                    hold_qty=book.positions.get(root, 0.0) if self.lot_step else int(book.positions.get(root, 0.0)),
                     hold_frac=prof.hold_frac,
+                    lot_step=self.lot_step,
                 )
-                cur_p = int(book.positions.get(root, 0.0))
                 allowed = (entry_ok is None or entry_ok.get(root, True)) and abs(d_c) >= prof.entry_threshold
+                if self.lot_step:
+                    cur_f = book.positions.get(root, 0.0)
+                    tgt_f = gate_increase(cur_f, whole, allowed)
+                    timed = apply_timing(
+                        cur_f, tgt_f, fear_risings.get(root, False), band=prof.rebalance_band, min_change=self.lot_step
+                    )
+                    book.set_target(root, contract, float(timed), px, reg, self.prefer_micro)
+                    continue
+                cur_p = int(book.positions.get(root, 0.0))
                 tgt = int(gate_increase(float(cur_p), float(whole), allowed))
                 timed = apply_timing(cur_p, tgt, fear_risings.get(root, False), band=prof.rebalance_band)
                 book.set_target(root, contract, float(timed), px, reg, self.prefer_micro)
@@ -1127,7 +1306,7 @@ class ParallelLedgerSuite:
         rows = [
             {
                 "id": "full_v32",
-                "label": "Full v3.2 Book (Fear Sizing + Timing + 10% Trims)",
+                "label": "The Principal Book",
                 "equity": round(full_equity, 2),
                 "return_pct": round((full_equity / self.starting_equity - 1.0) * 100.0, 3),
                 "max_dd_pct": round(self.full_max_dd * 100.0, 3),

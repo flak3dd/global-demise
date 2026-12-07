@@ -51,7 +51,19 @@ from macrosentiment.broker.futures_paper import (
     gate_increase,
     stressed_margin,
 )
-from macrosentiment.config import STRATEGY_PROFILES, Settings, StrategyProfile
+from macrosentiment.config import (
+    PROFILE_BOUNDS,
+    PROFILE_NULLABLE,
+    PROFILE_SCHEMA,
+    PROFILE_WEIGHT_GROUPS,
+    STRATEGY_PROFILES,
+    Settings,
+    StrategyProfile,
+    profile_from_env,
+    rebalance_profile_weights,
+    uniform_profile_weights,
+    weighted_profile,
+)
 from macrosentiment.core.commodity import (
     SPECS,
     UNIVERSE_ORDER,
@@ -77,6 +89,7 @@ from macrosentiment.core.risk import (
     REGIME_MULTIPLIER,
     BreakerState,
     CircuitBreaker,
+    concentration_cap,
     position_size,
 )
 from macrosentiment.core.sentiment_gate import GateReport, evaluate_sentiment
@@ -141,6 +154,13 @@ class Hub:
                 q.put_nowait(payload)
 
 
+def fmt_qty(q: float) -> str:
+    """Signed contract quantity for event text: ``+2`` for whole lots, ``+0.039`` for fractional ones."""
+    if float(q).is_integer():
+        return f"{int(q):+d}"
+    return f"{q:+.3f}".rstrip("0")
+
+
 def replace_tick_equity(tp: TickPoint, ts: datetime, equity: float) -> TickPoint:
     return TickPoint(
         ts=max(tp.ts, ts),
@@ -174,7 +194,7 @@ class _CommoditySlot:
     prev_day_close: float | None = None
     last_rebalance_day: date | None = None
     stale: bool = False
-    target_contracts: int = 0
+    target_contracts: float = 0
     fractional_target: float = 0.0
     binding_cap: str = "flat_signal"
     signals: GateReport | None = None  # latest pre-trade sentiment gate report
@@ -239,7 +259,15 @@ class Engine:
             for root in UNIVERSE_ORDER
         }
 
-        self.profile = settings.profile
+        # Strategy profile layering: ``base_profile`` holds the technical values (preset + value
+        # overrides); ``profile_weights`` is the 100-point influence budget from the console sliders;
+        # ``profile`` (what sizing / entries / stops actually read) is the weighted blend of the two.
+        self.base_profile = settings.profile
+        self.profile_weights: dict[str, float] = uniform_profile_weights()
+        self.profile = weighted_profile(self.base_profile, self.profile_weights)
+        self.settings = replace(settings, profile=self.profile)
+        # Fractional-contract mode (MSA_FRACTIONAL): quantities in multiples of ``lot_step`` instead of whole lots
+        self.lot_step: float | None = settings.lot_step if settings.fractional and settings.lot_step > 0 else None
         self.broker = FuturesPaperBroker(
             starting_equity=settings.starting_equity,
             prefer_micro=settings.prefer_micro,
@@ -248,11 +276,15 @@ class Engine:
             max_margin_frac=self.profile.max_margin_frac,
             dir_k_stop=self.profile.dir_k_stop,
             trail_atr_mult=self.profile.trail_atr_mult,
+            lot_step=self.lot_step,
+            min_trade_notional=settings.min_trade_notional,
+            min_commission=settings.min_commission,
         )
         self.ledgers = ParallelLedgerSuite(
             starting_equity=settings.starting_equity,
             prefer_micro=settings.prefer_micro,
             tbill_rate=settings.tbill_rate,
+            lot_step=self.lot_step,
         )
         self.breaker = CircuitBreaker()
         self.breaker.new_session(settings.starting_equity)
@@ -305,10 +337,12 @@ class Engine:
                 "starting_equity": settings.starting_equity,
                 "active_roots": sorted(self.active_roots),
                 "prefer_micro": settings.prefer_micro,
-                "strategy_profile": settings.strategy_profile,
-                "profile": settings.profile.as_dict(),
-                "sigma_target_eff": settings.eff_sigma_target,
-                "book_risk_frac_eff": settings.eff_book_risk_frac,
+                "strategy_profile": self.base_profile.name,
+                "profile": self.base_profile.as_dict(),
+                "profile_weights": dict(self.profile_weights),
+                "profile_effective": self.profile.as_dict(),
+                "sigma_target_eff": self.settings.eff_sigma_target,
+                "book_risk_frac_eff": self.settings.eff_book_risk_frac,
             }
         )
 
@@ -332,7 +366,7 @@ class Engine:
         self,
         f: FuturesFill,
         *,
-        pos_qty_after: int | None = None,
+        pos_qty_after: float | None = None,
     ) -> FillView:
         self._fill_seq += 1
         if pos_qty_after is None:
@@ -364,7 +398,7 @@ class Engine:
         f: FuturesFill,
         signals: GateReport | None = None,
         *,
-        pos_qty_after: int | None = None,
+        pos_qty_after: float | None = None,
     ) -> FillView:
         """Persist a fill; risk-increasing fills carry the sentiment inputs considered (``|sig ...``)."""
         reason = f.reason if signals is None else f"{f.reason} |sig {signals.summary()}"
@@ -594,6 +628,11 @@ class Engine:
 
             for b in seed_daily:
                 seed_daily_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b
+            # Seed settlements are stepped before the intraday replay, so any intraday bar at or before the last
+            # seed settlement would rewind this slot's clock (RegimeMachine requires monotonic timestamps).
+            if seed_daily:
+                last_seed_ts = seed_daily[-1].ts
+                intra_bars = [b for b in intra_bars if b.ts > last_seed_ts]
             intra_by_root[root] = intra_bars
 
         # Step causal post-calibration daily settlements (captures live rolls + parallel twin ledger drift)
@@ -735,7 +774,7 @@ class Engine:
 
     def _compute_root_target(
         self, root: str, equity: float, n_eff_val: float, regimes: dict[str, Regime]
-    ) -> tuple[int, float, str, float, float]:
+    ) -> tuple[float, float, str, float, float]:
         """Compute ``(timed_contracts, raw_fractional, binding_cap, m_corr, m_event)`` for ``root``."""
         slot = self.slots[root]
         feats = slot.last_feats
@@ -770,8 +809,8 @@ class Engine:
         mpc = stressed_margin(spec, slot.regime.state, self.settings.prefer_micro)
         margin_avail = self.broker.margin_free_for_book(regimes, exclude_root=root)
         gap_sig = grain_gap_sigma(spec, atr)
-        hold_qty = 0
-        if self.profile.hold_frac is not None:
+        hold_qty: float = 0
+        if self.profile.hold_frac is not None and self.lot_step is None:
             cur0 = self.broker.direction_position(root)
             pos0 = self.broker.positions.get(f"direction:{root}")
             tr0 = pos0.trimmed_qty if pos0 is not None else 0
@@ -804,27 +843,61 @@ class Engine:
             min_lot_frac=self.profile.min_lot_frac,
             hold_qty=hold_qty,
             hold_frac=self.profile.hold_frac,
+            lot_step=self.lot_step,
         )
 
         # Enforce §7.2 gross notional <= 3x equity
         other_notional = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
         max_notional_rem = max(0.0, 3.0 * equity - other_notional)
         if px > 0 and abs(whole) * px * pv > max_notional_rem:
-            cap_n = math.floor(max_notional_rem / (px * pv))
+            cap_n = self.broker.quantize(max_notional_rem / (px * pv))
             whole = cap_n if whole > 0 else -cap_n
             binding = "gross_notional_3x_cap"
+
+        # Enforce §7.2 sector (<=40%) and single-commodity (<=20%) caps on book risk. A position's risk is its
+        # dollar loss to the disaster stop (|qty| x k_stop x ATR_1d x PV); the caps are shares of the book's risk
+        # budget, equity x per-trade risk x independent markets. Only ever shrinks new risk.
+        if whole != 0 and px > 0:
+            stop_risk_per_contract = self.profile.dir_k_stop * atr * pv
+            if stop_risk_per_contract > 0:
+                held_risk: dict[str, float] = {}
+                for p in self.broker.positions.values():
+                    if p.root == root:
+                        continue
+                    r_ = abs(p.qty) * p.k_stop * p.stop_atr * p.point_value
+                    held_risk[p.root] = held_risk.get(p.root, 0.0) + r_
+                proposed_risk = abs(whole) * stop_risk_per_contract
+                allowed_risk = concentration_cap(
+                    proposed_risk,
+                    root=root,
+                    sector_of={r: s.sector for r, s in SPECS.items()},
+                    root_risk=held_risk,
+                    risk_budget=equity * self.settings.eff_book_risk_frac * max(n_eff_val, 1.0),
+                )
+                if allowed_risk < proposed_risk:
+                    cap_n = self.broker.quantize(allowed_risk / stop_risk_per_contract)
+                    capped = self.broker.quantize(cap_n if whole > 0 else -cap_n)
+                    if abs(capped) < abs(whole):
+                        whole = capped
+                        binding = "sector_or_name_cap"
 
         cur_pos = self.broker.direction_position(root)
         pos_obj = self.broker.positions.get(f"direction:{root}")
         active_trim = pos_obj.trimmed_qty if pos_obj is not None else 0
         adjusted_whole = whole - active_trim if (whole != 0 and (whole > 0) == (cur_pos >= 0)) else whole
         if self.profile.entry_threshold > 0.0 and abs(d_eff) < self.profile.entry_threshold:
-            gated = int(gate_increase(float(cur_pos), float(adjusted_whole), False))
+            gated = self.broker.quantize(gate_increase(float(cur_pos), float(adjusted_whole), False))
             if gated != adjusted_whole:
                 adjusted_whole = gated
                 binding = f"entry_threshold |D|<{self.profile.entry_threshold:g}"
+        if self.lot_step is not None:
+            adjusted_whole = self.broker.quantize(adjusted_whole)
         timed = apply_timing(
-            cur_pos, adjusted_whole, fear_rising(feats, slot.regime.p), band=self.profile.rebalance_band
+            cur_pos,
+            adjusted_whole,
+            fear_rising(feats, slot.regime.p),
+            band=self.profile.rebalance_band,
+            min_change=self.lot_step or 1.0,
         )
         if timed != adjusted_whole and fear_rising(feats, slot.regime.p):
             binding = "fear_rising_timing_gate"
@@ -893,7 +966,7 @@ class Engine:
                     continue
                 sig_rep = self._gate_entry(slot, ts, "direction")
                 if sig_rep is None:  # sentiment gate: keep the risk-reducing part only
-                    timed = int(gate_increase(float(cur_qty), float(timed), False))
+                    timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
                     slot.target_contracts = timed
                     slot.binding_cap = "sentiment_gate"
                     if timed == cur_qty:
@@ -915,12 +988,12 @@ class Engine:
             if fill is not None:
                 if len(self.broker.fills) - prev_fills_len >= 2:
                     self._record_fill(self.broker.fills[prev_fills_len], None, pos_qty_after=0)
-                self._record_fill(fill, sig_rep, pos_qty_after=timed)
+                self._record_fill(fill, sig_rep, pos_qty_after=self.broker.direction_position(root))
                 self._emit_event(
                     ts,
                     "direction_rebalance",
                     "trade",
-                    f"{fill.exec_symbol} ({fill.contract}) {fill.qty:+d} @ {fill.price:g} "
+                    f"{fill.exec_symbol} ({fill.contract}) {fmt_qty(fill.qty)} @ {fill.price:g} "
                     f"[D={feats.direction:+.2f}, M_fear={m_fear(feats.f_tilde):.2f}, cap={binding}]",
                     {
                         "root": root,
@@ -1080,7 +1153,7 @@ class Engine:
                             "contract_roll",
                             "trade",
                             f"Calendar roll {roll_rec.exec_symbol}: {roll_rec.from_contract} -> {roll_rec.to_contract} "
-                            f"({roll_rec.qty:+d} lots, cost ${roll_rec.roll_cost_usd:.2f})",
+                            f"({fmt_qty(roll_rec.qty)} lots, cost ${roll_rec.roll_cost_usd:.2f})",
                             asdict(roll_rec),
                         )
 
@@ -1107,7 +1180,7 @@ class Engine:
                         bar.ts,
                         "protective_exit",
                         "trade",
-                        f"{fl.exec_symbol} ({fl.contract}) exit {fl.qty:+d} @ {fl.price:g} "
+                        f"{fl.exec_symbol} ({fl.contract}) exit {fmt_qty(fl.qty)} @ {fl.price:g} "
                         f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
                         {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
                     )
@@ -1178,7 +1251,7 @@ class Engine:
                         bar.ts,
                         "margin_call",
                         "error",
-                        f"Forced margin reduction on {mcf.exec_symbol}: {mcf.qty:+d} @ {mcf.price:g}",
+                        f"Forced margin reduction on {mcf.exec_symbol}: {fmt_qty(mcf.qty)} @ {mcf.price:g}",
                         {"root": mcf.root, "qty": mcf.qty},
                     )
                 new_trades.extend(self._record_closed_trades(prev_mc))
@@ -1341,7 +1414,7 @@ class Engine:
                     rt.ts,
                     "protective_exit",
                     "trade",
-                    f"{fl.exec_symbol} ({fl.contract}) exit {fl.qty:+d} @ {fl.price:g} "
+                    f"{fl.exec_symbol} ({fl.contract}) exit {fmt_qty(fl.qty)} @ {fl.price:g} "
                     f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
                     {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
                 )
@@ -1486,7 +1559,7 @@ class Engine:
                         bar.ts,
                         "overlay_trim",
                         "trade",
-                        f"{cand.hypothesis} 10% trim on {fill.exec_symbol}: {fill.qty:+d} @ {fill.price:g}",
+                        f"{cand.hypothesis} 10% trim on {fill.exec_symbol}: {fmt_qty(fill.qty)} @ {fill.price:g}",
                         {"hypothesis": cand.hypothesis, "root": root, "qty": fill.qty},
                     )
                 else:
@@ -1497,7 +1570,7 @@ class Engine:
                             bar.ts,
                             "below_min_trim",
                             "info",
-                            f"{cand.hypothesis} on {root}: 10% trim rounded to 0 whole lots "
+                            f"{cand.hypothesis} on {root}: 10% trim below the minimum lot/trade size "
                             "(applied in fractional shadow).",
                             {"root": root, "hypothesis": cand.hypothesis},
                         )
@@ -1518,7 +1591,7 @@ class Engine:
                 mpc = stressed_margin(slot.spec, slot.regime.state, self.settings.prefer_micro)
                 tac_free = self.broker.margin_free_for_tactical(self._regimes_map())
                 atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
-                max_by_margin = math.floor(tac_free / mpc)
+                max_by_margin = tac_free / mpc if self.lot_step else math.floor(tac_free / mpc)
                 units = position_size(
                     equity=eq,
                     risk_frac=cand.risk_frac,
@@ -1532,6 +1605,7 @@ class Engine:
                     max_gap_loss_frac=prof.max_gap_loss_frac,
                     gap_sigma=grain_gap_sigma(slot.spec, atr_d),
                     max_units=max_by_margin,
+                    lot_step=self.lot_step,
                 )
                 if units <= 0:
                     continue
@@ -1563,7 +1637,7 @@ class Engine:
                         "tactical_entry",
                         "trade",
                         f"{cand.hypothesis} {fill.exec_symbol} ({fill.contract}) "
-                        f"{fill.qty:+d} @ {fill.price:g} — {cand.reason}",
+                        f"{fmt_qty(fill.qty)} @ {fill.price:g} — {cand.reason}",
                         {
                             "hypothesis": cand.hypothesis,
                             "root": root,
@@ -1893,6 +1967,143 @@ class Engine:
         self.selected_root = code
         self._broadcast_status()
 
+    # ---- Runtime strategy-profile adjustments (console sliders) ------------------------------
+
+    def _install_effective_profile(self) -> None:
+        """Re-blend base values + influence weights and swap the result in everywhere it is read live."""
+        prof = weighted_profile(self.base_profile, self.profile_weights)
+        self.profile = prof
+        # Settings is frozen and its eff_sigma_target / eff_book_risk_frac properties are read every
+        # bar (direction sizing) and at every daily settlement (twin ledgers), so replace it too.
+        self.settings = replace(self.settings, profile=prof)
+        # Broker-owned profile knobs (margin caps, direction disaster stop, tactical trailing stop)
+        # are plain attributes re-read on each sizing / mark cycle — keep them in sync.
+        self.broker.dir_k_stop = prof.dir_k_stop
+        self.broker.trail_atr_mult = prof.trail_atr_mult
+        self.broker.tactical_reserve_frac = prof.tactical_reserve_frac
+        self.broker.max_margin_frac = prof.max_margin_frac
+
+    def update_profile(self, updates: dict[str, float | None]) -> StrategyProfile:
+        """Adjust one or more of the profile's TECHNICAL values at runtime (value-level endpoint).
+
+        Takes effect from the next sizing / entry decision; open positions and already-pegged stops
+        are untouched. Not persisted — a restart returns to the MSA_* env configuration.
+        """
+        if not updates:
+            raise EngineError("no profile parameters given")
+        unknown = sorted(set(updates) - set(PROFILE_BOUNDS))
+        if unknown:
+            raise EngineError(f"unknown profile parameter(s): {', '.join(unknown)}")
+        for fld, val in updates.items():
+            if val is None:
+                if fld not in PROFILE_NULLABLE:
+                    raise EngineError(f"{fld} cannot be switched off")
+                continue
+            lo, hi = PROFILE_BOUNDS[fld]
+            if not math.isfinite(val) or not lo <= val <= hi:
+                raise EngineError(f"{fld}={val:g} outside its slider bounds [{lo:g}, {hi:g}]")
+        self.base_profile = replace(self.base_profile, **updates)
+        self._install_effective_profile()
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts,
+            "profile_update",
+            "info",
+            f"Strategy profile {self.base_profile.name} values adjusted: "
+            + ", ".join(f"{k}={'off' if v is None else format(v, 'g')}" for k, v in updates.items()),
+            {k: v for k, v in updates.items()},
+        )
+        self._broadcast_status()
+        return self.profile
+
+    def set_profile_weights(
+        self,
+        weights: dict[str, float],
+        *,
+        rebalance: bool = False,
+        locked: list[str] | set[str] = (),
+    ) -> dict[str, float]:
+        """Set the 100-point 3-slider influence budget (``margin``, ``risk``, ``tempo``).
+
+        When ``rebalance`` is True, unlocked peer sliders automatically absorb/donate points so
+        the 3 macro weights stay normalized to 100.0 pts even when only one slider is dragged.
+        """
+        unknown = sorted(set(weights) - set(PROFILE_WEIGHT_GROUPS))
+        if unknown:
+            raise EngineError(
+                f"unknown weight slider(s): {', '.join(unknown)}; expected {', '.join(PROFILE_WEIGHT_GROUPS)}"
+            )
+        for grp, w in weights.items():
+            if not math.isfinite(w) or not 0.0 <= w <= 100.0:
+                raise EngineError(f"{grp} weight {w:g} outside [0, 100] pts")
+        if rebalance:
+            merged = rebalance_profile_weights(self.profile_weights, weights, locked=frozenset(locked))
+            total = sum(merged.values())
+        else:
+            merged = dict(self.profile_weights)
+            merged.update(weights)
+            total = sum(merged.values())
+            if 100.0 < total <= 100.005:
+                # Absorb sub-millipoint client rounding noise cleanly.
+                top_k = max(merged, key=lambda k: merged[k])
+                merged[top_k] = max(0.0, merged[top_k] - (total - 100.0))
+                total = sum(merged.values())
+            if total > 100.0 + 1e-6:
+                raise EngineError(f"weights sum to {total:g} pts — the budget is 100; lower one to raise another")
+        self.profile_weights = merged
+        self._install_effective_profile()
+        ts = self.market_time or datetime.now(UTC)
+        free = max(0.0, 100.0 - total)
+        self._emit_event(
+            ts,
+            "profile_weights",
+            "info",
+            f"Profile influence weights set: {total:.1f}/100 pts "
+            f"(margin={merged['margin']:.1f}, risk={merged['risk']:.1f}, tempo={merged['tempo']:.1f})"
+            + (f" [{free:.1f} pts free]" if free > 0.05 else ""),
+            {k: round(v, 4) for k, v in merged.items()},
+        )
+        self._broadcast_status()
+        return dict(self.profile_weights)
+
+    def set_profile_preset(self, preset_name: str) -> StrategyProfile:
+        """Switch the active StrategyProfile preset (`balanced` / `active` / `patient`) at runtime."""
+        key = preset_name.strip().lower()
+        if key not in STRATEGY_PROFILES:
+            raise EngineError(f"unknown strategy profile {preset_name!r}")
+        self.base_profile = profile_from_env(key)
+        self._install_effective_profile()
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts,
+            "profile_preset",
+            "info",
+            f"Switched strategy profile preset to {self.base_profile.name}",
+            {"profile": self.base_profile.name},
+        )
+        self._broadcast_status()
+        return self.profile
+
+    def reset_profile_weights(self) -> dict[str, float]:
+        """Return the influence budget to the uniform split (the profile exactly as configured)."""
+        self.profile_weights = uniform_profile_weights()
+        self._install_effective_profile()
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(ts, "profile_weights", "info", "Profile influence weights reset to the uniform split")
+        self._broadcast_status()
+        return dict(self.profile_weights)
+
+    def reset_profile(self) -> StrategyProfile:
+        """Restore the running profile's preset values (plus any MSA_* env overrides)."""
+        self.base_profile = profile_from_env(self.base_profile.name)
+        self._install_effective_profile()
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts, "profile_update", "info", f"Strategy profile {self.base_profile.name} reset to preset values"
+        )
+        self._broadcast_status()
+        return self.profile
+
     def history_for(self, root: str | None = None, limit: int = 600) -> list[BarPoint]:
         code = (root or self.selected_root).upper()
         slot = self.slots.get(code) or self.slots[self.selected_root]
@@ -2155,6 +2366,7 @@ class Engine:
         ]
         roll_views = [RollView(**asdict(r)) for r in self.broker.rolls[-25:]]
         ledger_views = [LedgerView(**row) for row in self.ledgers.summary(eq, len(self.broker.closed_trades))]
+        interv = self.broker.intervention_stats()
 
         news_views = [
             NewsItemView(
@@ -2214,8 +2426,11 @@ class Engine:
                 declustered_panic_episodes=declustered_cnt,
                 trials_count=self.store.count_trials(),
                 provider_health=self.provider_health,
-                strategy_profile=self.profile.name,
-                profile=self.profile.as_dict(),
+                strategy_profile=self.base_profile.name,
+                profile=self.base_profile.as_dict(),
+                profile_weights=dict(self.profile_weights),
+                profile_effective=self.profile.as_dict(),
+                profile_schema=PROFILE_SCHEMA,
             ),
             commodities=comm_snaps,
             world=self._world_summary(),
@@ -2261,6 +2476,10 @@ class Engine:
                 positions=pos_views,
                 rolls=roll_views,
                 ledgers=ledger_views,
+                intervention_rate=interv["intervention_rate"],
+                operator_flatten_trades=interv["operator_flatten"],
+                operator_net_pnl=interv["operator_net_pnl"],
+                system_net_pnl=interv["system_net_pnl"],
             ),
             hypotheses=[
                 HypothesisView(

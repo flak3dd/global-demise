@@ -135,7 +135,7 @@ class Store:
         self,
         ts: str,
         symbol: str,
-        qty: int,
+        qty: float,
         price: float,
         commission: float,
         reason: str,
@@ -161,7 +161,7 @@ class Store:
         root: str,
         from_contract: str,
         to_contract: str,
-        qty: int,
+        qty: float,
         state: str,
         data: dict[str, Any],
     ) -> None:

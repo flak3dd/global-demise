@@ -62,22 +62,22 @@ class StrategyProfile:
 
 STRATEGY_PROFILES: dict[str, StrategyProfile] = {
     "balanced": StrategyProfile(
-        name="balanced", size_mult=1.0, risk_mult=1.0, rebalance_band=0.25, entry_threshold=0.0, h3_min_urgency=0.70,
+        name="balanced", size_mult=1.0, risk_mult=1.0, rebalance_band=0.15, entry_threshold=0.0, h3_min_urgency=0.60,
         dir_k_stop=3.0, tactical_horizon_mult=1.0, tactical_k_stop_mult=1.0, tactical_target_r=2.0,
         trail_atr_mult=1.5, trim_frac=0.10, trim_max_cum=0.30, max_margin_frac=0.40, tactical_reserve_frac=0.10,
-        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=None, hold_frac=None,
+        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.6, hold_frac=None,
     ),
     "active": StrategyProfile(  # larger, more frequent: ×1.75 size, caps lifted ×1.75, tighter/shorter
-        name="active", size_mult=1.75, risk_mult=1.75, rebalance_band=0.10, entry_threshold=0.0, h3_min_urgency=0.60,
+        name="active", size_mult=1.75, risk_mult=1.75, rebalance_band=0.06, entry_threshold=0.0, h3_min_urgency=0.50,
         dir_k_stop=2.25, tactical_horizon_mult=0.5, tactical_k_stop_mult=0.8, tactical_target_r=1.5,
         trail_atr_mult=1.0, trim_frac=0.15, trim_max_cum=0.40, max_margin_frac=0.70, tactical_reserve_frac=0.175,
-        max_gap_loss_frac=0.035, tactical_risk_cap_mult=1.75, min_lot_frac=None, hold_frac=None,
+        max_gap_loss_frac=0.035, tactical_risk_cap_mult=1.75, min_lot_frac=0.6, hold_frac=None,
     ),
     "patient": StrategyProfile(  # smaller, held longer: ×0.5 size, higher bar to enter, wider/slower
-        name="patient", size_mult=0.5, risk_mult=1.0, rebalance_band=0.50, entry_threshold=0.20, h3_min_urgency=0.80,
+        name="patient", size_mult=0.5, risk_mult=1.0, rebalance_band=0.30, entry_threshold=0.12, h3_min_urgency=0.70,
         dir_k_stop=4.5, tactical_horizon_mult=2.5, tactical_k_stop_mult=1.5, tactical_target_r=3.0,
         trail_atr_mult=2.5, trim_frac=0.05, trim_max_cum=0.20, max_margin_frac=0.40, tactical_reserve_frac=0.10,
-        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.5, hold_frac=0.75,
+        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.4, hold_frac=0.75,
     ),
 }  # fmt: skip
 
@@ -102,6 +102,192 @@ PROFILE_ENV: dict[str, str] = {
     "min_lot_frac": "MSA_MIN_LOT_FRAC",
     "hold_frac": "MSA_HOLD_FRAC",
 }
+
+# Runtime slider bounds for live profile adjustments (POST /api/profile): (min, max) per field. Wide enough
+# to cover every preset profile (balanced / active / patient), narrow enough that a dragged slider cannot
+# blow up the book. Mirrored by the frontend ProfilePanel slider spec and api.schemas.ProfileUpdateRequest.
+PROFILE_BOUNDS: dict[str, tuple[float, float]] = {
+    "size_mult": (0.25, 3.0),
+    "risk_mult": (0.25, 3.0),
+    "rebalance_band": (0.0, 0.5),
+    "entry_threshold": (0.0, 0.5),
+    "h3_min_urgency": (0.0, 1.0),
+    "dir_k_stop": (1.0, 8.0),
+    "tactical_horizon_mult": (0.25, 4.0),
+    "tactical_k_stop_mult": (0.25, 3.0),
+    "tactical_target_r": (0.5, 5.0),
+    "trail_atr_mult": (0.5, 5.0),
+    "trim_frac": (0.0, 0.5),
+    "trim_max_cum": (0.0, 1.0),
+    "max_margin_frac": (0.05, 0.95),
+    "tactical_reserve_frac": (0.0, 0.5),
+    "max_gap_loss_frac": (0.0, 0.10),
+    "tactical_risk_cap_mult": (0.25, 3.0),
+    "min_lot_frac": (0.0, 1.0),
+    "hold_frac": (0.0, 5.0),
+}
+
+# Fields that may also be switched off (None) at runtime, not just moved within their bounds.
+PROFILE_NULLABLE: frozenset[str] = frozenset({"min_lot_frac", "hold_frac"})
+
+# Three macro influence sliders sharing the 100-point console weight budget (33.33 pts = ×1.0 each).
+# Every StrategyProfile field belongs to exactly one of the three groups:
+#   - ``margin``: initial-margin cap, tactical reserve, vol-target position size & fractional lot floor
+#   - ``risk``:   per-trade stop-risk cap, ATR disaster/trailing stops, gap-loss cap & overlay trim
+#   - ``tempo``:  rebalance no-trade band, entry conviction/urgency, hold horizon, R-target & hysteresis
+# Wire capability flag published in every snapshot (``engine.profile_schema``) so clients only enable the
+# 3-slider weight controls and the live preset switcher on servers that actually accept them.
+PROFILE_SCHEMA = "groups-v1"
+
+PROFILE_WEIGHT_GROUPS: dict[str, tuple[str, ...]] = {
+    "margin": (
+        "max_margin_frac",
+        "tactical_reserve_frac",
+        "size_mult",
+        "min_lot_frac",
+    ),
+    "risk": (
+        "risk_mult",
+        "tactical_risk_cap_mult",
+        "max_gap_loss_frac",
+        "dir_k_stop",
+        "tactical_k_stop_mult",
+        "trail_atr_mult",
+        "trim_frac",
+        "trim_max_cum",
+    ),
+    "tempo": (
+        "rebalance_band",
+        "entry_threshold",
+        "h3_min_urgency",
+        "tactical_horizon_mult",
+        "tactical_target_r",
+        "hold_frac",
+    ),
+}
+
+PROFILE_FIELD_GROUP: dict[str, str] = {
+    fld: grp for grp, flds in PROFILE_WEIGHT_GROUPS.items() for fld in flds
+}
+
+# Directional sensitivity axis ``(zero_weight_anchor, unit_boost_delta)`` used when a parameter's
+# technical value sits on its balanced anchor (``v == neutral``). At uniform weight (``f = 1``,
+# 33.33 pts per slider) every field evaluates to ``v`` exactly; starving a slider (``0 <= f < 1``)
+# interpolates toward the conservative/patient pole ``zero_weight_anchor``, while concentrating weight
+# (``f > 1``) steps along ``unit_boost_delta`` toward the active pole (``f = 2`` at 66.67 pts).
+PROFILE_AXIS: dict[str, tuple[float, float]] = {
+    "size_mult": (0.50, 0.75),
+    "risk_mult": (0.50, 0.75),
+    "rebalance_band": (0.30, -0.09),
+    "entry_threshold": (0.12, -0.06),
+    "h3_min_urgency": (0.70, -0.10),
+    "dir_k_stop": (4.50, -0.75),
+    "tactical_horizon_mult": (2.50, -0.50),
+    "tactical_k_stop_mult": (1.50, -0.20),
+    "tactical_target_r": (3.00, -0.50),
+    "trail_atr_mult": (2.50, -0.50),
+    "trim_frac": (0.05, 0.05),
+    "trim_max_cum": (0.20, 0.10),
+    "max_margin_frac": (0.20, 0.30),
+    "tactical_reserve_frac": (0.05, 0.075),
+    "max_gap_loss_frac": (0.01, 0.015),
+    "tactical_risk_cap_mult": (0.50, 0.75),
+    "min_lot_frac": (0.85, -0.15),
+    "hold_frac": (0.0, 0.50),
+}
+
+
+def uniform_profile_weights() -> dict[str, float]:
+    """Default 3-slider influence weights: 100-point budget split evenly across margin, risk, tempo.
+
+    Uniform allocation (33.33 pts per slider, influence f = 1) reproduces the configured profile.
+    """
+    share = 100.0 / len(PROFILE_WEIGHT_GROUPS)
+    return {grp: share for grp in PROFILE_WEIGHT_GROUPS}
+
+
+def rebalance_profile_weights(
+    current: dict[str, float],
+    updates: dict[str, float],
+    locked: set[str] | frozenset[str] = frozenset(),
+    budget: float = 100.0,
+) -> dict[str, float]:
+    """Redistribute unlocked 3-slider weights proportionally so total equals ``budget`` (100 pts).
+
+    Locked sliders (excluding any explicitly present in ``updates``) keep their current weight; the
+    remaining pool ``budget - sum(locked)`` is shared between ``updates`` (clamped to the pool) and
+    unlocked peer sliders in proportion to their prior weights (or evenly when peers were all 0).
+    """
+    groups = list(PROFILE_WEIGHT_GROUPS)
+    share = budget / len(groups)
+    base = {k: max(0.0, float(current.get(k, share))) for k in groups}
+    pinned = {k for k in locked if k in PROFILE_WEIGHT_GROUPS and k not in updates}
+    pinned_sum = min(budget, sum(base[k] for k in pinned))
+    pool = max(0.0, budget - pinned_sum)
+
+    upd_clean = {k: min(pool, max(0.0, float(v))) for k, v in updates.items() if k in PROFILE_WEIGHT_GROUPS}
+    upd_sum = sum(upd_clean.values())
+    if upd_sum > pool and upd_sum > 0.0:
+        scale = pool / upd_sum
+        upd_clean = {k: v * scale for k, v in upd_clean.items()}
+        upd_sum = pool
+
+    peers = [k for k in groups if k not in upd_clean and k not in pinned]
+    rem = max(0.0, pool - upd_sum)
+
+    out = dict(base)
+    for k, v in upd_clean.items():
+        out[k] = v
+
+    if peers:
+        peer_sum = sum(base[k] for k in peers)
+        if peer_sum > 1e-9:
+            factor = rem / peer_sum
+            for k in peers:
+                out[k] = base[k] * factor
+        else:
+            even = rem / len(peers)
+            for k in peers:
+                out[k] = even
+
+    # Guard against tiny IEEE-754 float overshoot past 100.0
+    total = sum(out.values())
+    if total > budget:
+        adjustable = peers or list(upd_clean)
+        if adjustable:
+            top = max(adjustable, key=lambda k: out[k])
+            out[top] = max(0.0, out[top] - (total - budget))
+    return out
+
+
+def weighted_profile(base: StrategyProfile, weights: dict[str, float]) -> StrategyProfile:
+    """Apply the 3 macro slider weights (``margin``, ``risk``, ``tempo``) to ``base`` (untouched).
+
+    * Uniform weights (``33.33`` pts each, ``f = 1``) reproduce ``base`` identically on every preset.
+    * Boosting a slider (``f > 1``) steps monotonically along ``d_active`` toward higher margin/size,
+      higher risk budget / tighter active stops, or faster execution tempo.
+    * Lowering a slider (``0 <= f < 1``) interpolates monotonically toward its conservative pole.
+    """
+    w_uniform = 100.0 / len(PROFILE_WEIGHT_GROUPS)
+    vals: dict[str, object] = {"name": base.name}
+    for fld, (lo, hi) in PROFILE_BOUNDS.items():
+        v = getattr(base, fld)
+        if v is None:
+            vals[fld] = None
+            continue
+        vf = float(v)
+        grp = PROFILE_FIELD_GROUP[fld]
+        f = float(weights.get(grp, 0.0)) / w_uniform
+        p_zero, d_active = PROFILE_AXIS[fld]
+        if abs(f - 1.0) <= 1e-9:
+            eff = vf
+        elif f > 1.0:
+            eff = vf + d_active * (f - 1.0)
+        else:
+            anchor = min(p_zero, vf - 0.5 * d_active) if d_active >= 0.0 else max(p_zero, vf - 0.5 * d_active)
+            eff = anchor + (vf - anchor) * f
+        vals[fld] = min(hi, max(lo, eff))
+    return StrategyProfile(**vals)  # type: ignore[arg-type]
 
 
 def profile_from_env(name: str | None = None) -> StrategyProfile:
@@ -130,8 +316,8 @@ class Settings:
     frontend_dist: Path = field(default_factory=lambda: _REPO_ROOT / "frontend" / "dist")
 
     # §11.1 Pilot defaults: $250,000 paper equity, Gold + Crude Micro Pilot (MGC + MCL) active
-    starting_equity: float = 250_000.0
-    active_roots: tuple[str, ...] = ("CL", "GC")
+    starting_equity: float = 10_000.0  # user-set paper equity (MSA_STARTING_EQUITY)
+    active_roots: tuple[str, ...] = ("CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW")  # all on (MSA_ACTIVE_ROOTS)
     selected_root: str = "CL"
     prefer_micro: bool = True
     sigma_target_ann: float = 0.10
@@ -139,6 +325,14 @@ class Settings:
     tbill_rate: float = 0.0425
     seed: int = 42
     profile: StrategyProfile = field(default_factory=lambda: STRATEGY_PROFILES["balanced"])
+
+    # Fractional-contract mode (paper only): targets keep their fractional size, rounded down to ``lot_step``
+    # exec contracts (micro where listed) instead of whole lots, so small accounts can trade every market.
+    # Off in the dataclass default (whole lots, as before); ``from_env`` turns it on unless MSA_FRACTIONAL=0.
+    fractional: bool = False
+    lot_step: float = 0.001  # MSA_LOT_STEP: fractional quantity granularity (exec contracts)
+    min_trade_notional: float = 100.0  # MSA_MIN_TRADE_NOTIONAL: skip fractional fills smaller than this (USD)
+    min_commission: float = 0.10  # MSA_MIN_COMMISSION: per-fill commission floor in fractional mode (USD)
 
     # "synthetic" for deterministic offline tests (dataclass default); ``from_env`` — i.e. ``make run`` /
     # ``python -m macrosentiment`` / uvicorn via ``create_app()`` — defaults to "live" real-world feeds.
@@ -197,6 +391,10 @@ class Settings:
             book_risk_frac=float(os.environ.get("MSA_BOOK_RISK_FRAC", d.book_risk_frac)),
             tbill_rate=float(os.environ.get("MSA_TBILL_RATE", d.tbill_rate)),
             profile=profile_from_env(),
+            fractional=_env_bool("MSA_FRACTIONAL", True),
+            lot_step=float(os.environ.get("MSA_LOT_STEP", d.lot_step)),
+            min_trade_notional=float(os.environ.get("MSA_MIN_TRADE_NOTIONAL", d.min_trade_notional)),
+            min_commission=float(os.environ.get("MSA_MIN_COMMISSION", d.min_commission)),
             seed=int(os.environ.get("MSA_SEED", d.seed)),
             feed=os.environ.get("MSA_FEED", fb_feed).strip().lower(),
             bar_interval_s=float(os.environ.get("MSA_BAR_INTERVAL_S", d.bar_interval_s)),

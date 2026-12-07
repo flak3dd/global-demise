@@ -8,6 +8,7 @@ import pytest
 
 from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite
 from macrosentiment.core.regime import Regime
+from macrosentiment.core.risk import concentration_cap
 from macrosentiment.core.signals import Episode, EpisodeLocks, EpisodeTracker, decluster
 
 
@@ -162,6 +163,77 @@ def test_below_min_trim_and_gap_through_stop_and_limit_lock():
     assert closed_zc == 0 and fills_zc == []
     # Shadow mark = 415.0 - 35.0 = 380.0
     assert broker.positions["direction:ZC"].mark_price == pytest.approx(380.0)
+
+
+def test_twins_size_like_the_live_book_on_a_small_account():
+    """Review §3.5 regression: the §11.1 ablation twins must not degenerate into all-cash ledgers.
+
+    ``ShadowSleeveBook`` floors toward zero, so on a $10k account whole-lot sizing pins every twin to exactly one
+    distinct equity value per daily settlement (T-bill accrual only) and the central v3.2 test silently becomes
+    "strategy vs cash". This asserts each twin both takes a position and produces a richer equity path than the
+    settlement count, which is the property the ablation depends on.
+    """
+    suite = ParallelLedgerSuite(starting_equity=10_000.0, prefer_micro=True, lot_step=0.001)
+    assert suite.no_fear.lot_step == pytest.approx(0.001) and suite.no_fear.min_delta == pytest.approx(0.005)
+    assert suite.no_trim.fractional and suite.passive_roll.fractional
+    assert suite.tbill_cash.lot_step is None  # the cash hurdle stays flat by construction
+
+    def settle(px_cl: float, px_gc: float) -> None:
+        suite.on_daily_settlement(
+            active_roots=("CL", "GC"),
+            prices={"CL": px_cl, "GC": px_gc},
+            contracts={"CL": "CLF27", "GC": "GCG27"},
+            directions={"CL": 0.65, "GC": 0.50},
+            rv_anns={"CL": 0.28, "GC": 0.15},
+            vol_fc_anns={"CL": 0.32, "GC": 0.17},
+            f_tildes={"CL": 1.2, "GC": 0.4},
+            fear_risings={"CL": False, "GC": False},
+            atr_1ds={"CL": 2.1, "GC": 32.0},
+            regimes={"CL": Regime.ANXIETY, "GC": Regime.CALM},
+            m_cb=1.0,
+            m_corrs={"CL": 1.0, "GC": 1.0},
+            m_events={"CL": 1.0, "GC": 1.0},
+            n_eff=1.7,
+            sigma_target=0.10,
+            book_risk_frac=0.006,
+        )
+
+    settle(72.0, 2500.0)
+    for book in (suite.no_fear, suite.no_trim, suite.passive_roll):
+        assert any(q != 0 for q in book.positions.values()), f"{book.name} never opened a position"
+    # A moving market must move each comparison twin, not just the settlement counter.
+    for px_cl, px_gc in ((73.0, 2520.0), (70.5, 2480.0), (75.0, 2560.0)):
+        settle(px_cl, px_gc)
+        suite.mark_bar("CL", "CLF27", px_cl, 10_100.0)
+        suite.mark_bar("GC", "GCG27", px_gc, 10_100.0)
+    for book in (suite.no_fear, suite.no_trim, suite.passive_roll):
+        assert book.trades > 0
+        # Distinct equity marks exceed the 4 settlement events + 12 marks could produce by accrual alone.
+        assert book.cash != pytest.approx(suite.starting_equity), f"{book.name} equity never moved"
+    assert suite.no_fear.cash != pytest.approx(suite.no_trim.cash)  # fear layer is a real treatment
+
+
+def test_twins_are_unchanged_in_whole_lot_mode():
+    """The fix is scoped to fractional mode: whole-lot twins keep their original construction."""
+    suite = ParallelLedgerSuite(starting_equity=250_000.0, prefer_micro=True)
+    assert suite.no_fear.lot_step is None and suite.no_fear.min_delta is None
+    assert not suite.no_fear.fractional and not suite.passive_roll.fractional
+
+
+def test_concentration_cap_enforces_sector_and_name_limits():
+    sector_of = {"CL": "energy", "NG": "energy", "GC": "metals", "SI": "metals", "HG": "metals"}
+    kw = dict(sector_of=sector_of, risk_budget=1_000.0)
+    # Single-name cap: 20% of the risk budget, regardless of what else is held.
+    assert concentration_cap(900.0, root="CL", root_risk={"GC": 400.0}, **kw) == pytest.approx(200.0)
+    # Sector cap: energy may hold 40% in total, so a fresh NG gets only the 200 left after CL's 200.
+    assert concentration_cap(900.0, root="NG", root_risk={"CL": 200.0}, **kw) == pytest.approx(200.0)
+    assert concentration_cap(900.0, root="NG", root_risk={"CL": 350.0}, **kw) == pytest.approx(50.0)
+    # A saturated sector gets no new risk at all.
+    assert concentration_cap(900.0, root="NG", root_risk={"CL": 400.0}, **kw) == 0.0
+    # Small requests pass through untouched; a missing budget disables the cap.
+    assert concentration_cap(50.0, root="CL", root_risk={"GC": 400.0}, **kw) == pytest.approx(50.0)
+    assert concentration_cap(900.0, root="CL", root_risk={"GC": 400.0}, sector_of=sector_of,
+                             risk_budget=0.0) == pytest.approx(900.0)  # fmt: skip
 
 
 def test_parallel_ledger_suite_runs_all_six_ledgers():

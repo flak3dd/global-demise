@@ -192,3 +192,35 @@ def test_engine_and_fastapi_v32_contract(tmp_path):
             status_msg = ws.receive_json()
             assert status_msg["type"] == "status"
             assert "fills" in status_msg and "trades" in status_msg
+
+def test_h2b_operator_promotion_env_lifts_research_only_gate(tmp_path, monkeypatch):
+    """MSA_ENABLE_H2B=1 promotes H2b out of research-only so the audited toggle can enable it."""
+    settings = Settings(
+        db_path=tmp_path / "test_h2b.sqlite3",
+        feed="synthetic",
+        active_roots=("CL",),
+        warmup_days=10,
+        autostart=False,
+    )
+
+    # Default: research-only, enabling is refused (409)
+    eng = Engine(settings, Store(settings.db_path), hub=Hub())
+    with TestClient(create_app(settings, engine=eng)) as client:
+        assert client.post("/api/hypotheses/H2b", json={"enabled": True}).status_code == 409
+
+    # Operator promotion env: the toggle succeeds and H2b shows as enabled, not research-only
+    monkeypatch.setenv("MSA_ENABLE_H2B", "1")
+    settings2 = Settings(
+        db_path=tmp_path / "test_h2b_on.sqlite3",
+        feed="synthetic",
+        active_roots=("CL",),
+        warmup_days=10,
+        autostart=False,
+    )
+    eng2 = Engine(settings2, Store(settings2.db_path), hub=Hub())
+    with TestClient(create_app(settings2, engine=eng2)) as client:
+        assert client.post("/api/hypotheses/H2b", json={"enabled": True}).status_code == 200
+        hyps = {h["id"]: h for h in client.get("/api/state").json()["hypotheses"]}
+        assert hyps["H2b"]["enabled"] is True
+        assert hyps["H2b"]["research_only"] is False
+

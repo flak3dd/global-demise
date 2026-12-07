@@ -40,9 +40,9 @@ set `MSA_PORT` + `MSA_DB_PATH` to run one beside it). Any single knob can be ove
 |---|---|---|---|---|
 | size multiplier (× vol target `MSA_SIGMA_TARGET`) | `MSA_SIZE_MULT` | 1.0 | 1.75 | 0.5 |
 | stop-risk multiplier (× `MSA_BOOK_RISK_FRAC` and tactical risk; hard cap) | `MSA_RISK_MULT` | 1.0 | 1.75 | 1.0 |
-| rebalance no-trade band | `MSA_REBALANCE_BAND` | 0.25 | 0.10 | 0.50 |
-| direction entry threshold \|D\| (open/add only) | `MSA_ENTRY_THRESHOLD` | 0 | 0 | 0.20 |
-| H3 narrative urgency to enter | `MSA_H3_MIN_URGENCY` | 0.70 | 0.60 | 0.80 |
+| rebalance no-trade band | `MSA_REBALANCE_BAND` | 0.15 | 0.06 | 0.30 |
+| direction entry threshold \|D\| (open/add only) | `MSA_ENTRY_THRESHOLD` | 0 | 0 | 0.12 |
+| H3 narrative urgency to enter | `MSA_H3_MIN_URGENCY` | 0.60 | 0.50 | 0.70 |
 | direction stop (daily ATRs) | `MSA_DIR_K_STOP` | 3.0 | 2.25 | 4.5 |
 | tactical horizon × (H1 10d / H3 3d) | `MSA_TACTICAL_HORIZON_MULT` | 1.0 | 0.5 | 2.5 |
 | tactical stop × (H1 2.0 / H3 2.5 ATR) | `MSA_TACTICAL_K_STOP_MULT` | 1.0 | 0.8 | 1.5 |
@@ -52,7 +52,7 @@ set `MSA_PORT` + `MSA_DB_PATH` to run one beside it). Any single knob can be ove
 | margin cap / tactical reserve (of equity) | `MSA_MAX_MARGIN_FRAC` / `MSA_TACTICAL_RESERVE_FRAC` | 0.40 / 0.10 | 0.70 / 0.175 | 0.40 / 0.10 |
 | gap-loss cap per position | `MSA_MAX_GAP_LOSS_FRAC` | 0.02 | 0.035 | 0.02 |
 | tactical open-risk cap × (1.5% calm / 0.75% panic) | `MSA_TACTICAL_RISK_CAP_MULT` | 1.0 | 1.75 | 1.0 |
-| hold 1 lot when fractional target ≥ | `MSA_MIN_LOT_FRAC` | off | off | 0.5 |
+| hold 1 lot when fractional target ≥ (stop/gap/margin caps must still allow 1 lot) | `MSA_MIN_LOT_FRAC` | 0.6 | 0.6 | 0.4 |
 | exit hysteresis (lots) | `MSA_HOLD_FRAC` | off | off | 0.75 |
 
 Active lifts every hard cap (margin, reserve, gap loss, stop-risk, tactical open risk) by exactly its ×1.75 size
@@ -60,6 +60,32 @@ multiplier; patient keeps balanced's caps (its ×0.5 vol target makes it smaller
 cap never changes. Every run also carries two shadow ledgers,
 `profile_active` and `profile_patient` (whole-lot direction books at each profile's parameters), next to the
 existing twins, so the profiles can be compared live without running them.
+
+### Fractional contracts (`MSA_FRACTIONAL`, live default)
+
+With small paper accounts every whole-lot target floors to 0 (at \$10k, CL's vol-target is ≈ 0.04 MCL). In
+fractional mode the direction book and tactical sleeve keep the fractional size, rounded toward 0 to
+`MSA_LOT_STEP` (0.001) exec contracts — still micros where listed, so P&L, notional and margin are
+`qty × price × micro point value` exactly. The vol-target, stop, gap, margin and 3× gross-notional caps all still
+apply. Whole-lot helpers are off (`min_lot_frac` "hold 1 micro" rule and `hold_frac` exit buffer); the profile's
+rebalance band stays relative (`band × |target|`, floor = 1 lot step) and fills under
+`MSA_MIN_TRADE_NOTIONAL` are skipped (exits/flips to flat always go through, and **risk-reducing trims are exempt**
+— refusing a de-risking fill to save commission inverts the intent of the threshold). Commission is the per-contract
+fee (\$0.85 micro / \$2.25 full) × |qty|, with a `MSA_MIN_COMMISSION` floor per fill. Overlay trims cut 10% of the
+position in lot steps; rolls carry the fractional quantity. The `profile_active` / `profile_patient` shadows size
+in lot steps too; `fractional_shadow` is kept but now largely duplicates the live book.
+
+The §11.1 ablation twins (`no_fear_twin`, `no_trim_twin`, `passive_roll`) take the same `MSA_LOT_STEP` and a
+lot-step no-trade band, so they size in the **same units as the live book**. This matters: with whole-lot sizing
+every vol-targeted twin target floored to 0 on a small account, leaving all four comparison ledgers flat at their
+T-bill accrual and silently turning the central v3.2 ablation into "strategy vs cash". `tbill_cash` alone stays
+whole-lot, because it is flat by construction and serves as the cash hurdle.
+
+`GET /api/state` also reports `portfolio.intervention_rate`, `portfolio.operator_flatten_trades`,
+`portfolio.operator_net_pnl` and `portfolio.system_net_pnl`, computed from the closed-trade book: the share of exits
+that were `operator_flatten` versus system exits, with the two P&L totals kept separate. Operator flattens are an
+overlay on the strategy, not evidence about it, so they should be excluded from strategy attribution and watched as
+a health metric.
 
 ### Pre-trade sentiment gate
 
@@ -73,7 +99,7 @@ each input's status, value, age and limit.
 
 ---
 
-## Universe & \$250,000 Micro Pilot (§1.1, §7.2, §11.1)
+## Universe & Micro Pilot (§1.1, §7.2, §11.1)
 
 All **8 CME/CBOT commodity futures roots** are streamed, curve-stitched, COT/options-scored, and regime-classified continuously:
 
@@ -163,13 +189,18 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 |---|---|---|
 | `MSA_HOST` / `MSA_PORT` | `127.0.0.1` / `8000` | Non-loopback binding requires `MSA_API_TOKEN` |
 | `MSA_API_TOKEN` | unset | Guards all `POST` endpoints (`X-API-Key`) and `/ws?token=` |
+| `MSA_ENABLE_H2B` | `0` | `1` promotes `H2b` (Standalone Euphoria Tactical Short) out of research-only so the audited `POST /api/hypotheses/H2b` toggle can enable it |
 | `MSA_FEED` | `live` (default for `make`, `python -m macrosentiment`, `create_app()`) / `synthetic` (tests, `make synthetic`) | `live` connects to CME/CBOT, Cboe, CFTC, and RSS wires |
 | `MSA_CONFLICTS` | `1` | Poll the CFR Global Conflict Tracker (≤ every 6 h) |
 | `MSA_CONFLICT_TRADING` | `1` | Conflict channel on: capped ΔF ≤ 0.15 on fear for exposed markets. `0` = previous behaviour, bit-identical |
 | `MSA_CONFLICT_WEIGHT` | `0.15` | ΔF per unit of conflict pressure (the 0.15 cap applies regardless) |
 | `MSA_WORLD_DB_PATH` | `data/world_intel.sqlite3` | CFR cache/snapshots + outlook forecast log |
-| `MSA_STARTING_EQUITY` | `250000` | §11.1 pilot paper equity (USD) |
-| `MSA_ACTIVE_ROOTS` | `CL,GC` | Comma-separated active execution roots (`MCL` + `MGC` when `MSA_PREFER_MICRO=true`) |
+| `MSA_STARTING_EQUITY` | `10000` | Paper equity (USD) |
+| `MSA_ACTIVE_ROOTS` | all 8 (`CL,GC,NG,SI,HG,ZC,ZS,ZW`) | Comma-separated active execution roots (`MCL` + `MGC` … when `MSA_PREFER_MICRO=true`) |
+| `MSA_FRACTIONAL` | `1` (`make`/live; `Settings()` default off) | Fractional-contract paper mode — see below. `0` = whole lots, as before |
+| `MSA_LOT_STEP` | `0.001` | Fractional quantity step (exec contracts) |
+| `MSA_MIN_TRADE_NOTIONAL` | `100` | Fractional mode: skip opens/resizes smaller than this (USD notional); exits always fill |
+| `MSA_MIN_COMMISSION` | `0.10` | Fractional mode: per-fill commission floor (USD); otherwise per-contract fee × \|qty\| |
 | `MSA_SELECTED_ROOT` | `CL` | Default focused commodity in the console |
 | `MSA_PREFER_MICRO` | `true` | Execute via `MCL`/`MGC`/`SIL`/`MHG` micro contracts where available |
 | `MSA_SIGMA_TARGET` | `0.10` | Portfolio annualised volatility target (`10%`) |
