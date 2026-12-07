@@ -152,6 +152,14 @@ def test_seed_from_api_capture_round_trips(tmp_path):
     store.put_state(engine_state.STATE_KEY, state)
     store.commit()
     eng = Engine(s, store, hub=Hub())
+    # what the replay machine's clock will be right after warm-up (an un-seeded twin warms up identically)
+    ref = Engine(
+        Settings(db_path=tmp_path / "ref.sqlite3", feed="synthetic", active_roots=("CL", "GC", "ZC"),
+                 warmup_days=120, autostart=False),
+        Store(tmp_path / "ref.sqlite3"), hub=Hub(),
+    )
+    ref.warmup()
+    pre_clock = ref.slots["CL"].regime._last_ts
     eng.warmup()
     assert eng.breaker.state is BreakerState.HALTED
     assert eng.hypotheses["H5"].enabled is False and eng.hypotheses["H6"].enabled is False
@@ -160,6 +168,54 @@ def test_seed_from_api_capture_round_trips(tmp_path):
     assert eng.broker.cash == pytest.approx(9994.45)
     from macrosentiment.core.regime import Regime
 
-    assert eng.slots["CL"].regime.state is Regime.PANIC  # saved (more restrictive) regime restored, never loosened
+    cl = eng.slots["CL"].regime
+    assert cl.state is Regime.PANIC  # saved (more restrictive) regime restored, never loosened
+    assert cl._last_ts == pre_clock  # the machine keeps the replay clock: later live bars stay monotonic
     assert eng.slots["ZC"].regime.state in (Regime.CALM, Regime.ANXIETY, Regime.PANIC, Regime.EUPHORIA)
     store.close()
+
+
+def test_live_bars_after_restore_do_not_fault(tmp_path):
+    """Regression (go-live 2026-12-07): restored regime machines must accept the first live bars after warm-up."""
+    a, store_a = _boot(tmp_path)
+    for slot in a.slots.values():
+        slot.regime.state = type(slot.regime.state).PANIC  # most restrictive: forces the restore path on restart
+    a._persist_state(force=True)
+    store_a.commit()
+    store_a.close()
+    b, store_b = _boot(tmp_path)
+    for _ in range(120):
+        bars, news, _ = b._syn_feed.next_bars()  # type: ignore[union-attr]
+        b.step_bars(bars, news, broadcast=False)  # raised ValueError("Timestamps must be monotonic.") before the fix
+    store_b.close()
+
+
+def test_restored_regime_clock_stays_on_replay_clock(tmp_path):
+    """The saved ``last_ts`` (capture time) may be *later* than the replay clock; the next live bar must not fault."""
+    from datetime import timedelta
+
+    from macrosentiment.core.regime import Regime
+
+    eng, st = _boot(tmp_path)
+    m = eng.slots["CL"].regime
+    replay_clock = m._last_ts
+    assert replay_clock is not None
+    m.state = Regime.CALM
+    saved = {
+        "version": engine_state.STATE_VERSION,
+        "feed": "synthetic",
+        "saved_wall_ts": replay_clock.isoformat(),
+        "slots": {
+            "CL": {
+                "regime": {
+                    "state": "panic",
+                    "active_in_state_min": 500.0,
+                    "last_ts": (replay_clock + timedelta(minutes=10)).isoformat(),  # later than the replay clock
+                }
+            }
+        },
+    }
+    engine_state.restore(eng, saved)
+    assert m.state is Regime.PANIC and m._last_ts == replay_clock
+    m.update(replay_clock + timedelta(minutes=1), 0.1, 0.0, 0.0)  # raised "Timestamps must be monotonic." before
+    st.close()

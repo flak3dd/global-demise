@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from macrosentiment.core.panic_kind import PanicKindTracker
-from macrosentiment.core.regime import Regime, RegimeMachine
+from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import REGIME_MULTIPLIER, BreakerState, CircuitBreaker
 from macrosentiment.core.signals import EpisodeLocks, EpisodeTracker
 
@@ -156,12 +156,15 @@ def restore(eng: Engine, saved: dict[str, Any] | None) -> list[str]:
         try:
             rs = ss.get("regime")
             if rs and now is not None:
-                last = _parse_ts(rs.get("last_ts"))
                 saved_state = Regime(rs["state"])
-                if last is not None and REGIME_MULTIPLIER[saved_state] < REGIME_MULTIPLIER[slot.regime.state]:
-                    # clamp the saved timestamp to the replay clock so the machine never sees time run backwards
-                    rs = {**rs, "last_ts": min(last, now).isoformat()}
-                    slot.regime = RegimeMachine.from_snapshot(slot.regime.p, rs)
+                if REGIME_MULTIPLIER[saved_state] < REGIME_MULTIPLIER[slot.regime.state]:
+                    # Mutate the replay-warmed machine in place: its own clock (``_last_ts``) must stay the replay
+                    # clock - re-anchoring it to the saved wall/market time makes the next live bar non-monotonic
+                    # ("Timestamps must be monotonic") because live 1-minute bars fill the gap after warm-up.
+                    m = slot.regime
+                    m.state = saved_state
+                    m._active_in_state_min = float(rs.get("active_in_state_min", 0.0))
+                    m._clear_pending()
                     notes.append(f"{root} regime restored: {saved_state.value} (replay had less restrictive state)")
             if "panic_kind" in ss:
                 pk = PanicKindTracker.restore(ss["panic_kind"])
