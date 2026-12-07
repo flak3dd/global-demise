@@ -44,6 +44,9 @@ class EngineView(BaseModel):
     # Weight-control capability: "groups-v1" = 3 sliders (margin/risk/tempo) + POST /api/profile/preset.
     # Absent/empty on older servers, which clients must treat as read-only for the weight panel.
     profile_schema: str = ""
+    # Digest of the behaviour-relevant effective config (changes on any runtime profile edit); "" on old servers
+    config_hash: str = ""
+    code_version: dict[str, Any] = Field(default_factory=dict)  # {git_sha, git_dirty} of the running checkout
 
 
 class RegimeDetailView(BaseModel):

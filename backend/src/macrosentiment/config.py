@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from macrosentiment.core.commodity import SPECS
 
@@ -16,6 +20,25 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _read_api_token() -> str | None:
+    """API token from ``MSA_API_TOKEN_FILE`` (preferred: keeps the secret out of argv/env dumps) or ``MSA_API_TOKEN``.
+
+    The file's first line is the token (surrounding whitespace stripped). A set-but-unreadable/empty file is a
+    hard error rather than a silent fall-through to "no auth", so a typo cannot quietly open the control API.
+    """
+    path = os.environ.get("MSA_API_TOKEN_FILE")
+    if path:
+        try:
+            lines = Path(path).expanduser().read_text(encoding="utf-8").strip().splitlines()
+        except OSError as exc:
+            raise SystemExit(f"MSA_API_TOKEN_FILE={path!r} is not readable ({exc.__class__.__name__})") from exc
+        token = lines[0].strip() if lines else ""
+        if not token:
+            raise SystemExit(f"MSA_API_TOKEN_FILE={path!r} is empty")
+        return token
+    return os.environ.get("MSA_API_TOKEN") or None
 
 
 def _parse_roots(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -380,7 +403,7 @@ class Settings:
         return cls(
             host=os.environ.get("MSA_HOST", d.host),
             port=int(os.environ.get("MSA_PORT", d.port)),
-            api_token=os.environ.get("MSA_API_TOKEN") or None,
+            api_token=_read_api_token(),
             db_path=Path(os.environ.get("MSA_DB_PATH", d.db_path)),
             frontend_dist=Path(os.environ.get("MSA_FRONTEND_DIST", d.frontend_dist)),
             starting_equity=float(os.environ.get("MSA_STARTING_EQUITY", d.starting_equity)),
@@ -412,3 +435,81 @@ class Settings:
             eia_api_key=os.environ.get("EIA_API_KEY") or os.environ.get("MSA_EIA_API_KEY") or None,
             fred_api_key=os.environ.get("FRED_API_KEY") or os.environ.get("MSA_FRED_API_KEY") or None,
         )
+
+
+# ---- Effective-config snapshot & hash (audit trail) --------------------------------------------------------
+# Every run records exactly which knobs it traded with. The hash covers only values that change behaviour
+# (never secrets, host/port or paths), so two runs with the same hash are comparable and a runtime change
+# (profile slider, preset switch) produces a new hash that the Sentinel can alert on.
+
+CONFIG_SCHEMA = "msa-config.v1"
+
+
+def _git_describe() -> dict[str, Any]:
+    """Best-effort ``{sha, dirty}`` of the checkout (None values when git is unavailable)."""
+    out: dict[str, Any] = {"git_sha": None, "git_dirty": None}
+    try:
+        sha = subprocess.run(
+            ["git", "-C", str(_REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+        if sha.returncode == 0:
+            out["git_sha"] = sha.stdout.strip() or None
+            st = subprocess.run(
+                ["git", "-C", str(_REPO_ROOT), "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+            out["git_dirty"] = bool(st.stdout.strip()) if st.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def effective_config(settings: Settings, *, profile_name: str, profile_weights: dict[str, float],
+                     profile_effective: dict[str, Any], profile_base: dict[str, Any]) -> dict[str, Any]:
+    """Behaviour-relevant configuration the engine is *actually* trading with right now."""
+    return {
+        "schema": CONFIG_SCHEMA,
+        "feed": settings.feed,
+        "starting_equity": settings.starting_equity,
+        "active_roots": sorted(settings.active_roots),
+        "prefer_micro": settings.prefer_micro,
+        "sigma_target_ann": settings.sigma_target_ann,
+        "book_risk_frac": settings.book_risk_frac,
+        "sigma_target_eff": settings.eff_sigma_target,
+        "book_risk_frac_eff": settings.eff_book_risk_frac,
+        "tbill_rate": settings.tbill_rate,
+        "fractional": settings.fractional,
+        "lot_step": settings.lot_step,
+        "min_trade_notional": settings.min_trade_notional,
+        "min_commission": settings.min_commission,
+        "conflict_trading": settings.conflict_trading_enabled,
+        "conflict_weight": settings.conflict_weight,
+        "warmup_days": settings.warmup_days,
+        "seed": settings.seed,
+        "strategy_profile": profile_name,
+        "profile": profile_base,
+        "profile_weights": {k: round(float(v), 6) for k, v in sorted(profile_weights.items())},
+        "profile_effective": profile_effective,
+    }
+
+
+def config_hash(cfg: dict[str, Any]) -> str:
+    """Stable 16-hex digest of an :func:`effective_config` dict (canonical JSON, sorted keys)."""
+    blob = json.dumps(cfg, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def config_diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
+    """Flat ``{dotted.key: (old, new)}`` of every behaviour-relevant value that changed."""
+    out: dict[str, tuple[Any, Any]] = {}
+
+    def walk(prefix: str, a: Any, b: Any) -> None:
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in sorted(set(a) | set(b)):
+                walk(f"{prefix}{k}.", a.get(k), b.get(k))
+        elif a != b:
+            out[prefix[:-1]] = (a, b)
+
+    walk("", old, new)
+    return out

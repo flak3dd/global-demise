@@ -59,6 +59,10 @@ from macrosentiment.config import (
     STRATEGY_PROFILES,
     Settings,
     StrategyProfile,
+    _git_describe,
+    config_diff,
+    config_hash,
+    effective_config,
     profile_from_env,
     rebalance_profile_weights,
     uniform_profile_weights,
@@ -330,6 +334,9 @@ class Engine:
         self._world_task: asyncio.Task[None] | None = None
         self._warmup_fut: asyncio.Future[None] | None = None
 
+        self._code_version = _git_describe()
+        self.config_snapshot: dict[str, Any] = self._build_config_snapshot()
+        self.config_hash: str = config_hash(self.config_snapshot)
         self.store.start_run(
             {
                 "version": "3.2.0",
@@ -343,7 +350,44 @@ class Engine:
                 "profile_effective": self.profile.as_dict(),
                 "sigma_target_eff": self.settings.eff_sigma_target,
                 "book_risk_frac_eff": self.settings.eff_book_risk_frac,
+                "config_hash": self.config_hash,
+                "config": self.config_snapshot,
+                "code_version": self._code_version,
             }
+        )
+
+    def _build_config_snapshot(self) -> dict[str, Any]:
+        return effective_config(
+            self.settings,
+            profile_name=self.base_profile.name,
+            profile_weights=self.profile_weights,
+            profile_effective=self.profile.as_dict(),
+            profile_base=self.base_profile.as_dict(),
+        )
+
+    def _refresh_config_hash(self, why: str) -> None:
+        """Recompute the effective-config hash after a runtime change and leave an audit event if it moved."""
+        new_cfg = self._build_config_snapshot()
+        new_hash = config_hash(new_cfg)
+        if new_hash == self.config_hash:
+            return
+        diff = config_diff(self.config_snapshot, new_cfg)
+        old_hash = self.config_hash
+        self.config_snapshot, self.config_hash = new_cfg, new_hash
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts,
+            "config_change",
+            "warn",
+            f"Effective config changed ({why}): {old_hash} -> {new_hash}; "
+            + ", ".join(f"{k}: {a!r}->{b!r}" for k, (a, b) in list(diff.items())[:8]),
+            {
+                "why": why,
+                "old_hash": old_hash,
+                "new_hash": new_hash,
+                "diff": {k: [a, b] for k, (a, b) in diff.items()},
+                "wall_ts": datetime.now(UTC).isoformat(),
+            },
         )
 
     # ---- Logging & Persistence Helpers -----------------------------------------------------
@@ -1976,6 +2020,8 @@ class Engine:
         # Settings is frozen and its eff_sigma_target / eff_book_risk_frac properties are read every
         # bar (direction sizing) and at every daily settlement (twin ledgers), so replace it too.
         self.settings = replace(self.settings, profile=prof)
+        if hasattr(self, "config_hash"):  # not yet set while __init__ is still wiring the first profile
+            self._refresh_config_hash("profile")
         # Broker-owned profile knobs (margin caps, direction disaster stop, tactical trailing stop)
         # are plain attributes re-read on each sizing / mark cycle — keep them in sync.
         self.broker.dir_k_stop = prof.dir_k_stop
@@ -2431,6 +2477,8 @@ class Engine:
                 profile_weights=dict(self.profile_weights),
                 profile_effective=self.profile.as_dict(),
                 profile_schema=PROFILE_SCHEMA,
+                config_hash=self.config_hash,
+                code_version=dict(self._code_version),
             ),
             commodities=comm_snaps,
             world=self._world_summary(),
