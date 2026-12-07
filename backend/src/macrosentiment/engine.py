@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import time
 from bisect import bisect_right
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from macrosentiment import engine_state
 from macrosentiment.api.schemas import (
     BarPoint,
     BreakerView,
@@ -310,6 +312,9 @@ class Engine:
         self.equity_curve: deque[tuple[datetime, float, dict[str, float]]] = deque(maxlen=200_000)
         self.live_since: datetime | None = None
         self._stop_flag = False
+        self._state_saved_mono: float = 0.0  # throttle for _persist_state
+        self.restore_notes: list[str] = []
+        self._restored_killed = False
 
         if settings.feed == "live":
             self._live_feed: LiveCommodityFeed | None = LiveCommodityFeed(
@@ -388,6 +393,48 @@ class Engine:
                 "diff": {k: [a, b] for k, (a, b) in diff.items()},
                 "wall_ts": datetime.now(UTC).isoformat(),
             },
+        )
+
+    # ---- Durable state (restart safety) ---------------------------------------------------------
+
+    STATE_SAVE_INTERVAL_S = 30.0
+
+    def _persist_state(self, force: bool = False) -> None:
+        """Write the risk-critical state to the ``state`` table (live only; never during warm-up replay).
+
+        The caller owns the surrounding commit. Throttled to one write per ``STATE_SAVE_INTERVAL_S`` unless
+        ``force`` (breaker transitions, operator actions, shutdown)."""
+        if self.live_since is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._state_saved_mono < self.STATE_SAVE_INTERVAL_S:
+            return
+        try:
+            self.store.put_state(engine_state.STATE_KEY, engine_state.capture(self))
+            self._state_saved_mono = now
+        except Exception:
+            log.exception("engine state persistence failed (will retry)")
+
+    def _restore_state(self) -> None:
+        """Restore saved breaker/locks/hypotheses/book after warm-up (see :mod:`macrosentiment.engine_state`)."""
+        ts = self.market_time or datetime.now(UTC)
+        try:
+            saved = self.store.get_state(engine_state.STATE_KEY)
+            notes = engine_state.restore(self, saved)
+        except Exception as exc:
+            log.exception("engine state restore failed")
+            notes = [f"state restore FAILED ({exc.__class__.__name__}); warm-up state kept"]
+        self.restore_notes = notes
+        self._restored_killed = self.status == "killed"
+        for n in notes:
+            log.info("state restore: %s", n)
+        failed = any("FAILED" in n for n in notes)
+        self._emit_event(
+            ts,
+            "state_restored",
+            "warn" if failed else "info",
+            "Engine state restore: " + "; ".join(notes),
+            {"notes": notes, "wall_ts": datetime.now(UTC).isoformat()},
         )
 
     # ---- Logging & Persistence Helpers -----------------------------------------------------
@@ -711,7 +758,15 @@ class Engine:
         self._last_broadcast_fill_id = self.fills[-1].id if self.fills else 0
         self._last_broadcast_trade_cnt = len(self.broker.closed_trades)
         self.live_since = self.market_time
+        self._restore_state()
+        if self.market_time is not None:
+            self._record_current_equity_point(self.market_time)  # post-restore equity (first live mark)
+            self.store.commit()
+        self._persist_state(force=True)
+        self.store.commit()
         self.status = "running" if self.settings.autostart else "paused"
+        if self._restored_killed:  # the kill switch must survive a restart (breaker is LOCKED too)
+            self.status = "killed"
 
     def _seed_warmup_ticks(self, ticks_by_root: dict[str, list[RawPriceTick]]) -> None:
         """Populate per-market ``slot.ticks`` from 1m / sub-bar warm-up ticks aligned to ``equity_curve``."""
@@ -1104,6 +1159,7 @@ class Engine:
                 msg,
                 {"state": new_state.value, "equity": round(eq, 2)},
             )
+            self._persist_state(force=True)
 
     # ---- Bar Processing Step ---------------------------------------------------------------
 
@@ -1371,6 +1427,7 @@ class Engine:
 
             self._record_current_equity_point(latest_ts)
             if commit:
+                self._persist_state()
                 self.store.commit()
 
         if tick_bars:
@@ -1514,6 +1571,7 @@ class Engine:
             self._record_equity(latest_ts, eq_now, led_map)
             if new_fills or new_trades:
                 self.store.add_equity(latest_ts.isoformat(), eq_now, led_map)
+                self._persist_state(force=True)
                 self.store.commit()
 
         if (out_ticks or new_fills or new_trades) and broadcast and self.hub._subs:
@@ -1918,6 +1976,7 @@ class Engine:
                 if slot_f.ticks:
                     slot_f.append_tick(replace_tick_equity(slot_f.ticks[-1], ts, eq_now))
         self._emit_event(ts, "operator_flatten", "warn", f"Operator flattened {len(fills)} open position(s)")
+        self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
         return len(fills)
@@ -1933,6 +1992,7 @@ class Engine:
             "error",
             f"KILL SWITCH ENGAGED: flattened {n} position(s) and LOCKED circuit breaker.",
         )
+        self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
 
@@ -1949,6 +2009,7 @@ class Engine:
             f"Breaker manually reset to PROBATION by {reviewer} (anchor ${eq:,.2f}): {note or 'no note'}",
             {"reviewer": reviewer, "anchor": round(eq, 2), "note": note},
         )
+        self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
 
@@ -1961,6 +2022,8 @@ class Engine:
         hyp.enabled = enabled
         ts = self.market_time or datetime.now(UTC)
         self._emit_event(ts, "hypothesis_toggle", "info", f"Hypothesis {hid} {'enabled' if enabled else 'disabled'}")
+        self._persist_state(force=True)
+        self.store.commit()
         self._broadcast_status()
 
     def set_commodity_active(self, root: str, active: bool) -> None:
@@ -2001,6 +2064,7 @@ class Engine:
             f"{code} ({exec_sym}) set to {mode_lbl}",
             {"root": code, "active": active, "active_roots": sorted(self.active_roots)},
         )
+        self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
 
@@ -2210,7 +2274,10 @@ class Engine:
     # ---- Wire Snapshot Builder -------------------------------------------------------------
 
     def close(self) -> None:
-        """Release the world DB handles (tracker + outlook log). Safe to call more than once."""
+        """Persist durable state, then release the world DB handles. Safe to call more than once."""
+        with contextlib.suppress(Exception):
+            self._persist_state(force=True)
+            self.store.commit()
         with contextlib.suppress(Exception):
             self.world.close()
 

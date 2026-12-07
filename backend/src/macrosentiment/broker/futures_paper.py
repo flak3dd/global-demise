@@ -865,6 +865,18 @@ class FuturesPaperBroker:
             },
         }
 
+    def restore_state(self, snap: dict[str, Any]) -> int:
+        """Overwrite cash, counters and open positions from :meth:`snapshot` data, keeping this broker's runtime
+        knobs (margin caps, stop multipliers, lot step). Returns the number of positions restored."""
+        restored = type(self).from_snapshot(snap)
+        self.cash = restored.cash
+        self._seq = max(self._seq, restored._seq)
+        self.cumulative_fees = restored.cumulative_fees
+        self.cumulative_roll_costs = restored.cumulative_roll_costs
+        self.cumulative_tbill_interest = restored.cumulative_tbill_interest
+        self.positions = restored.positions
+        return len(self.positions)
+
     @classmethod
     def from_snapshot(cls, snap: dict[str, Any]) -> FuturesPaperBroker:
         b = cls(
