@@ -139,7 +139,10 @@ def test_seed_from_api_capture_round_trips(tmp_path):
                 "opened_at": "2026-11-12T19:30:00Z", "trimmed_qty": 0, "limit_locked": False,
             }],
         },
-        "commodities": {"ZC": {"atr_1d": 8.4155}},
+        "commodities": {
+            "ZC": {"atr_1d": 8.4155, "regime": {"state": "calm", "active_in_state_min": 10.0}},
+            "CL": {"atr_1d": 2.0, "regime": {"state": "panic", "active_in_state_min": 600.0}},
+        },
         "hypotheses": [{"id": "H5", "enabled": False}, {"id": "H6", "enabled": False}, {"id": "H1", "enabled": True}],
     }
     state = seed.build_state(api)
@@ -155,4 +158,8 @@ def test_seed_from_api_capture_round_trips(tmp_path):
     pos = eng.broker.positions["direction:ZC"]
     assert pos.id == "dir-ZC-1" and pos.qty == pytest.approx(-0.057) and pos.stop_price == 486.0
     assert eng.broker.cash == pytest.approx(9994.45)
+    from macrosentiment.core.regime import Regime
+
+    assert eng.slots["CL"].regime.state is Regime.PANIC  # saved (more restrictive) regime restored, never loosened
+    assert eng.slots["ZC"].regime.state in (Regime.CALM, Regime.ANXIETY, Regime.PANIC, Regime.EUPHORIA)
     store.close()

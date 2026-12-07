@@ -158,19 +158,18 @@ def restore(eng: Engine, saved: dict[str, Any] | None) -> list[str]:
             if rs and now is not None:
                 last = _parse_ts(rs.get("last_ts"))
                 saved_state = Regime(rs["state"])
-                if (
-                    last is not None
-                    and last <= now
-                    and REGIME_MULTIPLIER[saved_state] < REGIME_MULTIPLIER[slot.regime.state]
-                ):
+                if last is not None and REGIME_MULTIPLIER[saved_state] < REGIME_MULTIPLIER[slot.regime.state]:
+                    # clamp the saved timestamp to the replay clock so the machine never sees time run backwards
+                    rs = {**rs, "last_ts": min(last, now).isoformat()}
                     slot.regime = RegimeMachine.from_snapshot(slot.regime.p, rs)
-                    notes.append(f"{root} regime restored: {saved_state.value}")
-            pk = PanicKindTracker.restore(ss.get("panic_kind", {}))
-            pk.labels.update({k: v for k, v in slot.panic_kind.labels.items() if k not in pk.labels})
-            pk.conflicts |= slot.panic_kind.conflicts
-            slot.panic_kind = pk
-            for attr, key in (("panic_ep", "panic_ep"), ("euph_ep", "euph_ep"), ("cshort_ep", "cshort_ep")):
-                snap = ss.get(key)
+                    notes.append(f"{root} regime restored: {saved_state.value} (replay had less restrictive state)")
+            if "panic_kind" in ss:
+                pk = PanicKindTracker.restore(ss["panic_kind"])
+                pk.labels.update({k: v for k, v in slot.panic_kind.labels.items() if k not in pk.labels})
+                pk.conflicts |= slot.panic_kind.conflicts
+                slot.panic_kind = pk
+            for attr in ("panic_ep", "euph_ep", "cshort_ep"):
+                snap = ss.get(attr)
                 if snap and int(snap.get("seq", 0)) >= getattr(slot, attr).seq:
                     setattr(slot, attr, EpisodeTracker.from_snapshot(snap))
         except (KeyError, TypeError, ValueError) as exc:

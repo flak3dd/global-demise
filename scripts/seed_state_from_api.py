@@ -72,6 +72,17 @@ def build_state(api: dict) -> dict:
             "pre_trim_qty": qty - trimmed,
             "trimmed_qty": trimmed,
         }
+    slots = {}
+    for root, c in api.get("commodities", {}).items():
+        rg = c.get("regime") or {}
+        if rg.get("state") and eng.get("market_time"):
+            slots[root] = {
+                "regime": {
+                    "state": rg["state"],
+                    "active_in_state_min": float(rg.get("active_in_state_min", 0.0)),
+                    "last_ts": eng["market_time"].replace("Z", "+00:00"),
+                }
+            }
     seq = max((int(p["id"].rsplit("-", 1)[1]) for p in pf["positions"]), default=0)
     return {
         "version": engine_state.STATE_VERSION,
@@ -99,7 +110,7 @@ def build_state(api: dict) -> dict:
             "cumulative_tbill_interest": float(pf["cumulative_tbill_interest"]),
             "positions": positions,
         },
-        "slots": {},
+        "slots": slots,  # regimes only: the API does not expose episode/panic-kind tracker internals
     }
 
 
