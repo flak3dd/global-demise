@@ -446,3 +446,72 @@ def test_read_only_primitives_refuse_writes(tmp_path: Path) -> None:
 
     src = inspect.getsource(ro)
     assert 'method="GET"' in src and "POST" not in src.replace("POSTs", "")
+
+
+def _fake_state(*, breaker="normal", cfg="aaaa1111", profile="balanced", mt="2026-12-07T08:53:00Z"):
+    return {
+        "engine": {
+            "status": "running", "feed": "live", "bars_processed": 10, "market_time": mt, "data_fault": False,
+            "config_hash": cfg, "strategy_profile": profile, "active_roots": ["CL"], "provider_health": {},
+        },
+        "breaker": {"state": breaker, "risk_scale": 1.0, "dd_20d": 0.0, "dd_hwm": 0.0, "daily_stopped": False},
+        "portfolio": {},
+        "commodities": {},
+    }
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.st = _fake_state()
+
+    def state(self):
+        return self.st
+
+    def trades(self, n):
+        return []
+
+    def events(self, n):
+        return []
+
+
+def test_sentinel_alerts_on_restart_config_profile_and_breaker_changes(tmp_path: Path, monkeypatch) -> None:
+    eng_db = tmp_path / "engine.sqlite3"
+    _fake_engine_db(eng_db)
+    s = SentinelSettings(
+        engine_url="http://127.0.0.1:9", engine_db=eng_db, world_db=tmp_path / "missing.sqlite3",
+        db_path=tmp_path / "sentinel.sqlite3", http_timeout_s=0.5, online_refs=False,
+    )
+    arch = Archivist(s.db_path)
+    client = _FakeClient()
+    obs = Observer(s, arch, client=client)  # type: ignore[arg-type]
+    run = {"id": 8}
+    monkeypatch.setattr(obs, "engine_run_id", lambda: run["id"])
+
+    def kinds() -> list[str]:
+        return [r[0] for r in arch.query("SELECT kind FROM interrupts ORDER BY id")]
+
+    obs.observe()  # first sight: baseline only, nothing to compare with
+    assert kinds() == []
+    obs.observe()
+    assert kinds() == []  # steady state is silent
+
+    client.st = _fake_state(breaker="halted", cfg="bbbb2222", profile="active")
+    r = obs.observe()
+    assert set(r.interrupts) == {"config_changed", "profile_changed", "breaker_transition"}
+    assert set(kinds()) == {"config_changed", "profile_changed", "breaker_transition"}
+    src = arch.scalar("SELECT source FROM interrupts WHERE kind='config_changed'")
+    assert src == "aaaa1111->bbbb2222"
+
+    run["id"] = 9  # engine restarted: new run id
+    r = obs.observe()
+    assert r.interrupts == ["engine_restart"]
+
+    # a fresh Observer (Sentinel restart) re-seeds from the archive and still sees the next change
+    obs2 = Observer(s, arch, client=client)  # type: ignore[arg-type]
+    monkeypatch.setattr(obs2, "engine_run_id", lambda: 9)
+    client.st = _fake_state(breaker="locked", cfg="bbbb2222", profile="active")
+    assert obs2.observe().interrupts == ["breaker_locked", "breaker_transition"]
+    # still strictly read-only: the mutations table can never receive a row
+    with pytest.raises(sqlite3.DatabaseError):
+        arch.raw().execute("INSERT INTO mutations (id) VALUES (1)")
+    arch.close()

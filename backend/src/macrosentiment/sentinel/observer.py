@@ -130,6 +130,8 @@ def project_state(state: dict[str, Any]) -> dict[str, Any]:
             "market_time": _ts(eng.get("market_time")),
             "data_fault": int(bool(eng.get("data_fault"))),
             "trials_count": _safe_num(eng.get("trials_count")),
+            "config_hash": _safe_tok(eng.get("config_hash") or None),
+            "strategy_profile": _safe_tok(eng.get("strategy_profile") or None),
             "prefer_micro": int(bool(eng.get("prefer_micro"))),
             "active_roots": [r for r in (eng.get("active_roots") or []) if _safe_tok(r)],
             "provider_status": {
@@ -217,6 +219,54 @@ class Observer:
         self._stale_passes = 0
         self._last_full: dict[str, datetime] = {}
         self._last_ok = True
+        # last seen (run_id, config_hash, strategy_profile, breaker_state); seeded from the archive so a Sentinel
+        # restart does not forget what the engine looked like before it went away
+        self._prev: dict[str, Any] | None = None
+
+    # ---- change alerts (read-only: observe + record, never act) -------------------------
+    def _load_prev(self) -> dict[str, Any]:
+        rows = self.arch.query(
+            "SELECT engine_run_id, breaker_state, state_json FROM telemetry WHERE engine_up=1 ORDER BY id DESC LIMIT 1"
+        )
+        if not rows:
+            return {}
+        try:
+            eng = json.loads(rows[0][2] or "{}").get("engine") or {}
+        except ValueError:
+            eng = {}
+        return {
+            "run_id": rows[0][0],
+            "breaker": rows[0][1],
+            "config_hash": eng.get("config_hash"),
+            "profile": eng.get("strategy_profile"),
+        }
+
+    def _alert(self, res: ObserveResult, kind: str, severity: str, source: str, now: datetime) -> None:
+        res.interrupts.append(kind)
+        self.arch.append("interrupts", {"kind": kind, "severity": severity, "source": source[:80]}, event_ts=now)
+
+    def _record_changes(
+        self, proj: dict[str, Any], run_id: int | None, now: datetime, res: ObserveResult, prev: dict[str, Any]
+    ) -> None:
+        eng, b = proj["engine"], proj["breaker"]
+        cur = {
+            "run_id": run_id,
+            "breaker": b.get("state"),
+            "config_hash": eng.get("config_hash"),
+            "profile": eng.get("strategy_profile"),
+        }
+        if prev:
+            if prev.get("run_id") is not None and run_id is not None and run_id != prev["run_id"]:
+                self._alert(res, "engine_restart", "high", f"run {prev['run_id']}->{run_id}", now)
+            if cur["config_hash"] and prev.get("config_hash") and cur["config_hash"] != prev["config_hash"]:
+                self._alert(res, "config_changed", "high", f"{prev['config_hash']}->{cur['config_hash']}", now)
+            if cur["profile"] and prev.get("profile") and cur["profile"] != prev["profile"]:
+                self._alert(res, "profile_changed", "medium", f"{prev['profile']}->{cur['profile']}", now)
+            if cur["breaker"] and prev.get("breaker") and cur["breaker"] != prev["breaker"]:
+                sev = "high" if cur["breaker"] in ("halted", "locked") else "medium"
+                self._alert(res, "breaker_transition", sev, f"{prev['breaker']}->{cur['breaker']}", now)
+        # keep the last known non-null value so a field that is briefly absent cannot mask a later change
+        self._prev = {k: (v if v is not None else prev.get(k)) for k, v in cur.items()}
 
     # ---- engine DB (read-only) ---------------------------------------------------------
     def engine_run_id(self) -> int | None:
@@ -286,6 +336,9 @@ class Observer:
             events = self.client.events(200)
         except EngineUnavailable as exc:
             return self._engine_down(run_id, str(exc), now)
+        if self._prev is None:
+            self._prev = self._load_prev()
+        prev = dict(self._prev)
         proj = project_state(state)
         ptr = project_trades(trades if isinstance(trades, list) else [])
         pev = project_events(events if isinstance(events, list) else [])
@@ -313,6 +366,7 @@ class Observer:
         res = ObserveResult(ok=True, engine_up=True, telemetry_id=tel_id)
         self._record_health(proj, now, res)
         self._record_breaker(proj, now, res)
+        self._record_changes(proj, run_id, now, res, prev)
         res.marks_added = self._record_marks(proj, run_id, now)
         return res
 
