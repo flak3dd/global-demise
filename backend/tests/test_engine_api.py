@@ -113,6 +113,7 @@ def test_engine_and_fastapi_v32_contract(tmp_path):
     with TestClient(app) as client:
         h = client.get("/api/health").json()
         assert h["ok"] is True and h["spec"] == "3.2"
+        assert client.get("/health").json() == h
 
         snap = client.get("/api/state").json()
         assert set(snap["commodities"].keys()) == {"CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW"}

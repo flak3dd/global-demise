@@ -182,7 +182,9 @@ def test_exec_contract_uses_micro_symbol_with_same_listed_month():
 
 
 def _engine(tmp: Path, micro: bool) -> Engine:
-    s = Settings(db_path=tmp / f"m{int(micro)}.sqlite3", feed="synthetic", prefer_micro=micro, autostart=False)
+    s = Settings(db_path=tmp / f"m{int(micro)}.sqlite3", feed="synthetic", prefer_micro=micro, autostart=False,
+        starting_equity=250_000.0,
+    )
     eng = Engine(s, Store(s.db_path), hub=Hub())
     eng.warmup()
     for _ in range(200):

@@ -26,7 +26,11 @@ frontend/dist/
 .env.*
 !.env.example
 
-# OS / editor
+# OS / editor / Xcode
 .DS_Store
 .kombai/
+xcuserdata/
+*.xcworkspace/xcuserdata/
+ios/DerivedData/
+ios/build/
 

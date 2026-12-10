@@ -92,6 +92,28 @@ def test_impulse_scaler_preserves_zero_arrival():
     assert sc.update(0.0, 0) == 0.0
 
 
+def test_five_year_percentiles_require_five_year_history():
+    """Review §6 regression: a 1260-day window must not accept a 30-day minimum.
+
+    With ``daily_min`` (30) shared by the 5-year scorers, a "5y 90th percentile" was computed from ~6 weeks of
+    data, pinning ``structural_stress`` on for 54.7% of pilot bars and corrupting every multiplier that consumes
+    it. The 5-year distributions now gate on ``daily_min_5y`` (3 years) and simply return ``None`` before that.
+    """
+    from macrosentiment.core.features import CommodityFeatureParams
+
+    p = CommodityFeatureParams()
+    assert p.daily_min_5y >= 3 * 252, "a '5y percentile' needs at least 3y of sessions before it is quoted"
+    assert p.daily_min_5y < 1260, "but it must become available before the window is exactly full"
+
+    eng = CommodityFeatureEngine(SPECS["GC"])
+    assert len(eng._iv_5y) == 0
+    for i in range(60):  # ~3 months of bars: enough for the 30-day scorers, not for the 5y ones
+        eng.update(_make_bar("GC", ts=datetime(2026, 6, 1, 18, 30, tzinfo=UTC) + timedelta(days=i), px=2000.0 + i))
+    assert len(eng._iv_5y) == 60
+    assert not eng._iv_5y.ready and eng._iv_5y.quantile(0.90) is None
+    assert not eng._term_5y.ready and not eng._macro_dxy_5y.ready and not eng._macro_tips_5y.ready
+
+
 def test_negative_wti_price_guard():
     # WTI 2020-04-20 settled at -$37.63: valid bar, non_positive_price=True, direction=0.0
     neg_bar = _make_bar("CL", px=-37.63, f3=20.0, held_ret_1d=math.nan)

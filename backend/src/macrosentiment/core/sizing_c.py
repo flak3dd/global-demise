@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from macrosentiment.core.commodity import ContractSpec
 from macrosentiment.core.regime import Regime
-from macrosentiment.core.risk import REGIME_MULTIPLIER, position_size
+from macrosentiment.core.risk import REGIME_MULTIPLIER, floor_to_step, position_size
 
 
 def m_fear(f_smooth: float, kappa: float = 0.5, floor: float = 0.35) -> float:
@@ -110,10 +110,15 @@ def target_contracts_detailed(
     max_gap_loss_frac: float = 0.02,
     gap_sigma: float = 3.0,
     min_lot_frac: float | None = None,
-    hold_qty: int = 0,
+    hold_qty: float = 0,
     hold_frac: float | None = None,
-) -> tuple[int, float, str]:
+    lot_step: float | None = None,
+) -> tuple[float, float, str]:
     """Returns ``(whole_contracts, raw_fractional_contracts, binding_constraint)``.
+
+    ``lot_step`` (fractional-contract mode): the first value is the capped fractional target rounded toward 0 to
+    a multiple of ``lot_step`` instead of whole lots. Every cap (vol target, stop, gap, margin) still applies;
+    the whole-lot helpers ``min_lot_frac`` and ``hold_frac`` are ignored (no lot rounding to work around).
 
     ``min_lot_frac`` (strategy profile, default None = off): when lot rounding floors the target to 0 but the
     capped fractional target is ≥ ``min_lot_frac`` AND the stop, gap and margin caps each allow ≥ 1 whole lot,
@@ -141,6 +146,18 @@ def target_contracts_detailed(
     raw_stop = (equity * risk_frac * m_cb * m_regime * m_corr * m_event) / (k_stop * stop_atr * point_value)
     raw_gap = (equity * max_gap_loss_frac * m_cb * m_corr * m_event) / (gap_sigma * daily_atr * point_value)
     raw_margin = margin_available / margin_per_contract
+
+    if lot_step:
+        raw_capped_f = max(0.0, min(raw_vt, raw_stop, raw_gap, raw_margin))
+        _, binding_f = min(
+            [(raw_vt, "vol_target"), (raw_stop, "stop_cap"), (raw_gap, "gap_cap"), (raw_margin, "margin_cap")],
+            key=lambda kv: kv[0],
+        )
+        sgn = 1.0 if direction > 0 else -1.0
+        q = floor_to_step(raw_capped_f, lot_step)
+        if q == 0.0 and raw_capped_f > 0.0:
+            binding_f = f"lot_step ({binding_f})"
+        return sgn * q if q else 0.0, sgn * raw_capped_f, binding_f
 
     vt_units = math.floor(raw_vt)
     stop_units = math.floor(raw_stop)
@@ -187,9 +204,14 @@ def min_equity_for_one_lot(equity: float, fractional: float, binding: str = "") 
     return round(equity / f, 0)
 
 
-def apply_timing(current: int, target: int, fear_rising: bool, band: float = 0.25) -> int:
-    """While fear is rising, only allow reductions toward 0; skip changes within no-trade band."""
-    if abs(target - current) < max(1, band * abs(target)) and not (target == 0 and current != 0):
+def apply_timing(
+    current: float, target: float, fear_rising: bool, band: float = 0.25, min_change: float = 1.0
+) -> float:
+    """While fear is rising, only allow reductions toward 0; skip changes within no-trade band.
+
+    The band is relative (``band`` × |target|) with an absolute floor of ``min_change`` contracts — 1 whole lot
+    by default; fractional mode passes its lot step so the relative band is what keeps tiny fills out."""
+    if abs(target - current) < max(min_change, band * abs(target)) and not (target == 0 and current != 0):
         return current
     if not fear_rising:
         return target

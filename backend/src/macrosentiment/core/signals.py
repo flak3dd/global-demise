@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -335,7 +336,7 @@ class SignalContext:
     event_blackout: bool
     active_clusters: Sequence[NarrativeClusterSummary] = ()
     credit_stress_active: bool = False
-    h3_min_urgency: float = 0.70  # strategy profile (balanced 0.70)
+    h3_min_urgency: float = 0.60  # strategy profile (balanced 0.60)
 
     @property
     def atr_1d(self) -> float | None:
@@ -541,6 +542,10 @@ class H2bStandaloneShort(Hypothesis):
 
 
 def default_hypotheses() -> list[Hypothesis]:
+    # Operator promotion path for H2b (spec §5: research-only until it beats the direction
+    # book net of roll costs). MSA_ENABLE_H2B=1 lifts the research-only gate so the audited
+    # POST /api/hypotheses/H2b toggle can enable it; the default stays research-only.
+    h2b_promoted = os.environ.get("MSA_ENABLE_H2B", "").strip().lower() in {"1", "true", "yes", "on"}
     return [
         DirectionBookHypothesis(
             id="H5",
@@ -595,10 +600,10 @@ def default_hypotheses() -> list[Hypothesis]:
             id="H2b",
             name="Standalone Euphoria Tactical Short",
             action=Action.TACTICAL_SHORT,
-            track="Research only (disabled)",
+            track="Operator-promoted (MSA_ENABLE_H2B=1)" if h2b_promoted else "Research only (disabled)",
             description="Standalone tactical short; gated until it beats direction book net of roll costs.",
             enabled=False,
-            research_only=True,
+            research_only=not h2b_promoted,
         ),
     ]
 

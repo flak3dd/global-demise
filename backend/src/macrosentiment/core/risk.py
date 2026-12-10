@@ -31,9 +31,12 @@ def position_size(
     m_event: float = 1.0,
     max_gap_loss_frac: float = 0.02,
     gap_sigma: float = 3.0,
-    max_units: int | None = None,
-) -> int:
-    """min(stop-risk units, beyond-stop tail-gap units); never rounds 0 up to 1 (spec §7.1)."""
+    max_units: float | None = None,
+    lot_step: float | None = None,
+) -> float:
+    """min(stop-risk units, beyond-stop tail-gap units); never rounds 0 up to 1 (spec §7.1).
+
+    ``lot_step`` (fractional mode) rounds down to that quantity step instead of whole contracts."""
     core = (equity, risk_frac, stop_atr, k_stop, point_value, daily_atr, max_gap_loss_frac, gap_sigma)
     mults = (m_regime, m_cb, m_corr, m_event)
     if any((not math.isfinite(x)) or x <= 0.0 for x in core):
@@ -41,16 +44,79 @@ def position_size(
     if any((not math.isfinite(x)) or x <= 0.0 for x in mults):
         return 0
 
-    stop_units = math.floor(
-        (equity * risk_frac * m_cb * m_regime * m_corr * m_event) / (k_stop * stop_atr * point_value)
-    )
-    gap_units = math.floor(
-        (equity * max_gap_loss_frac * m_cb * m_corr * m_event) / (gap_sigma * daily_atr * point_value)
-    )
-    units = min(stop_units, gap_units)
+    raw_stop = (equity * risk_frac * m_cb * m_regime * m_corr * m_event) / (k_stop * stop_atr * point_value)
+    raw_gap = (equity * max_gap_loss_frac * m_cb * m_corr * m_event) / (gap_sigma * daily_atr * point_value)
+    if lot_step:
+        units_f = min(raw_stop, raw_gap)
+        if max_units is not None:
+            units_f = min(units_f, max_units)
+        return max(floor_to_step(units_f, lot_step), 0.0)
+    units = min(math.floor(raw_stop), math.floor(raw_gap))
     if max_units is not None:
-        units = min(units, max_units)
+        units = min(units, math.floor(max_units))
     return max(units, 0)
+
+
+def floor_to_step(qty: float, step: float) -> float:
+    """Round ``qty`` toward zero to a multiple of ``step`` (tolerant of float noise)."""
+    if not math.isfinite(qty) or step <= 0.0:
+        return 0.0
+    n = math.floor(abs(qty) / step + 1e-9)
+    return math.copysign(round(n * step, 9), qty) if n > 0 else 0.0
+
+
+# ---- §7.2 Sector & single-name concentration caps ----------------------------------------------
+
+SECTOR_CAP_FRAC: float = 0.40  # any one sector <= 40% of total book risk
+NAME_CAP_FRAC: float = 0.20  # any single commodity <= 20% of total book risk
+
+
+def concentration_cap(
+    proposed_risk: float,
+    *,
+    root: str,
+    sector_of: dict[str, str],
+    root_risk: dict[str, float],
+    risk_budget: float,
+    sector_cap_frac: float = SECTOR_CAP_FRAC,
+    name_cap_frac: float = NAME_CAP_FRAC,
+) -> float:
+    """Cap a proposed per-commodity risk so §7.2's sector and single-name limits hold.
+
+    ``proposed_risk`` is the candidate's open risk in USD (|qty| x stop distance x point value, i.e. the loss to
+    its disaster stop). ``root_risk`` is the *already held* open risk of every other root, and ``risk_budget`` is
+    the book risk the sizing layer is aiming to carry (``equity x book_risk_frac x n_active``).
+
+    "Total book risk" is read as that **budget**, not as the realised sum of open risk. Reading it literally as
+    realised risk makes the cap unsatisfiable on a small book — a lone position is by definition 100% of book
+    risk, so a 20% name cap would force every position to zero and the book would never open. Anchoring on the
+    budget keeps the constraint faithful (a single name may still only ever be a fifth of the risk the book is
+    sized to run) while staying well defined at any equity.
+
+    The candidate may take at most ``name_cap_frac x budget`` of risk, and at most whatever headroom is left in
+    its sector after the other roots already in that sector. Returns the largest permitted ``proposed_risk``
+    (>= 0). Callers convert back to contracts and re-quantise toward zero, so the caps are never breached by
+    rounding. A non-positive ``risk_budget`` disables the cap (nothing to allocate).
+    """
+    risk = max(float(proposed_risk), 0.0)
+    if not math.isfinite(risk) or risk <= 0.0:
+        return 0.0
+    if not math.isfinite(risk_budget) or risk_budget <= 0.0:
+        return risk
+    if not 0.0 < name_cap_frac < 1.0 or not 0.0 < sector_cap_frac < 1.0:
+        return risk
+
+    caps = [risk, name_cap_frac * risk_budget]
+
+    own_sector = sector_of.get(root)
+    if own_sector is not None:
+        sector_used = math.fsum(
+            v
+            for k, v in root_risk.items()
+            if k != root and sector_of.get(k) == own_sector and math.isfinite(v) and v > 0.0
+        )
+        caps.append(sector_cap_frac * risk_budget - sector_used)
+    return max(0.0, min(caps))
 
 
 def loss_streak_limit(win_rate: float, tail_prob: float = 0.01) -> int:

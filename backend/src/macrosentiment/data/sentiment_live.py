@@ -39,6 +39,15 @@ _HEADERS = {
     "Accept": "application/json,text/csv,text/xml,application/xml,*/*",
 }
 
+# CBOE's delayed-quotes OPTIONS path (served by cdn-api.cboe.com after the cdn.cboe.com 307) 403s
+# without browser origin headers; the quotes/history paths on the same host do not care.
+# Verified in the field: no Referer -> 403; Referer+Origin -> 200.
+_CBOE_OPT_HEADERS = {
+    **_HEADERS,
+    "Referer": "https://www.cboe.com/us/options/market_statistics/",
+    "Origin": "https://www.cboe.com",
+}
+
 _OCC_RE = re.compile(r"^[A-Z]+(\d{6})([CP])\d{8}$")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -78,9 +87,9 @@ RSS_FEEDS: tuple[tuple[str, str, bool], ...] = (
 )
 
 
-def http_get_bytes(url: str, timeout: float = HTTP_TIMEOUT_S) -> bytes:
+def http_get_bytes(url: str, timeout: float = HTTP_TIMEOUT_S, headers: dict[str, str] | None = None) -> bytes:
     """Bounded-timeout HTTP GET; never blocks indefinitely (§8.1)."""
-    req = urllib.request.Request(url, headers=_HEADERS)
+    req = urllib.request.Request(url, headers=headers or _HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read()
     # Some CDNs (e.g. UN News via Fastly) return a cached gzip body even though we never sent
@@ -93,7 +102,9 @@ def http_get_bytes(url: str, timeout: float = HTTP_TIMEOUT_S) -> bytes:
 # ---- 1. CFTC Disaggregated Commitments of Traders (PIT-gated via Friday 15:30 ET) ----------
 
 
-def fetch_cftc_cot_pit(limit: int = 1600, timeout: float = HTTP_TIMEOUT_S) -> list[PITRecord]:
+# Socrata full 1600-row COT pull measures 7.3-8.0s in the field; the 6.0s stall-guard starved it
+# (provider_health "degraded: URLError"), which starved the greed_cot sentiment gate book-wide.
+def fetch_cftc_cot_pit(limit: int = 1600, timeout: float = max(HTTP_TIMEOUT_S, 12.0)) -> list[PITRecord]:
     """Fetch CFTC Disaggregated COT (Socrata 72hh-3qpy) and gate via ``pit.cot_available_ts``."""
     code_to_root = {spec.cftc_code: root for root, spec in SPECS.items() if spec.cftc_code}
     codes_sql = ",".join(f"'{c}'" for c in sorted(code_to_root))
@@ -225,7 +236,9 @@ def fetch_cboe_option_surface(
     now = now_utc or datetime.now(UTC)
     today = now.astimezone(ET).date()
     url = f"https://cdn.cboe.com/api/global/delayed_quotes/options/{etf_symbol}.json"
-    payload = json.loads(http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace"))
+    payload = json.loads(
+        http_get_bytes(url, timeout=timeout, headers=_CBOE_OPT_HEADERS).decode("utf-8", errors="replace")
+    )
     data = payload.get("data") or {}
     spot = float(data.get("current_price") or 0.0)
     opts = data.get("options") or []

@@ -348,6 +348,11 @@ class CommodityFeatureParams:
     bars_per_day: int = 78
     daily_window: int = 504
     daily_min: int = 30
+    # Minimum observations before a *5-year* distribution (window 1260d) is allowed to produce a percentile.
+    # 30 sessions — the old shared default — let a "5y 90th percentile" be computed from ~6 weeks of data, which
+    # pinned ``structural_stress`` on for 54.7% of bars (review §6). Requiring 3 years (756 sessions) makes the
+    # claim in the name approximately true; below that the scorer returns None and the reason is simply not raised.
+    daily_min_5y: int = 756
     intraday_window_days: int = 60
     intraday_min_days: int = 10
     ewma_halflife_bars: float = 3.0  # 15 min on 5m bars
@@ -453,13 +458,15 @@ class CommodityFeatureEngine:
         self._z_stretch = RollingZ(p.daily_window, p.daily_min)
         self._z_gslow_raw = RollingZ(p.daily_window, p.daily_min)
 
-        # Physical & macro stress trailing 5y (~1260d) distributions (§3.5)
-        self._iv_5y = RollingZ(1260, p.daily_min, clip=None)
-        self._term_5y = RollingZ(1260, p.daily_min, clip=None)
+        # Physical & macro stress trailing 5y (~1260d) distributions (§3.5).
+        # These four must NOT use ``daily_min``: their window is 1260 sessions, so a 30-session minimum would
+        # label a 6-week sample a "5-year percentile". ``daily_min_5y`` gates them on ~3 years of history.
+        self._iv_5y = RollingZ(1260, p.daily_min_5y, clip=None)
+        self._term_5y = RollingZ(1260, p.daily_min_5y, clip=None)
         self._z_crack = RollingZ(p.daily_window, p.daily_min)
         self._z_lease = RollingZ(p.daily_window, p.daily_min)
-        self._macro_dxy_5y = RollingZ(1260, p.daily_min, clip=None)
-        self._macro_tips_5y = RollingZ(1260, p.daily_min, clip=None)
+        self._macro_dxy_5y = RollingZ(1260, p.daily_min_5y, clip=None)
+        self._macro_tips_5y = RollingZ(1260, p.daily_min_5y, clip=None)
 
         # PIT seasonal norm histories: (obs_date, avail_date, month_key, value)
         self._iv_seasonal_hist: list[tuple[date, date, int, float]] = []

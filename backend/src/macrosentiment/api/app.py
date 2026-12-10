@@ -27,6 +27,9 @@ from macrosentiment.api.schemas import (
     HypothesisToggle,
     NewsItemView,
     OutlookView,
+    ProfilePresetRequest,
+    ProfileUpdateRequest,
+    ProfileWeightsRequest,
     SelectCommodityRequest,
     SpeedRequest,
     StateSnapshot,
@@ -79,6 +82,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     # ---- Read Endpoints -------------------------------------------------------------------
+    @app.get("/health")
     @app.get("/api/health")
     def health(eng: Engine = Depends(get_engine)) -> dict[str, object]:
         return {
@@ -158,6 +162,13 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             raise HTTPException(status_code=404, detail=f"No outlook for {root} yet")
         return view
 
+    @app.get("/api/sentinel")
+    def sentinel_info() -> dict[str, object]:
+        from macrosentiment.sentinel.__main__ import status as sentinel_status
+        from macrosentiment.sentinel.config import SentinelSettings
+
+        return sentinel_status(SentinelSettings.from_env())
+
     guarded = [Depends(require_token)]
 
     @app.post("/api/engine/start", response_model=ActionResult, dependencies=guarded)
@@ -213,6 +224,36 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         except KeyError:
             raise HTTPException(status_code=404, detail=f"Unknown commodity {root}") from None
         return ActionResult(message=f"{root.upper()} {'active' if req.active else 'watch-only'}")
+
+    # ---- Strategy-profile sliders ----------------------------------------------------------
+    @app.post("/api/profile", response_model=ActionResult, dependencies=guarded)
+    def update_profile(req: ProfileUpdateRequest, eng: Engine = Depends(get_engine)) -> ActionResult:
+        updates = req.model_dump(exclude_unset=True)
+        eng.update_profile(updates)
+        parts = ", ".join(f"{k}={'off' if v is None else format(v, 'g')}" for k, v in updates.items())
+        return ActionResult(message=f"{eng.profile.name} profile adjusted: {parts}")
+
+    @app.post("/api/profile/reset", response_model=ActionResult, dependencies=guarded)
+    def reset_profile(eng: Engine = Depends(get_engine)) -> ActionResult:
+        name = eng.reset_profile().name
+        return ActionResult(message=f"{name} profile reset to preset values")
+
+    @app.post("/api/profile/preset", response_model=ActionResult, dependencies=guarded)
+    def set_profile_preset(req: ProfilePresetRequest, eng: Engine = Depends(get_engine)) -> ActionResult:
+        prof = eng.set_profile_preset(req.profile)
+        return ActionResult(message=f"switched strategy profile to {prof.name}")
+
+    @app.post("/api/profile/weights", response_model=ActionResult, dependencies=guarded)
+    def set_profile_weights(req: ProfileWeightsRequest, eng: Engine = Depends(get_engine)) -> ActionResult:
+        weights = eng.set_profile_weights(req.weights, rebalance=req.rebalance, locked=req.locked)
+        total = sum(weights.values())
+        summary = ", ".join(f"{k}={weights[k]:.1f}" for k in ("margin", "risk", "tempo") if k in weights)
+        return ActionResult(message=f"influence weights set: {total:.1f}/100 pts ({summary})")
+
+    @app.post("/api/profile/weights/reset", response_model=ActionResult, dependencies=guarded)
+    def reset_profile_weights(eng: Engine = Depends(get_engine)) -> ActionResult:
+        eng.reset_profile_weights()
+        return ActionResult(message="influence weights reset to the uniform split")
 
     # ---- Streaming WebSocket --------------------------------------------------------------
     @app.websocket("/ws")

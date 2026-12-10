@@ -1,4 +1,4 @@
-"""Strategy profiles (MSA_STRATEGY_PROFILE): balanced identity, ordering, env overrides, shadow ledgers."""
+"""Strategy profiles (MSA_STRATEGY_PROFILE): pinned balanced values, ordering, env overrides, shadow ledgers."""
 
 from __future__ import annotations
 
@@ -48,15 +48,29 @@ def clean_env(monkeypatch):
     return monkeypatch
 
 
-def test_balanced_is_default_and_reproduces_pre_profile_constants(clean_env):
+def test_balanced_is_default_and_pins_loosened_execution_values(clean_env):
     s = Settings.from_env()
     assert s.strategy_profile == "balanced" and s.profile == BAL
     assert Settings().profile == BAL
     assert s.eff_sigma_target == s.sigma_target_ann and s.eff_book_risk_frac == s.book_risk_frac
-    # Pre-profile hard-coded constants: band 0.25, k_stop 3.0, trims 10%/30%, margin 40%/10%, gap 2%, H3 0.70
-    assert (BAL.rebalance_band, BAL.dir_k_stop, BAL.trim_frac, BAL.trim_max_cum) == (0.25, 3.0, 0.10, 0.30)
+    # Loosened execution levels (band 0.25→0.15, H3 0.70→0.60, hold 1 micro from fractional ≥ 0.6) ...
+    assert (BAL.rebalance_band, BAL.h3_min_urgency, BAL.entry_threshold) == (0.15, 0.60, 0.0)
+    assert (BAL.min_lot_frac, BAL.hold_frac) == (0.6, None)
+    # ... while every risk cap keeps its pre-profile value: k_stop 3.0, trims 10%/30%, margin 40%/10%, gap 2%
+    assert (BAL.size_mult, BAL.risk_mult, BAL.tactical_risk_cap_mult) == (1.0, 1.0, 1.0)
+    assert (BAL.dir_k_stop, BAL.trim_frac, BAL.trim_max_cum) == (3.0, 0.10, 0.30)
     assert (BAL.max_margin_frac, BAL.tactical_reserve_frac, BAL.max_gap_loss_frac) == (0.40, 0.10, 0.02)
-    assert (BAL.h3_min_urgency, BAL.entry_threshold, BAL.min_lot_frac, BAL.hold_frac) == (0.70, 0.0, None, None)
+    assert (BAL.tactical_horizon_mult, BAL.tactical_k_stop_mult, BAL.tactical_target_r, BAL.trail_atr_mult) == (
+        1.0,
+        1.0,
+        2.0,
+        1.5,
+    )
+    # Execution triggers stay ordered active looser than balanced looser than patient
+    assert ACT.rebalance_band < BAL.rebalance_band < PAT.rebalance_band
+    assert ACT.h3_min_urgency < BAL.h3_min_urgency < PAT.h3_min_urgency
+    assert ACT.entry_threshold <= BAL.entry_threshold < PAT.entry_threshold == 0.12
+    assert (ACT.min_lot_frac, PAT.min_lot_frac) == (0.6, 0.4)
     # Tactical candidates pass through unchanged under balanced
     for hyp in ("H1", "H3"):
         c = Candidate(hyp, Action.LONG, "CL", "CLF27", "k", "r", "tactical", 1.0, 2.0, 2.0, timedelta(days=3))
@@ -180,7 +194,7 @@ def test_profile_shadow_ledgers_update_and_order():
 
 def test_patient_entry_threshold_blocks_weak_signals():
     suite = ParallelLedgerSuite(starting_equity=250_000.0)
-    _settle(suite, eq_dir=0.15)  # |D| < 0.20 patient threshold
+    _settle(suite, eq_dir=0.10)  # |D| < 0.12 patient threshold
     assert suite.profile_books["patient"].positions.get("CL", 0.0) == 0.0
     assert suite.profile_books["active"].positions.get("CL", 0.0) != 0.0
 
@@ -202,9 +216,10 @@ def test_h3_geopolitical_guard_holds_for_every_profile(monkeypatch):
 
     for p in (ACT, BAL, PAT):
         assert h3.evaluate(ctx("GEOPOLITICAL", 0.99, p.h3_min_urgency)) is None  # conflicts never set direction
-    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, ACT.h3_min_urgency)) is not None
-    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, BAL.h3_min_urgency)) is None
-    assert h3.evaluate(ctx("POLICY_OPEC", 0.75, PAT.h3_min_urgency)) is None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.55, ACT.h3_min_urgency)) is not None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.55, BAL.h3_min_urgency)) is None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, BAL.h3_min_urgency)) is not None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, PAT.h3_min_urgency)) is None
 
 
 def test_profiles_are_frozen_and_complete():
@@ -212,3 +227,30 @@ def test_profiles_are_frozen_and_complete():
         assert dataclasses.is_dataclass(p)
         with pytest.raises(dataclasses.FrozenInstanceError):
             p.size_mult = 9.0  # type: ignore[misc]
+
+
+def test_live_risk_knobs_match_the_spec_and_readme():
+    """Review §8 regression: the shipped risk settings must equal the documented ones.
+
+    The engine was running ``MSA_SIGMA_TARGET=0.90`` / ``MSA_BOOK_RISK_FRAC=0.045`` from the Makefile while the
+    spec, ``Settings`` defaults and README all say 10% / 0.6%. Realised vol came in at 8.18% against a 90% target,
+    i.e. the pilot was not the documented system and failed the spec's own budget-utilisation gate. Guarding the
+    defaults stops the drift recurring; the Makefile is pinned to these values too.
+    """
+    from pathlib import Path
+
+    spec = (Path(__file__).resolve().parents[2] / "macrosentiment_v3.2_commodities.md").read_text()
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    s = Settings.from_env()
+
+    assert s.sigma_target_ann == pytest.approx(0.10), "spec §7.1: sigma* = 10% annualised"
+    assert s.book_risk_frac == pytest.approx(0.006)
+    assert "`MSA_SIGMA_TARGET` | `0.10`" in readme
+    assert "`10%` annualised" in spec
+
+    # The Makefile must not silently override the documented defaults.
+    makefile = (Path(__file__).resolve().parents[2] / "Makefile").read_text()
+    assert "MSA_SIGMA_TARGET:-0.90" not in makefile
+    assert "MSA_BOOK_RISK_FRAC:-0.045" not in makefile
+    assert "MSA_SIGMA_TARGET:-0.10" in makefile
+    assert "MSA_BOOK_RISK_FRAC:-0.006" in makefile

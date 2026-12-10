@@ -20,6 +20,7 @@ def warm_engine(tmp_path_factory):
     s = Settings(
         db_path=d / "g.sqlite3", world_db_path=d / "w.sqlite3", feed="synthetic", active_roots=("CL", "GC"),
         warmup_days=60, autostart=True, sigma_target_ann=0.18, book_risk_frac=0.011, conflicts_enabled=False,
+        starting_equity=250_000.0,
     )  # fmt: skip
     eng = Engine(s, Store(s.db_path), hub=Hub())
     eng.warmup()
