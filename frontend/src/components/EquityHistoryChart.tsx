@@ -57,6 +57,7 @@ import {
   fmtInt,
   fmtNum,
   fmtPrice,
+  fmtQty,
   fmtSigned,
   fmtSignedBps,
   fmtSignedPctDirect,
@@ -68,6 +69,15 @@ import {
 import { useActions } from "../state/actions";
 import { equityStore, useEquityHistory } from "../state/equity";
 import { consoleStore, type BarFeed, type ConsoleView, type TickFeed } from "../state/store";
+import {
+  REALIZED_PNL_TIP,
+  drawdownClass,
+  fmtDrawdown,
+  fmtVsTbill,
+  pnlClass,
+  portfolioMetrics,
+} from "../lib/metrics";
+import { DIR_LONG, DIR_SHORT } from "../lib/labels";
 import { Flash } from "./Flash";
 import { EmptyState } from "./Panel";
 import { ScrollX } from "./ScrollX";
@@ -197,7 +207,7 @@ export function describeFill(f: FillView, tick?: number): FillDescriptor {
   const sideUp = f.side.toUpperCase();
   const reasonLow = f.reason.toLowerCase();
   const isRoll = sideUp === "ROLL" || reasonLow === "roll";
-  const absQty = Math.max(1, Math.abs(f.qty));
+  const absQty = Math.abs(f.qty) || 1;
   if (isRoll) {
     return {
       verb: "ROLL",
@@ -205,10 +215,10 @@ export function describeFill(f: FillView, tick?: number): FillDescriptor {
       isRoll: true,
       isClosing: false,
       absQty,
-      signedQtyLabel: `↻${fmtInt(absQty)}`,
+      signedQtyLabel: `↻${fmtQty(absQty)}`,
       color: INFO,
-      shortText: `ROLL ${fmtInt(absQty)} @ ${fmtPrice(f.price, tick)}`,
-      ticketText: `ROLL ${fmtInt(absQty)} ${f.contract || f.exec_symbol} @ ${fmtPrice(f.price, tick)}`,
+      shortText: `ROLL ${fmtQty(absQty)} @ ${fmtPrice(f.price, tick)}`,
+      ticketText: `ROLL ${fmtQty(absQty)} ${f.contract || f.exec_symbol} @ ${fmtPrice(f.price, tick)}`,
     };
   }
 
@@ -231,7 +241,7 @@ export function describeFill(f: FillView, tick?: number): FillDescriptor {
     verb = "TRIM";
   }
 
-  const signedQtyLabel = `${isBuyOrder ? "+" : "−"}${fmtInt(absQty)}`;
+  const signedQtyLabel = `${isBuyOrder ? "+" : "−"}${fmtQty(absQty)}`;
   const color = isBuyOrder ? POS : NEG;
   const pnlPart =
     isClosing && Math.abs(f.realized_pnl) >= 0.5 ? ` (${fmtSignedUsd(f.realized_pnl, 0)})` : "";
@@ -576,7 +586,7 @@ function buildPriceFillMarkers(
         position: g.lane === "buy" ? "atPriceBottom" : "atPriceTop",
         price: last.fill.price,
         shape: g.lane === "buy" ? "arrowUp" : "arrowDown",
-        color: g.lane === "buy" ? POS : NEG,
+        color: g.lane === "buy" ? DIR_LONG : DIR_SHORT,
         size: 1.15,
         text: combinedText,
       });
@@ -585,7 +595,7 @@ function buildPriceFillMarkers(
         time: g.time,
         position: g.lane === "buy" ? "belowBar" : "aboveBar",
         shape: g.lane === "buy" ? "arrowUp" : "arrowDown",
-        color: g.lane === "buy" ? POS : NEG,
+        color: g.lane === "buy" ? DIR_LONG : DIR_SHORT,
         size: 1.1,
         text: combinedText,
       });
@@ -737,7 +747,9 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
         panes: { separatorColor: C.hair, separatorHoverColor: "#2c384e", enableResize: true },
       },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
-      rightPriceScale: { borderColor: C.hair, scaleMargins: { top: 0.09, bottom: 0.09 } },
+      // entireTextOnly: never draw a half-clipped edge tick label that bleeds into the adjacent pane's
+      // axis gutter (the "46.625" over "10070.00" collision between price and account panes).
+      rightPriceScale: { borderColor: C.hair, scaleMargins: { top: 0.1, bottom: 0.1 }, entireTextOnly: true },
       timeScale: {
         borderColor: C.hair,
         timeVisible: true,
@@ -1020,6 +1032,15 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
       }
       markers = createSeriesMarkers(candle, [], { zOrder: "top" });
     }
+
+    // Each pane owns its own right price scale (v5): generous edge margins + whole-label-only edges
+    // so the bottom tick of the price pane can never overlap the top tick of the account pane.
+    chart.panes().forEach((_, i) => {
+      chart.priceScale("right", i).applyOptions({
+        entireTextOnly: true,
+        scaleMargins: i === 0 ? { top: 0.08, bottom: 0.1 } : { top: 0.16, bottom: 0.14 },
+      });
+    });
 
     const h: Handles = {
       mode,
@@ -1473,15 +1494,15 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
     h.posLines = [];
     for (const p of selectedPositions) {
       const isShort = p.side.toUpperCase() === "SHORT" || p.qty < 0;
-      const qtyAbs = Math.max(1, Math.abs(p.qty));
+      const qtyAbs = Math.abs(p.qty) || 1;
       h.posLines.push(
         targetSeries.createPriceLine({
           price: p.entry_price,
-          color: isShort ? hexA(NEG, 0.9) : POS,
+          color: isShort ? DIR_SHORT : DIR_LONG,
           lineWidth: 1,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: `${isShort ? `SHORT −${qtyAbs}` : `LONG +${qtyAbs}`} ENTRY`,
+          title: `${isShort ? `SHORT −${fmtQty(qtyAbs)}` : `LONG +${fmtQty(qtyAbs)}`} ENTRY`,
         }),
       );
       if (p.stop_price > 0) {
@@ -1656,9 +1677,13 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
       : commodity
         ? commodity.close || commodity.f1
         : null;
-  const equityNow = portfolio?.equity ?? lastTick?.equity ?? lastEqPt?.equity ?? null;
-  const pnl = equityNow !== null ? equityNow - startEq : null;
-  const pnlPct = pnl !== null ? (pnl / startEq) * 100 : null;
+  // Headline KPIs come from the SAME live snapshot helper as the command bar / engine stats / ledgers, so the
+  // cards never differ from the header by a cent or by unit. The separately-fetched equity history is only a
+  // fallback before the first snapshot arrives.
+  const metrics = portfolioMetrics(portfolio);
+  const equityNow = metrics.equity ?? lastTick?.equity ?? lastEqPt?.equity ?? null;
+  const pnl = metrics.totalPnl ?? (equityNow !== null ? equityNow - startEq : null);
+  const pnlPct = metrics.totalRetPct ?? (pnl !== null ? (pnl / startEq) * 100 : null);
   const selectedNetQty = selectedPositions.reduce(
     (acc, p) => acc + (p.side.toUpperCase() === "SHORT" || p.qty < 0 ? -Math.abs(p.qty) : Math.abs(p.qty)),
     0,
@@ -1666,7 +1691,6 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
   const selectedUpnl = selectedPositions.reduce((acc, p) => acc + p.unrealized_pnl, 0);
   const ledgersById = Object.fromEntries((portfolio?.ledgers ?? []).map((l) => [l.id, l]));
   const full = ledgersById.full_v32;
-  const tbill = ledgersById.tbill_cash;
 
   const maxDd = useMemo(() => {
     let peak = -Infinity;
@@ -1678,8 +1702,8 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
     return worst * 100;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eq.seq]);
-  const maxDdPct = full ? -Math.abs(full.max_dd_pct) : maxDd;
-  const vsTbillBps = equityNow !== null && tbill ? ((equityNow - tbill.equity) / startEq) * 10_000 : null;
+  /** Positive magnitude (1.10 = 1.10%); primary ledger first so it matches Engine stats & Ledgers. */
+  const maxDdMag = metrics.maxDdPct ?? Math.abs(maxDd);
   const wins = view.trades.filter((t) => t.net_pnl > 0).length;
   const winRate = view.trades.length ? wins / view.trades.length : null;
   const tradesCount = full?.trades ?? view.trades.length;
@@ -1896,8 +1920,8 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
                   title={`Entry ${fmtPrice(primaryPos.entry_price, commodity?.tick)} · Mark ${fmtPrice(primaryPos.mark_price, commodity?.tick)} · Stop ${fmtPrice(primaryPos.stop_price, commodity?.tick)}`}
                 >
                   {selectedNetQty < 0
-                    ? `▼ SHORT ${fmtInt(Math.abs(selectedNetQty))}`
-                    : `▲ LONG ${fmtInt(Math.abs(selectedNetQty))}`}{" "}
+                    ? `▼ SHORT ${fmtQty(Math.abs(selectedNetQty))}`
+                    : `▲ LONG ${fmtQty(Math.abs(selectedNetQty))}`}{" "}
                   ·{" "}
                   <Flash value={selectedUpnl} epsilon={0.005}>
                     {fmtSignedUsd(selectedUpnl, 2)}
@@ -1969,11 +1993,16 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
                       <span className="eqh-qpill-root mono">{root}</span>
                       <span className="eqh-qpill-name">{friendly}</span>
                       {posAgg ? (
-                        <span className={`eqh-qpill-pos mono ${posAgg.upnl >= -0.005 ? "pos" : "neg"}`}>
-                          {isShort ? `▼${absPos}` : `▲${absPos}`} ·{" "}
-                          <Flash value={posAgg.upnl} epsilon={0.005}>
-                            {fmtSignedUsd(posAgg.upnl, 2)}
-                          </Flash>
+                        <span className="eqh-qpill-pos mono">
+                          <span className="eqh-qpill-dir" data-dir={isShort ? "short" : "long"}>
+                            {isShort ? `▼${absPos}` : `▲${absPos}`}
+                          </span>{" "}
+                          ·{" "}
+                          <span className={pnlClass(posAgg.upnl)}>
+                            <Flash value={posAgg.upnl} epsilon={0.005}>
+                              {fmtSignedUsd(posAgg.upnl, 2)}
+                            </Flash>
+                          </span>
                         </span>
                       ) : fillCount > 0 ? (
                         <span className="eqh-qpill-fills mono">×{fillCount}</span>
@@ -2000,7 +2029,7 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
           </div>
           <div className="eqh-kpi">
             <dt className="kicker">Total P&amp;L</dt>
-            <dd className={`eqh-kpi-val num ${signClass(pnl, 0.005)}`}>
+            <dd className={`eqh-kpi-val num ${pnlClass(pnl)}`}>
               <Flash value={pnl} epsilon={0.005}>
                 {fmtSignedUsd(pnl, 2)}
               </Flash>
@@ -2016,43 +2045,42 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
             </dd>
           </div>
           <div className="eqh-kpi">
-            <dt className="kicker">Realized / Open</dt>
+            <dt className="kicker">
+              <Tip tip={`${REALIZED_PNL_TIP} Open = unrealized P&L of current positions.`}>Realized / Open</Tip>
+            </dt>
             <dd className="eqh-kpi-val num">
-              <Flash
-                value={portfolio?.realized_pnl}
-                epsilon={0.005}
-                className={signClass(portfolio?.realized_pnl, 0.005)}
-              >
-                {fmtSignedUsd(portfolio?.realized_pnl, 2)}
-              </Flash>
+              <span title={REALIZED_PNL_TIP}>
+                <Flash value={metrics.realizedPnl} epsilon={0.005} className={pnlClass(metrics.realizedPnl)}>
+                  {fmtSignedUsd(metrics.realizedPnl, 2)}
+                </Flash>
+              </span>
               <span className="eqh-kpi-sep">/</span>
-              <Flash
-                value={portfolio?.unrealized_pnl}
-                epsilon={0.005}
-                className={signClass(portfolio?.unrealized_pnl, 0.005)}
-              >
-                {fmtSignedUsd(portfolio?.unrealized_pnl, 2)}
+              <Flash value={portfolio ? metrics.openUpnl : null} epsilon={0.005} className={pnlClass(portfolio ? metrics.openUpnl : null)}>
+                {fmtSignedUsd(portfolio ? metrics.openUpnl : null, 2)}
               </Flash>
             </dd>
           </div>
           <div className="eqh-kpi">
             <dt className="kicker">Max drawdown</dt>
-            <dd className={`eqh-kpi-val num ${maxDdPct < -0.005 ? "neg" : "muted"}`}>
-              <Flash value={maxDdPct} epsilon={0.001}>
-                {`${fmtNum(maxDdPct, 2)}%`}
+            <dd className={`eqh-kpi-val num ${drawdownClass(maxDdMag)}`}>
+              <Flash value={maxDdMag} epsilon={0.001}>
+                {fmtDrawdown(maxDdMag)}
               </Flash>
             </dd>
           </div>
           <div className="eqh-kpi">
             <dt className="kicker">
-              <Tip tip="Account value minus the 100% T-Bill cash twin, in basis points of starting capital">
+              <Tip tip="Account value minus the 100% T-Bill cash twin ($), with the same gap in basis points of starting capital">
                 vs T-Bill cash
               </Tip>
             </dt>
-            <dd className={`eqh-kpi-val num ${signClass(vsTbillBps, 0.05)}`}>
-              <Flash value={vsTbillBps} epsilon={0.01}>
-                {fmtSignedBps(vsTbillBps, 1)}
+            <dd className={`eqh-kpi-val num ${pnlClass(metrics.vsTbillUsd)}`}>
+              <Flash value={metrics.vsTbillUsd} epsilon={0.005}>
+                {fmtVsTbill(metrics.vsTbillUsd, null)}
               </Flash>
+              {metrics.vsTbillBps !== null ? (
+                <span className="eqh-kpi-sub">{fmtSignedBps(metrics.vsTbillBps, 1)}</span>
+              ) : null}
             </dd>
           </div>
           <div className="eqh-kpi">

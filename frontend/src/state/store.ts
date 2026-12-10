@@ -51,6 +51,8 @@ export interface ConsoleView {
   syncing: boolean;
   switchingRoot: boolean;
   syncError: string | null;
+  /** `performance.now()` of the last stream message (0 = none yet). Drives the STALE / OFFLINE badge. */
+  lastMsgAt: number;
 }
 
 const tradeKey = (t: TradeView) => t.id || `${t.entry_ts}|${t.exit_ts}|${t.root}|${t.qty}|${t.side}`;
@@ -73,7 +75,7 @@ function synthesizeFallbackFills(trades: readonly TradeView[], positions: readon
   let seq = 1;
   for (const t of trades) {
     const isLong = t.side.toUpperCase() !== "SHORT" && t.qty >= 0;
-    const absQ = Math.max(1, Math.abs(t.qty));
+    const absQ = Math.abs(t.qty) || 1;
     const entryQ = isLong ? absQ : -absQ;
     out.push({
       id: seq++,
@@ -112,7 +114,7 @@ function synthesizeFallbackFills(trades: readonly TradeView[], positions: readon
   }
   for (const p of positions) {
     const isShort = p.side.toUpperCase() === "SHORT" || p.qty < 0;
-    const absQ = Math.max(1, Math.abs(p.qty));
+    const absQ = Math.abs(p.qty) || 1;
     const signedQ = isShort ? -absQ : absQ;
     out.push({
       id: seq++,
@@ -153,6 +155,7 @@ class ConsoleStore {
     syncing: false,
     switchingRoot: false,
     syncError: null,
+    lastMsgAt: 0,
   };
   private bars: BarPoint[] = [];
   private lastTime = 0;
@@ -298,6 +301,8 @@ class ConsoleStore {
 
   // ---- stream handling ---------------------------------------------------------------
   private onMessage(msg: ServerMessage): void {
+    // Liveness stamp rides along with the commit each message already triggers (no extra render).
+    this.view = { ...this.view, lastMsgAt: performance.now() };
     if (msg.type === "hello") {
       const serverRoot = msg.state.engine.selected_root || "CL";
       let root = this.helloSeen ? this.view.selectedRoot : serverRoot;

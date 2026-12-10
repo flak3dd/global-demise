@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { CommoditySnapshot, PositionView, RollView, TradeView } from "../api/types";
 import {
@@ -14,12 +14,16 @@ import {
   fmtInt,
   fmtPct,
   fmtPrice,
+  fmtQty,
   fmtSigned,
   fmtSignedPctDirect,
+  fmtSignedQty,
   fmtSignedUsd,
   fmtUsd,
   signClass,
 } from "../lib/format";
+import { REALIZED_PNL_TIP, netPositions, netQtyByRoot, pnlClass, type NetPosition } from "../lib/metrics";
+import { heldVsTarget, legsBreakdown, netSideLabel, useDisclosureSet } from "../lib/tables";
 import { useActions } from "../state/actions";
 import { consoleStore, type ConsoleView } from "../state/store";
 import { Flash } from "./Flash";
@@ -29,6 +33,187 @@ import { ScrollX } from "./ScrollX";
 const MAX_ROWS = 100;
 type FilterKey = "ALL" | "OPEN" | string;
 
+function PositionLegRow({
+  p,
+  commodities,
+  leg,
+}: {
+  p: PositionView;
+  commodities: Record<string, CommoditySnapshot>;
+  /** Rendered as one leg under a multi-leg market roll-up. */
+  leg?: { index: number; of: number };
+}) {
+  const comm = commodities[p.root];
+  const tick = comm?.tick;
+  const friendly = SHORT_COMMODITY_NAME[p.root] ?? comm?.name ?? p.root;
+  const isShort = p.side.toUpperCase() === "SHORT" || p.qty < 0;
+  const qtyAbs = Math.abs(p.qty);
+  const pnlPos = p.unrealized_pnl >= -0.005;
+  const sidePill = (
+    <span className={`dir-pill ${isShort ? "dir-pill-short" : "dir-pill-long"}`}>{isShort ? "▼ SHORT" : "▲ LONG"}</span>
+  );
+
+  return (
+    <tr
+      className={`row-click blotter-row-open${leg ? " rt-leg" : ""}`}
+      data-side={isShort ? "short" : "long"}
+      onClick={() => void consoleStore.selectRoot(p.root)}
+    >
+      <th scope="row" className="rt-title">
+        {leg ? (
+          <span className="rt-leg-tag mono" title={`Leg ${leg.index} of ${leg.of} in ${friendly}`}>
+            ↳ Leg {leg.index}/{leg.of}
+          </span>
+        ) : (
+          <span className="blotter-market-name">{friendly}</span>
+        )}{" "}
+        <span className="mono muted">
+          {p.exec_symbol} · {p.contract}
+        </span>
+        <span className="rt-m-only">{sidePill}</span>
+      </th>
+      <td className="rt-hide-m" data-label="Direction">
+        {sidePill}
+      </td>
+      <td className="num r" data-label="Contracts">
+        <b>{fmtQty(qtyAbs)}</b>
+      </td>
+      <td data-label="Strategy">
+        <span className="reason-tag">{humanizeSleeve(p.sleeve, p.hypothesis)}</span>
+      </td>
+      <td className="num r" data-label="Entry">
+        {fmtPrice(p.entry_price, tick)}
+      </td>
+      <td className="num r" data-label="Current">
+        <Flash value={p.mark_price} className="text-strong">
+          {fmtPrice(p.mark_price, tick)}
+        </Flash>
+      </td>
+      <td className="num r" data-label="Stop-loss">
+        {fmtPrice(p.stop_price, tick)}
+      </td>
+      <td className="num r" data-label="Exposure">
+        <Flash value={p.notional_usd} epsilon={0.5}>
+          {fmtUsd(p.notional_usd, 0)}
+        </Flash>
+      </td>
+      <td className="num r muted" data-label="Open risk">
+        <Flash value={p.open_stop_risk_usd} epsilon={0.005}>
+          {fmtUsd(p.open_stop_risk_usd, 2)}
+        </Flash>
+      </td>
+      <td className="r rt-end" data-label="uPnL">
+        <span className={`pnl-pill num ${pnlPos ? "pnl-pill-pos" : "pnl-pill-neg"}`}>
+          <Flash value={p.unrealized_pnl} epsilon={0.005}>
+            {fmtSignedUsd(p.unrealized_pnl, 2)}
+          </Flash>
+        </span>
+      </td>
+    </tr>
+  );
+}
+
+/** Market roll-up row: NET direction/contracts across legs, summed exposure, risk and uPnL. */
+function NetSummaryRow({
+  n,
+  commodities,
+  expanded,
+  onToggle,
+}: {
+  n: NetPosition;
+  commodities: Record<string, CommoditySnapshot>;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const comm = commodities[n.root];
+  const tick = comm?.tick;
+  const friendly = SHORT_COMMODITY_NAME[n.root] ?? comm?.name ?? n.root;
+  const sameContract = n.legs.every((l) => l.contract === n.legs[0]!.contract);
+  const mark = sameContract ? n.legs[0]!.mark_price : null;
+  const pnlPos = n.upnl >= -0.005;
+  const breakdown = legsBreakdown(n);
+  const sleeves = [...new Set(n.legs.map((l) => humanizeSleeve(l.sleeve, l.hypothesis)))];
+  const sidePill =
+    n.side === "FLAT" ? (
+      <span className="dir-pill dir-pill-flat">FLAT</span>
+    ) : (
+      <span className={`dir-pill ${n.side === "SHORT" ? "dir-pill-short" : "dir-pill-long"}`}>
+        {n.side === "SHORT" ? "▼ SHORT" : "▲ LONG"}
+      </span>
+    );
+
+  return (
+    <tr
+      className="row-click blotter-row-open rt-net"
+      data-side={n.side.toLowerCase()}
+      onClick={() => void consoleStore.selectRoot(n.root)}
+    >
+      <th scope="row" className="rt-title">
+        <span className="blotter-market-name">{friendly}</span>{" "}
+        <span className="mono muted">{n.exec_symbol} · net</span>
+        <span className="rt-m-only">{sidePill}</span>
+        <button
+          type="button"
+          className="legs-toggle"
+          aria-expanded={expanded}
+          title={breakdown}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle();
+          }}
+        >
+          {n.legs.length} legs <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+        </button>
+      </th>
+      <td className="rt-hide-m" data-label="Direction">
+        {sidePill}
+      </td>
+      <td className="num r" data-label="Net contracts" title={breakdown}>
+        <b>{fmtQty(Math.abs(n.netQty))}</b>
+      </td>
+      <td data-label="Strategy">
+        <span className="reason-tag" title={sleeves.join(" · ")}>
+          {sleeves.length === 1 ? sleeves[0] : `${sleeves.length} strategies`}
+        </span>
+      </td>
+      <td className="num r muted" data-label="Entry" title="Entry differs per leg — expand legs">
+        per leg
+      </td>
+      <td className="num r" data-label="Current">
+        {mark !== null ? (
+          <Flash value={mark} className="text-strong">
+            {fmtPrice(mark, tick)}
+          </Flash>
+        ) : (
+          <span className="muted" title="Legs are in different contract months">
+            per leg
+          </span>
+        )}
+      </td>
+      <td className="num r muted" data-label="Stop-loss" title="Stops are set per leg — expand legs">
+        per leg
+      </td>
+      <td className="num r" data-label="Gross exposure" title="Gross exposure summed across legs">
+        <Flash value={n.notional} epsilon={0.5}>
+          {fmtUsd(n.notional, 0)}
+        </Flash>
+      </td>
+      <td className="num r muted" data-label="Open risk">
+        <Flash value={n.stopRisk} epsilon={0.005}>
+          {fmtUsd(n.stopRisk, 2)}
+        </Flash>
+      </td>
+      <td className="r rt-end" data-label="Net uPnL">
+        <span className={`pnl-pill num ${pnlPos ? "pnl-pill-pos" : "pnl-pill-neg"}`}>
+          <Flash value={n.upnl} epsilon={0.005}>
+            {fmtSignedUsd(n.upnl, 2)}
+          </Flash>
+        </span>
+      </td>
+    </tr>
+  );
+}
+
 function OpenPositionsTable({
   positions,
   commodities,
@@ -36,9 +221,12 @@ function OpenPositionsTable({
   positions: readonly PositionView[];
   commodities: Record<string, CommoditySnapshot>;
 }) {
+  const nets = useMemo(() => netPositions(positions), [positions]);
+  // Detailed Positions view: legs shown by default, grouped under their market's NET row.
+  const legs = useDisclosureSet(true);
   return (
     <ScrollX className="table-scroll" label="Open futures positions">
-      <table className="table blotter-table">
+      <table className="table blotter-table rt-cards">
         <thead>
           <tr>
             <th scope="col">Market</th>
@@ -68,65 +256,30 @@ function OpenPositionsTable({
           </tr>
         </thead>
         <tbody>
-          {positions.map((p) => {
-            const comm = commodities[p.root];
-            const tick = comm?.tick;
-            const friendly = SHORT_COMMODITY_NAME[p.root] ?? comm?.name ?? p.root;
-            const isShort = p.side.toUpperCase() === "SHORT" || p.qty < 0;
-            const qtyAbs = Math.abs(p.qty);
-            const pnlPos = p.unrealized_pnl >= -0.005;
-
-            return (
-              <tr
-                key={p.id}
-                className="row-click blotter-row-open"
-                data-side={isShort ? "short" : "long"}
-                onClick={() => void consoleStore.selectRoot(p.root)}
-              >
-                <th scope="row">
-                  <span className="blotter-market-name">{friendly}</span>{" "}
-                  <span className="mono muted">
-                    {p.exec_symbol} · {p.contract}
-                  </span>
-                </th>
-                <td>
-                  <span className={`dir-pill ${isShort ? "dir-pill-short" : "dir-pill-long"}`}>
-                    {isShort ? "▼ SHORT" : "▲ LONG"}
-                  </span>
-                </td>
-                <td className="num r">
-                  <b>{fmtInt(qtyAbs)}</b>
-                </td>
-                <td>
-                  <span className="reason-tag">{humanizeSleeve(p.sleeve, p.hypothesis)}</span>
-                </td>
-                <td className="num r">{fmtPrice(p.entry_price, tick)}</td>
-                <td className="num r">
-                  <Flash value={p.mark_price} className="text-strong">
-                    {fmtPrice(p.mark_price, tick)}
-                  </Flash>
-                </td>
-                <td className="num r">{fmtPrice(p.stop_price, tick)}</td>
-                <td className="num r">
-                  <Flash value={p.notional_usd} epsilon={0.5}>
-                    {fmtUsd(p.notional_usd, 0)}
-                  </Flash>
-                </td>
-                <td className="num r muted">
-                  <Flash value={p.open_stop_risk_usd} epsilon={0.005}>
-                    {fmtUsd(p.open_stop_risk_usd, 2)}
-                  </Flash>
-                </td>
-                <td className="r">
-                  <span className={`pnl-pill num ${pnlPos ? "pnl-pill-pos" : "pnl-pill-neg"}`}>
-                    <Flash value={p.unrealized_pnl} epsilon={0.005}>
-                      {fmtSignedUsd(p.unrealized_pnl, 2)}
-                    </Flash>
-                  </span>
-                </td>
-              </tr>
-            );
-          })}
+          {nets.map((n) =>
+            n.legs.length === 1 ? (
+              <PositionLegRow key={n.legs[0]!.id} p={n.legs[0]!} commodities={commodities} />
+            ) : (
+              <Fragment key={`net-${n.root}`}>
+                <NetSummaryRow
+                  n={n}
+                  commodities={commodities}
+                  expanded={legs.isOpen(n.root)}
+                  onToggle={() => legs.toggle(n.root)}
+                />
+                {legs.isOpen(n.root)
+                  ? n.legs.map((p, i) => (
+                      <PositionLegRow
+                        key={p.id}
+                        p={p}
+                        commodities={commodities}
+                        leg={{ index: i + 1, of: n.legs.length }}
+                      />
+                    ))
+                  : null}
+              </Fragment>
+            ),
+          )}
         </tbody>
       </table>
     </ScrollX>
@@ -145,16 +298,13 @@ function TargetVsHeldTable({
   offline: boolean;
 }) {
   const { run, busy } = useActions();
-  const qtyByRoot: Record<string, number> = {};
-  for (const p of positions) {
-    const signed = p.side.toUpperCase() === "SHORT" || p.qty < 0 ? -Math.abs(p.qty) : Math.abs(p.qty);
-    qtyByRoot[p.root] = (qtyByRoot[p.root] ?? 0) + signed;
-  }
+  // Signed NET held contracts per market (all legs summed) — the single number compared with target.
+  const netByRoot = netQtyByRoot(positions);
 
   const rows = UNIVERSE_ORDER.map((r) => commodities[r])
     .filter((c): c is CommoditySnapshot => Boolean(c))
     .filter((c) => {
-      const held = qtyByRoot[c.root] ?? c.held_contracts;
+      const held = netByRoot[c.root] ?? 0;
       if (filter === "ALL") return true;
       if (filter === "OPEN") return held !== 0;
       return c.root === filter;
@@ -162,7 +312,7 @@ function TargetVsHeldTable({
 
   return (
     <ScrollX className="table-scroll" label="Target vs held contracts across markets">
-      <table className="table blotter-table">
+      <table className="table blotter-table rt-cards">
         <thead>
           <tr>
             <th scope="col">Market</th>
@@ -177,7 +327,7 @@ function TargetVsHeldTable({
             <th scope="col" className="r">
               Target Whole Lots
             </th>
-            <th scope="col">Currently Held</th>
+            <th scope="col">Net Held vs Target</th>
             <th scope="col">Why / Sizing Note</th>
           </tr>
         </thead>
@@ -185,7 +335,7 @@ function TargetVsHeldTable({
           {rows.map((c) => {
             const friendly = SHORT_COMMODITY_NAME[c.root] ?? c.name;
             const sig = signalSummary(c.direction);
-            const held = qtyByRoot[c.root] ?? c.held_contracts;
+            const held = netByRoot[c.root] ?? 0;
             const px = c.close || c.f1;
             const busyKey = `comm:${c.root}`;
             const note = humanizeBindingCap(
@@ -194,9 +344,10 @@ function TargetVsHeldTable({
               c.fractional_target,
               held,
             );
+            const vs = heldVsTarget(held, c.target_contracts);
             return (
               <tr key={c.root}>
-                <th scope="row">
+                <th scope="row" className="rt-title">
                   <button
                     type="button"
                     className="market-row-btn"
@@ -208,7 +359,7 @@ function TargetVsHeldTable({
                     </span>
                   </button>
                 </th>
-                <td className="num r">
+                <td className="num r rt-end" data-label="Live price">
                   <Flash value={px} className="text-strong">
                     {fmtPrice(px, c.tick)}
                   </Flash>{" "}
@@ -216,7 +367,7 @@ function TargetVsHeldTable({
                     {fmtSignedPctDirect(c.change_pct, 2)}
                   </Flash>
                 </td>
-                <td>
+                <td data-label="Mode">
                   <button
                     type="button"
                     className={`mode-pill ${c.active_trading ? "mode-pill-on" : "mode-pill-off"}`}
@@ -234,27 +385,38 @@ function TargetVsHeldTable({
                     {c.active_trading ? "Trading" : "Watch"}
                   </button>
                 </td>
-                <td>
+                <td data-label="Signal">
                   <span className={`sig-text ${sig.cls}`}>{sig.label}</span>
                 </td>
-                <td className={`num r ${Math.abs(c.fractional_target) >= 0.05 ? sig.cls : "muted"}`}>
+                <td
+                  className={`num r ${Math.abs(c.fractional_target) >= 0.05 ? sig.cls : "muted"}`}
+                  data-label="Ideal size"
+                >
                   <Flash value={c.fractional_target} epsilon={0.001}>
                     {`${fmtSigned(c.fractional_target, 2)} ${c.exec_symbol}`}
                   </Flash>
                 </td>
-                <td className="num r">
-                  {fmtSigned(c.target_contracts, 0)} {c.exec_symbol}
+                <td className="num r" data-label="Target lots">
+                  {fmtSignedQty(c.target_contracts)} {c.exec_symbol}
                 </td>
-                <td>
+                <td data-label="Net held vs target">
                   {held !== 0 ? (
                     <span className={`dir-pill ${held > 0 ? "dir-pill-long" : "dir-pill-short"}`}>
-                      {held > 0 ? `▲ LONG ${fmtInt(held)}` : `▼ SHORT ${fmtInt(Math.abs(held))}`}
+                      {netSideLabel(held)}
                     </span>
                   ) : (
                     <span className="muted">Flat (0)</span>
-                  )}
+                  )}{" "}
+                  <span
+                    className={`held-vs-target mono ${vs.atTarget ? "muted" : "held-vs-target-off"}`}
+                    title={`Net held ${fmtSignedQty(held)} vs target ${fmtSignedQty(c.target_contracts)}`}
+                  >
+                    {vs.text}
+                  </span>
                 </td>
-                <td className="muted">{note}</td>
+                <td className="muted rt-wide" data-label="Why / sizing note">
+                  {note}
+                </td>
               </tr>
             );
           })}
@@ -292,7 +454,7 @@ function ClosedTradesTable({
 
   return (
     <ScrollX className="table-scroll table-scroll-closed" label="Closed futures trades">
-      <table className="table blotter-table">
+      <table className="table blotter-table rt-cards">
         <thead>
           <tr>
             <th scope="col">Closed Time (ET)</th>
@@ -332,35 +494,46 @@ function ClosedTradesTable({
                 className="row-click"
                 onClick={() => void consoleStore.selectRoot(t.root)}
               >
-                <td className="num muted">{fmtEtStamp(t.exit_ts)} ET</td>
-                <th scope="row">
+                <td className="num muted" data-label="Closed (ET)">
+                  {fmtEtStamp(t.exit_ts)} ET
+                </td>
+                <th scope="row" className="rt-title">
                   <span className="blotter-market-name">{friendly}</span>{" "}
                   <span className="mono muted">
                     {t.exec_symbol} · {t.contract}
                   </span>
+                  <span className="rt-m-only">
+                    <span className={`dir-pill ${isShort ? "dir-pill-short" : "dir-pill-long"}`}>
+                      {isShort ? "▼ SHORT" : "▲ LONG"}
+                    </span>
+                  </span>
                 </th>
-                <td>
+                <td className="rt-hide-m" data-label="Direction">
                   <span className={`dir-pill ${isShort ? "dir-pill-short" : "dir-pill-long"}`}>
                     {isShort ? "▼ SHORT" : "▲ LONG"}
                   </span>
                 </td>
-                <td className="num r">{fmtInt(qtyAbs)}</td>
-                <td>
+                <td className="num r" data-label="Contracts">
+                  {fmtQty(qtyAbs)}
+                </td>
+                <td data-label="Strategy">
                   <span className="reason-tag">{humanizeSleeve(t.sleeve, t.hypothesis)}</span>
                 </td>
-                <td className="num r">
+                <td className="num r" data-label="Entry → exit">
                   {fmtPrice(t.entry_price, tick)} → {fmtPrice(t.exit_price, tick)}
                 </td>
-                <td className={`num r ${signClass(t.gross_pnl, 0.005)}`}>
+                <td className={`num r ${signClass(t.gross_pnl, 0.005)}`} data-label="Gross P&L">
                   {fmtSignedUsd(t.gross_pnl, 2)}
                 </td>
-                <td className="num r muted">{fmtUsd(t.fees, 2)}</td>
-                <td className="r">
+                <td className="num r muted" data-label="Fees">
+                  {fmtUsd(t.fees, 2)}
+                </td>
+                <td className="r rt-end" data-label="Net P&L">
                   <span className={`pnl-pill num ${pnlPos ? "pnl-pill-pos" : "pnl-pill-neg"}`}>
                     {fmtSignedUsd(t.net_pnl, 2)}
                   </span>
                 </td>
-                <td>
+                <td data-label="Reason">
                   <span className="reason-tag">{humanizeExitReason(t.exit_reason)}</span>
                 </td>
               </tr>
@@ -401,7 +574,7 @@ function CalendarRollsTable({
 
   return (
     <ScrollX className="table-scroll table-scroll-closed" label="Contract rolls">
-      <table className="table blotter-table">
+      <table className="table blotter-table rt-cards">
         <thead>
           <tr>
             <th scope="col">Time (ET)</th>
@@ -432,22 +605,28 @@ function CalendarRollsTable({
                 className="row-click"
                 onClick={() => void consoleStore.selectRoot(r.root)}
               >
-                <td className="num muted">{fmtEtStamp(r.ts)} ET</td>
-                <th scope="row">
+                <td className="num muted" data-label="Time (ET)">
+                  {fmtEtStamp(r.ts)} ET
+                </td>
+                <th scope="row" className="rt-title">
                   <span className="blotter-market-name">{friendly}</span>{" "}
                   <span className="mono muted">{r.exec_symbol}</span>
                 </th>
-                <td className="mono">
+                <td className="mono" data-label="Contract roll">
                   {r.from_contract} → <b>{r.to_contract}</b>
                 </td>
-                <td className="num r">{fmtInt(r.qty)}</td>
-                <td className="num r">
+                <td className="num r" data-label="Contracts">
+                  {fmtQty(r.qty)}
+                </td>
+                <td className="num r" data-label="Near exit → far entry">
                   {fmtPrice(r.near_exit_price, tick)} → {fmtPrice(r.far_entry_price, tick)}
                 </td>
-                <td className={`num r ${signClass(r.realized_pnl, 0.005)}`}>
+                <td className={`num r rt-end ${signClass(r.realized_pnl, 0.005)}`} data-label="Realized P&L">
                   {fmtSignedUsd(r.realized_pnl, 2)}
                 </td>
-                <td className="num r muted">{fmtUsd(r.roll_cost_usd, 2)}</td>
+                <td className="num r muted" data-label="Roll cost">
+                  {fmtUsd(r.roll_cost_usd, 2)}
+                </td>
               </tr>
             );
           })}
@@ -516,6 +695,9 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
   const netClosedPnl = allTrades.reduce((acc, t) => acc + t.net_pnl, 0);
   const activeRoots = snap.engine.active_roots;
   const marginUtil = portfolio.equity > 0 ? portfolio.initial_margin_used / portfolio.equity : 0;
+  const nets = netPositions(allPositions);
+  const netByRoot = netQtyByRoot(allPositions);
+  const legCount = allPositions.length;
 
   const filterLabel =
     effectiveFilter === "ALL"
@@ -531,8 +713,16 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
         <div className="pos-kpi">
           <span className="pos-kpi-label">Open Positions</span>
           <div className="pos-kpi-main">
-            <strong className="pos-kpi-val num">
-              {allPositions.length} {allPositions.length === 1 ? "Contract Set" : "Open"}
+            <strong
+              className="pos-kpi-val num"
+              title={
+                legCount > nets.length
+                  ? `${nets.length} markets net · ${legCount} legs (some markets hold more than one leg)`
+                  : undefined
+              }
+            >
+              {nets.length} {nets.length === 1 ? "Market" : "Markets"}
+              {legCount > nets.length ? <span className="pos-kpi-legs"> · {legCount} legs</span> : null}
             </strong>
             <span className={`pos-kpi-badge num ${signClass(portfolio.unrealized_pnl, 0.005)}`}>
               <Flash value={portfolio.unrealized_pnl} epsilon={0.005}>
@@ -553,12 +743,21 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
           <span className="pos-kpi-label">Closed Trades</span>
           <div className="pos-kpi-main">
             <strong className="pos-kpi-val num">{fmtInt(allTrades.length)} Trades</strong>
-            <span className={`pos-kpi-badge num ${signClass(netClosedPnl, 0.01)}`}>
+            <span
+              className={`pos-kpi-badge num ${pnlClass(netClosedPnl)}`}
+              title="Closed-trade net P&L (after fees & slippage). Excludes roll P&L and T-bill interest."
+            >
               {fmtSignedUsd(netClosedPnl, 2)}
             </span>
           </div>
           <span className="pos-kpi-sub num">
             {winRate !== null ? `Win rate ${fmtPct(winRate, 0)} (${wins}/${allTrades.length})` : "No closed trades yet"}
+            {" · "}
+            <span className="pos-kpi-realized" title={REALIZED_PNL_TIP}>
+              Realized{" "}
+              <span className={pnlClass(portfolio.realized_pnl)}>{fmtSignedUsd(portfolio.realized_pnl, 2)}</span>
+              <span aria-hidden="true"> ⓘ</span>
+            </span>
           </span>
         </div>
 
@@ -572,7 +771,10 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
               </Flash>
             </span>
           </div>
-          <span className="pos-kpi-sub mono">
+          <span
+            className="pos-kpi-sub mono"
+            title={activeRoots.length > 0 ? activeRoots.join(", ") : "All 8 set to Watch"}
+          >
             {activeRoots.length > 0 ? activeRoots.join(", ") : "All 8 set to Watch"}
           </span>
         </div>
@@ -585,7 +787,7 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
               {fmtUsd(portfolio.cumulative_roll_costs, 0)} cost
             </span>
           </div>
-          <span className="pos-kpi-sub num pos">
+          <span className="pos-kpi-sub num pos" title="T-bill interest earned on idle cash (included in realized P&L)">
             +{fmtUsd(portfolio.cumulative_tbill_interest, 0)} T-Bill cash yield
           </span>
         </div>
@@ -614,7 +816,8 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
             </button>
           ) : null}
           {UNIVERSE_ORDER.map((r) => {
-            const held = snap.commodities[r]?.held_contracts ?? 0;
+            // NET held across legs (same number as the rail chips and the sizing table).
+            const held = netByRoot[r] ?? 0;
             return (
               <button
                 key={r}
@@ -623,13 +826,15 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
                 aria-pressed={effectiveFilter === r}
                 data-has-pos={held !== 0 || undefined}
                 onClick={() => setFilter(r)}
-                title={SHORT_COMMODITY_NAME[r] ?? r}
+                title={
+                  held !== 0
+                    ? `${SHORT_COMMODITY_NAME[r] ?? r} · net ${held > 0 ? "long" : "short"} ${fmtQty(Math.abs(held))}`
+                    : SHORT_COMMODITY_NAME[r] ?? r
+                }
               >
                 {r}
                 {held !== 0 ? (
-                  <span className={held > 0 ? "pos" : "neg"}>
-                    {held > 0 ? `+${held}` : held}
-                  </span>
+                  <span className={held > 0 ? "dir-txt-long" : "dir-txt-short"}>{fmtSignedQty(held)}</span>
                 ) : null}
               </button>
             );

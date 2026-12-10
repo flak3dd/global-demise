@@ -5,6 +5,53 @@ import { shortName } from "../../lib/geo";
 
 const pct = (v: number, lo: number, hi: number) => ((clamp(v, lo, hi) - lo) / (hi - lo)) * 100;
 
+/** Labels closer than this (percent of track width) are staggered onto a second row. */
+const TICK_MIN_GAP_PCT = 30;
+
+interface Tick {
+  key: string;
+  label: string;
+  title: string;
+  /** Position along the track, 0–100. */
+  at: number;
+}
+
+/**
+ * Threshold labels under a track with collision avoidance: ticks closer than TICK_MIN_GAP_PCT
+ * alternate between two rows, and labels near the ends are anchored inward so they never clip.
+ */
+function ThresholdTicks({ ticks }: { ticks: readonly Tick[] }) {
+  const sorted = [...ticks].sort((a, b) => a.at - b.at);
+  const rows: number[] = [];
+  let lastAtRow0 = -Infinity;
+  let lastAtRow1 = -Infinity;
+  for (const t of sorted) {
+    if (t.at - lastAtRow0 >= TICK_MIN_GAP_PCT) {
+      rows.push(0);
+      lastAtRow0 = t.at;
+    } else {
+      rows.push(t.at - lastAtRow1 >= TICK_MIN_GAP_PCT ? 1 : rows.length % 2);
+      lastAtRow1 = t.at;
+    }
+  }
+  const stacked = rows.some((r) => r === 1);
+  return (
+    <div className="sscale-ticks mono muted" data-stacked={stacked ? "true" : undefined}>
+      {sorted.map((t, i) => (
+        <span
+          key={t.key}
+          title={t.title}
+          data-row={rows[i]}
+          data-edge={t.at < 10 ? "start" : t.at > 90 ? "end" : undefined}
+          style={{ left: `${t.at}%` }}
+        >
+          {t.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** Calm → Anxiety → Panic fear scale (F̃ vs market cutoffs), G̃ euphoria scale, and live conflict pressure. */
 export function SentimentScale({
   c,
@@ -82,10 +129,12 @@ export function SentimentScale({
         </div>
         <span className="num sscale-val">{fmtSigned(c.f_tilde, 2)}</span>
       </div>
-      <div className="sscale-ticks mono muted" aria-hidden="true">
-        <span style={{ left: `${pct(anx, lo, hi)}%` }}>anx {anx.toFixed(2)}</span>
-        <span style={{ left: `${pct(pan, lo, hi)}%` }}>panic {pan.toFixed(2)}</span>
-      </div>
+      <ThresholdTicks
+        ticks={[
+          { key: "anx", label: `anx ${anx.toFixed(2)}`, title: `Anxiety entry threshold F̃ ≥ ${anx.toFixed(2)}`, at: pct(anx, lo, hi) },
+          { key: "pan", label: `panic ${pan.toFixed(2)}`, title: `Panic entry threshold F̃ ≥ ${pan.toFixed(2)}`, at: pct(pan, lo, hi) },
+        ]}
+      />
 
       <div className="sscale-row">
         <span className="sscale-lbl mono">Greed G̃</span>

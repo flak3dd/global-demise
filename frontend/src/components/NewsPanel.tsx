@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { ClusterView, NewsItemView } from "../api/types";
 import { INFO, NEG, POS, REGIME_COLOR, SHORT_COMMODITY_NAME, channelMeta, hexA } from "../lib/domain";
 import { clamp, fmtEtStamp, fmtNum } from "../lib/format";
+import { isInternalClusterId } from "../lib/metrics";
 import { consoleStore, type ConsoleView } from "../state/store";
 import { EmptyState, Panel, Skeleton } from "./Panel";
 
@@ -56,8 +57,23 @@ function UrgencyMeter({ u }: { u: number }) {
   );
 }
 
-function HeadlineItem({ item, selectedRoot }: { item: NewsItemView; selectedRoot: string }) {
+/** Operator-facing story reference: internal ids (`nc-0003`) only ever appear inside a tooltip. */
+function clusterTip(id: string, size: number): string {
+  const n = size > 1 ? `${size} related headlines` : size === 1 ? "single headline" : "headlines no longer in the live buffer";
+  return isInternalClusterId(id) ? `Story cluster ${id} · ${n}` : `${id} · ${n}`;
+}
+
+function HeadlineItem({
+  item,
+  selectedRoot,
+  clusterSize,
+}: {
+  item: NewsItemView;
+  selectedRoot: string;
+  clusterSize: number;
+}) {
   const ch = channelMeta(item.channel);
+  const internal = !item.cluster_id || isInternalClusterId(item.cluster_id);
   return (
     <li className="news-item" data-retracted={item.is_retraction || undefined}>
       <div className="news-top">
@@ -94,19 +110,37 @@ function HeadlineItem({ item, selectedRoot }: { item: NewsItemView; selectedRoot
         />
         <div className="news-foot-right">
           <UrgencyMeter u={item.urgency} />
-          <span className="mono news-cluster">{item.cluster_id}</span>
+          {item.cluster_id && (!internal || clusterSize > 1) ? (
+            <span className="news-cluster muted" title={clusterTip(item.cluster_id, clusterSize)}>
+              {internal ? `+${clusterSize - 1} related` : item.cluster_id}
+            </span>
+          ) : null}
         </div>
       </div>
     </li>
   );
 }
 
-function ClusterRow({ cl, selectedRoot }: { cl: ClusterView; selectedRoot: string }) {
+function ClusterRow({
+  cl,
+  selectedRoot,
+  lead,
+  size,
+}: {
+  cl: ClusterView;
+  selectedRoot: string;
+  /** Most recent headline in this cluster (if still in the wire buffer). */
+  lead: NewsItemView | undefined;
+  size: number;
+}) {
   const ch = channelMeta(cl.channel);
+  const internal = isInternalClusterId(cl.cluster_id);
   return (
     <li className="news-item cluster-item" data-retracted={cl.retracted || undefined}>
       <div className="news-top">
-        <span className="mono cluster-id">{cl.cluster_id}</span>
+        <span className={`cluster-id${internal ? " muted" : " mono"}`} title={clusterTip(cl.cluster_id, size)}>
+          {internal ? (size > 1 ? `Story · ${size} headlines` : "Story") : cl.cluster_id}
+        </span>
         <span
           className="news-chan mono"
           style={{ color: ch.color, borderColor: hexA(ch.color, 0.5), background: hexA(ch.color, 0.1) }}
@@ -119,6 +153,11 @@ function ClusterRow({ cl, selectedRoot }: { cl: ClusterView; selectedRoot: strin
           {fmtEtStamp(cl.latest_ts)} ET
         </time>
       </div>
+      {lead ? (
+        <p className="news-headline" title={lead.headline}>
+          {lead.headline}
+        </p>
+      ) : null}
       <div className="news-foot">
         <CommodityPills
           roots={cl.commodities}
@@ -147,6 +186,21 @@ export function NewsPanel({ view }: { view: ConsoleView }) {
     () => (onlySelected ? clusters.filter((c) => c.commodities.includes(view.selectedRoot)) : clusters),
     [clusters, onlySelected, view.selectedRoot],
   );
+
+  // Cluster sizes and lead (latest) headline per cluster, so raw cluster ids never need to be shown.
+  const byCluster = useMemo(() => {
+    const m = new Map<string, { size: number; lead: NewsItemView }>();
+    for (const n of news) {
+      if (!n.cluster_id) continue;
+      const cur = m.get(n.cluster_id);
+      if (!cur) m.set(n.cluster_id, { size: 1, lead: n });
+      else {
+        cur.size += 1;
+        if (n.publish_ts > cur.lead.publish_ts) cur.lead = n;
+      }
+    }
+    return m;
+  }, [news]);
 
   const friendlyRoot = SHORT_COMMODITY_NAME[view.selectedRoot] ?? view.selectedRoot;
 
@@ -217,7 +271,12 @@ export function NewsPanel({ view }: { view: ConsoleView }) {
         ) : (
           <ol className="news-list" aria-label="Live commodity headlines">
             {filteredNews.map((n) => (
-              <HeadlineItem key={n.item_id} item={n} selectedRoot={view.selectedRoot} />
+              <HeadlineItem
+                key={n.item_id}
+                item={n}
+                selectedRoot={view.selectedRoot}
+                clusterSize={byCluster.get(n.cluster_id)?.size ?? 1}
+              />
             ))}
           </ol>
         )
@@ -230,7 +289,13 @@ export function NewsPanel({ view }: { view: ConsoleView }) {
       ) : (
         <ol className="news-list" aria-label="Deduplicated narrative clusters">
           {filteredClusters.map((c) => (
-            <ClusterRow key={c.cluster_id} cl={c} selectedRoot={view.selectedRoot} />
+            <ClusterRow
+              key={c.cluster_id}
+              cl={c}
+              selectedRoot={view.selectedRoot}
+              lead={byCluster.get(c.cluster_id)?.lead}
+              size={byCluster.get(c.cluster_id)?.size ?? 0}
+            />
           ))}
         </ol>
       )}

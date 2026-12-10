@@ -1,6 +1,6 @@
 import type { CommoditySnapshot, PositionView } from "../api/types";
 import { SHORT_COMMODITY_NAME, UNIVERSE_ORDER } from "../lib/domain";
-import { fmtInt, fmtPrice, fmtSigned, fmtSignedUsd } from "../lib/format";
+import { fmtPrice, fmtQty, fmtSigned, fmtSignedUsd } from "../lib/format";
 import { consoleStore, type ConsoleView } from "../state/store";
 import { uiPrefs } from "../state/uiPrefs";
 import { Flash } from "./Flash";
@@ -38,7 +38,7 @@ function PositionHeroCard({
         </div>
 
         <span className={`dir-pill ${isShort ? "dir-pill-short" : "dir-pill-long"}`}>
-          {isShort ? `▼ SHORT ${fmtInt(qtyAbs)}` : `▲ LONG ${fmtInt(qtyAbs)}`}
+          {isShort ? `▼ SHORT ${fmtQty(qtyAbs)}` : `▲ LONG ${fmtQty(qtyAbs)}`}
         </span>
       </div>
 

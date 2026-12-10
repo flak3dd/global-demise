@@ -166,6 +166,20 @@ export function fmtInt(v: number | null | undefined): string {
   return Math.round(v).toLocaleString("en-US");
 }
 
+/** Contract quantity: whole lots as integers ("3"), fractional lots with 2–3 decimals ("0.039", "0.50"). */
+export function fmtQty(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (Number.isInteger(v)) return fmtInt(v);
+  return fmtNum(v, Math.abs(v) >= 1 || Math.round(Math.abs(v) * 100) === Math.abs(v) * 100 ? 2 : 3);
+}
+
+/** Signed contract quantity ("+3", "−0.039"). */
+export function fmtSignedQty(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v === 0) return "0";
+  return `${v > 0 ? "+" : MINUS}${fmtQty(Math.abs(v))}`;
+}
+
 /** Minutes → "6h 15m" / "45m" / "2d 3h". */
 export function fmtDuration(min: number): string {
   if (!Number.isFinite(min) || min < 0) return "—";

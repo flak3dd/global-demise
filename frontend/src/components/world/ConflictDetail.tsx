@@ -5,6 +5,7 @@ import { STATUS_LABEL, statusColor } from "../../lib/geo";
 import { consoleStore } from "../../state/store";
 import { worldStore } from "../../state/world";
 import { IconClose } from "../icons";
+import { sourceLabel } from "./LiveHeadlines";
 
 const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
 
@@ -208,7 +209,9 @@ export function ConflictDetail({
                 ) : (
                   <span>{n.headline}</span>
                 )}{" "}
-                <span className="muted small mono">({n.source})</span>
+                <span className="muted small" title={n.source}>
+                  ({sourceLabel(n.source)})
+                </span>
               </li>
             ))}
           </ul>

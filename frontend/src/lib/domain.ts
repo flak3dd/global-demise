@@ -253,9 +253,10 @@ export function humanizeSleeve(sleeve: string, hypothesis: string): string {
 export function humanizeBindingCap(raw: string, activeTrading: boolean, fractional: number, held: number): string {
   if (!activeTrading && held === 0) return "Watching only (orders off)";
   const k = raw.trim().toLowerCase();
-  if (held === 0 && Math.abs(fractional) > 0 && Math.abs(fractional) < 1) {
+  if (held === 0 && Math.abs(fractional) > 0 && Math.abs(fractional) < 1 && k.startsWith("lot_rounding")) {
     return "Signal < 1 whole contract (Shadow book)";
   }
+  if (k.startsWith("lot_step")) return "Below the minimum fractional lot";
   if (k.includes("watch") || k.includes("inactive")) return "Watching only (orders off)";
   if (k.includes("round") || k.includes("zero") || k.includes("min_lot") || k.includes("floor")) {
     return "Below 1 whole contract";

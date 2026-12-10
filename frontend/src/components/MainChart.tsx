@@ -35,8 +35,8 @@ import {
   fmtEpochEtHm,
   fmtEpochEtStamp,
   fmtEtStamp,
-  fmtInt,
   fmtPrice,
+  fmtQty,
   fmtSigned,
   fmtSignedPctDirect,
   fmtUsd,
@@ -48,6 +48,7 @@ import { consoleStore, type BarFeed, type ConsoleView } from "../state/store";
 import { Flash } from "./Flash";
 import { EmptyState, Panel } from "./Panel";
 import { Tip } from "./Tip";
+import { DIR_LONG, DIR_SHORT } from "../lib/labels";
 
 interface Handles {
   chart: IChartApi;
@@ -156,14 +157,14 @@ function buildMarkers(
       time,
       position: longSide ? "belowBar" : "aboveBar",
       shape: longSide ? "arrowUp" : "arrowDown",
-      color: longSide ? POS : NEG,
-      text: longSide ? `BUY +${fmtInt(qtyAbs)}` : `SHORT -${fmtInt(qtyAbs)}`,
+      color: longSide ? DIR_LONG : DIR_SHORT,
+      text: longSide ? `BUY +${fmtQty(qtyAbs)}` : `SHORT -${fmtQty(qtyAbs)}`,
     });
   };
 
   for (const t of trades) {
     if (t.root !== root) continue;
-    const qtyAbs = Math.max(1, Math.abs(t.qty));
+    const qtyAbs = Math.abs(t.qty) || 1;
     const longSide = isLong(t.side, t.qty);
     entry(t.entry_ts, longSide, qtyAbs);
     const time = snap(bars, toTime(t.exit_ts));
@@ -180,7 +181,7 @@ function buildMarkers(
   }
   for (const p of positions) {
     if (p.root !== root) continue;
-    const qtyAbs = Math.max(1, Math.abs(p.qty));
+    const qtyAbs = Math.abs(p.qty) || 1;
     entry(p.opened_at, isLong(p.side, p.qty), qtyAbs);
   }
   out.sort((a, b) => (a.time as number) - (b.time as number));
@@ -318,7 +319,9 @@ export function MainChart({
         panes: { separatorColor: C.hair, separatorHoverColor: "#2c384e", enableResize: true },
       },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
-      rightPriceScale: { borderColor: C.hair, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      // entireTextOnly: never draw a half-clipped edge tick label that bleeds into the adjacent pane's
+      // axis gutter (the "83.00" over "10070.00" collision between price and account panes).
+      rightPriceScale: { borderColor: C.hair, scaleMargins: { top: 0.1, bottom: 0.1 }, entireTextOnly: true },
       timeScale: {
         borderColor: C.hair,
         timeVisible: true,
@@ -480,6 +483,14 @@ export function MainChart({
       panes[1]?.setStretchFactor(2.5);
       panes[2]?.setStretchFactor(2.1);
     }
+    // Each pane owns its own right price scale (v5): give every one generous edge margins and
+    // whole-label-only edges so tick labels of neighbouring panes can never overlap.
+    panes.forEach((_, i) => {
+      chart.priceScale("right", i).applyOptions({
+        entireTextOnly: true,
+        scaleMargins: i === 0 ? { top: 0.08, bottom: 0.1 } : { top: 0.16, bottom: 0.14 },
+      });
+    });
 
     const markers = createSeriesMarkers(candle, [], { zOrder: "top" });
     const h: Handles = {
@@ -646,7 +657,7 @@ export function MainChart({
       h.posLines.push(
         h.candle.createPriceLine({
           price: p.entry_price,
-          color: POS,
+          color: p.side.toUpperCase() === "SHORT" || p.qty < 0 ? DIR_SHORT : DIR_LONG,
           lineWidth: 1,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,

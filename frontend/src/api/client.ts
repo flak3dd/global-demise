@@ -8,6 +8,7 @@ import type {
   HealthResponse,
   NewsItemView,
   OutlookView,
+  ProfileUpdates,
   ServerMessage,
   StateSnapshot,
   TickPoint,
@@ -31,6 +32,26 @@ export class ApiError extends Error {
   }
 }
 
+/** Extract a human-readable message from a FastAPI-style error body ({detail: str | [{msg}] | {...}}). */
+function errorDetail(body: unknown): string | null {
+  if (body === null || typeof body !== "object") return typeof body === "string" ? body : null;
+  const b = body as { detail?: unknown; message?: unknown };
+  const d = b.detail ?? b.message;
+  if (d === undefined || d === null) return null;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) {
+    const parts = d.map((x) => {
+      if (x && typeof x === "object" && "msg" in x) {
+        const loc = Array.isArray((x as { loc?: unknown }).loc) ? (x as { loc: unknown[] }).loc.slice(1).join(".") : "";
+        return `${loc ? `${loc}: ` : ""}${String((x as { msg: unknown }).msg)}`;
+      }
+      return typeof x === "string" ? x : JSON.stringify(x);
+    });
+    return parts.join("; ");
+  }
+  return JSON.stringify(d);
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
@@ -38,12 +59,20 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) headers.set("X-API-Key", token);
   const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
-    let detail = res.statusText;
+    let detail = res.statusText || `HTTP ${res.status}`;
     try {
-      const body = (await res.json()) as { detail?: unknown };
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      const text = await res.text();
+      if (text) {
+        try {
+          detail = errorDetail(JSON.parse(text) as unknown) ?? detail;
+        } catch {
+          /* non-JSON error body (e.g. static-files 405 / proxy page): keep a short plain-text excerpt */
+          const plain = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+          if (plain) detail = plain.slice(0, 200);
+        }
+      }
     } catch {
-      /* non-JSON error body */
+      /* body unreadable */
     }
     throw new ApiError(res.status, detail);
   }
@@ -98,6 +127,23 @@ export const api = {
 
   setCommodityActive: (root: string, active: boolean) =>
     post(`/api/commodities/${encodeURIComponent(root.toUpperCase())}`, { active }),
+
+  /** Adjust live strategy-profile parameters (console sliders); applies from the next sizing decision. */
+  setProfile: (updates: ProfileUpdates) => post("/api/profile", updates),
+
+  /** Restore the running profile's preset values (MSA_STRATEGY_PROFILE + MSA_* env overrides). */
+  resetProfile: () => post("/api/profile/reset"),
+
+  /** Switch the running base strategy-profile preset (`balanced` | `active` | `patient`) at runtime. */
+  setProfilePreset: (profile: "balanced" | "active" | "patient") =>
+    post("/api/profile/preset", { profile }),
+
+  /** Set the 100-point parameter influence budget (weight sliders; Σ must stay ≤ 100). */
+  setProfileWeights: (weights: Record<string, number>, rebalance = false, locked: string[] = []) =>
+    post("/api/profile/weights", { weights, rebalance, locked }),
+
+  /** Return the influence budget to the uniform split (the profile exactly as configured). */
+  resetProfileWeights: () => post("/api/profile/weights/reset"),
 };
 
 export type ConnectionState = "connecting" | "open" | "closed";

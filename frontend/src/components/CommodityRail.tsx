@@ -6,7 +6,7 @@ import {
   SHORT_COMMODITY_NAME,
   UNIVERSE_ORDER,
 } from "../lib/domain";
-import { fmtPrice, fmtSignedPctDirect, fmtSignedUsd } from "../lib/format";
+import { fmtPrice, fmtQty, fmtSignedPctDirect, fmtSignedUsd } from "../lib/format";
 import { useActions } from "../state/actions";
 import { consoleStore, type ConsoleView } from "../state/store";
 import { useUiPrefs, type RailFilter } from "../state/uiPrefs";
@@ -153,7 +153,7 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
                     </div>
                     {held !== 0 ? (
                       <span className={`rail-mini-pos num ${held > 0 ? "pos" : "neg"}`}>
-                        {held > 0 ? `▲${held}` : `▼${Math.abs(held)}`}
+                        {held > 0 ? `▲${fmtQty(held)}` : `▼${fmtQty(Math.abs(held))}`}
                       </span>
                     ) : (
                       <Flash
@@ -197,7 +197,7 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
                         <span
                           className={`rail-pos-pill num ${held > 0 ? "rail-pos-long" : "rail-pos-short"}`}
                         >
-                          {held > 0 ? `▲ LONG ${held}` : `▼ SHORT ${Math.abs(held)}`}
+                          {held > 0 ? `▲ LONG ${fmtQty(held)}` : `▼ SHORT ${fmtQty(Math.abs(held))}`}
                           <span className="rail-pos-sep">·</span>
                           <Flash value={rootUpnl} epsilon={0.005}>
                             {fmtSignedUsd(rootUpnl, 2)}

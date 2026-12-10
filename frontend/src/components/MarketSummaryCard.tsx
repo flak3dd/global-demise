@@ -15,6 +15,7 @@ import {
   fmtInt,
   fmtNum,
   fmtPrice,
+  fmtQty,
   fmtSigned,
   fmtSignedPctDirect,
   fmtSignedUsd,
@@ -108,7 +109,7 @@ export function MarketSummaryCard({ view }: { view: ConsoleView }) {
           <div className="msum-pos-box" data-side={held > 0 ? "long" : "short"}>
             <div className="msum-pos-top">
               <span className={`dir-pill ${held > 0 ? "dir-pill-long" : "dir-pill-short"}`}>
-                {held > 0 ? `▲ LONG ${fmtInt(held)}` : `▼ SHORT ${fmtInt(Math.abs(held))}`}{" "}
+                {held > 0 ? `▲ LONG ${fmtQty(held)}` : `▼ SHORT ${fmtQty(Math.abs(held))}`}{" "}
                 {c.exec_symbol}
               </span>
               <Flash
@@ -158,7 +159,7 @@ export function MarketSummaryCard({ view }: { view: ConsoleView }) {
               <div>
                 <span className="msum-kv-k">Whole Lots</span>
                 <span className="msum-kv-v num">
-                  {fmtInt(c.target_contracts)} {c.exec_symbol}
+                  {fmtQty(c.target_contracts)} {c.exec_symbol}
                 </span>
               </div>
             </div>

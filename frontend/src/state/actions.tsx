@@ -63,7 +63,11 @@ export function ActionsProvider({ children }: { children: ReactNode }) {
           notify({
             tone: "error",
             title: err.status === 409 ? `${label} — refused` : `${label} — HTTP ${err.status}`,
-            detail: err.message,
+            detail:
+              err.status === 405
+                ? // Route fell through to the static-files mount: the backend process predates this control.
+                  `${err.message} — endpoint missing on the running backend; restart it (e.g. \`make live\`) to pick it up.`
+                : err.message,
           });
         } else {
           notify({

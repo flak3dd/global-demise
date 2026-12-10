@@ -1,6 +1,6 @@
 import type { CommoditySnapshot } from "../api/types";
 import { NEG, POS, SHORT_COMMODITY_NAME, humanizeBindingCap, signalSummary } from "../lib/domain";
-import { clamp, fmtInt, fmtNum, fmtSigned, fmtUsd, signClass } from "../lib/format";
+import { clamp, fmtInt, fmtNum, fmtSigned, fmtSignedQty, fmtUsd, signClass } from "../lib/format";
 import type { ConsoleView } from "../state/store";
 import { Flash } from "./Flash";
 import { Panel, Skeleton } from "./Panel";
@@ -146,16 +146,16 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
           <span className="lot-sub muted">Un-rounded (Shadow Ledger)</span>
         </div>
         <div className="lot-cell">
-          <span className="lot-lbl">Target Whole Lots</span>
-          <span className={`num lot-val ${signClass(c.target_contracts, 0.5)}`}>
-            {fmtSigned(c.target_contracts, 0)} <small>{c.exec_symbol}</small>
+          <span className="lot-lbl">Target Lots</span>
+          <span className={`num lot-val ${signClass(c.target_contracts, 0.0005)}`}>
+            {fmtSignedQty(c.target_contracts)} <small>{c.exec_symbol}</small>
           </span>
           <span className="lot-sub muted">Discrete Globex order</span>
         </div>
         <div className="lot-cell">
           <span className="lot-lbl">Currently Held</span>
-          <span className={`num lot-val ${signClass(c.held_contracts, 0.5)}`}>
-            {fmtSigned(c.held_contracts, 0)} <small>{c.exec_symbol}</small>
+          <span className={`num lot-val ${signClass(c.held_contracts, 0.0005)}`}>
+            {fmtSignedQty(c.held_contracts)} <small>{c.exec_symbol}</small>
           </span>
           <span className="lot-sub mono muted">{c.held_contract}</span>
         </div>

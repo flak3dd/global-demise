@@ -27,7 +27,15 @@ export interface EngineView {
   provider_health: Record<string, string>;
   /** Strategy profile (MSA_STRATEGY_PROFILE): balanced | active | patient. */
   strategy_profile?: string;
+  /** Technical parameter values (preset + value overrides) — untouched by the weight sliders. */
   profile?: Record<string, number | string | null>;
+  /** 100-point influence budget per parameter (console weight sliders); uniform split = profile as configured. */
+  profile_weights?: Record<string, number>;
+  /** What the engine actually trades: technical values blended by the weights (balanced = neutral). */
+  profile_effective?: Record<string, number | string | null>;
+  /** Weight-engine schema. "groups-v1" ⇒ profile_weights = {margin, risk, tempo} (budget 100) and
+   *  POST /api/profile/preset exists. Absent on older servers (18 per-parameter keys or no weights). */
+  profile_schema?: string;
 }
 
 export interface RegimeDetailView {
@@ -44,7 +52,20 @@ export interface RegimeDetailView {
   thresholds: Record<string, number>;
 }
 
+/** One sentiment input as checked by the backend pre-trade gate (`core/sentiment_gate.py`). */
+export interface SignalCheckView {
+  status: "ok" | "stale" | "missing" | "n/a";
+  value: number | string | null;
+  age_min: number | null;
+  limit_min: number | null;
+  required: boolean;
+}
+
 export interface CommoditySnapshot {
+  /** Pre-trade sentiment gate: per-input status; new entries need every required input fresh. */
+  signals?: Record<string, SignalCheckView>;
+  signals_ok?: boolean;
+  signals_blocking?: string[];
   root: string;
   name: string;
   sector: SectorName;
@@ -223,6 +244,11 @@ export interface PortfolioView {
   positions: PositionView[];
   rolls: RollView[];
   ledgers: LedgerView[];
+  // Manual-intervention telemetry: `operator_flatten` exits are an overlay on the strategy, not evidence about it.
+  intervention_rate?: number;
+  operator_flatten_trades?: number;
+  operator_net_pnl?: number;
+  system_net_pnl?: number;
 }
 
 export interface HypothesisView {
@@ -576,3 +602,7 @@ export interface ActionResult {
   ok: boolean;
   message: string;
 }
+
+/** Partial runtime StrategyProfile adjustment (POST /api/profile): only set fields are applied;
+ *  null switches a nullable helper (min_lot_frac / hold_frac) off. Bounds mirror config.PROFILE_BOUNDS. */
+export type ProfileUpdates = Partial<Record<string, number | null>>;

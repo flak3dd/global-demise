@@ -1,3 +1,4 @@
+import { Section } from "../Section";
 import { useMemo } from "react";
 import type {
   CommoditySnapshot,
@@ -395,6 +396,14 @@ export function WorldView({ view }: { view: ConsoleView }) {
       </div>
 
       {/* Row 1: Map (minmax(0, 1fr)) | Inspector (380px) */}
+      <Section
+        id="wd-map"
+        title="Conflict map & hotspots"
+        defaultOpen
+        hideInnerTitle={false}
+        tone={summary.n_worsening ? "warn" : "ok"}
+        summary={`Stability ${Math.round(summary.stability)} (${stabilityLabel(summary.stability)}) · ${summary.n_worsening}/${summary.n_conflicts} worsening`}
+      >
       <div className="world-row-top">
         <Panel
           id="world-map"
@@ -511,17 +520,17 @@ export function WorldView({ view }: { view: ConsoleView }) {
         </Panel>
       </div>
 
-      {/* Row 2: 7fr Commodity Matrix | 5fr Selected Commodity Scale + Live Wire */}
-      <div className="world-row-bottom">
-        <GeoChannelMatrix
-          live={live}
-          selectedRoot={root}
-          pressure={pressure}
-          channel={channel}
-          conflicts={conflicts}
-        />
+      </Section>
 
-        <div className="world-col-right">
+      {/* Selected commodity scale + live wire, then the full commodity exposure matrix */}
+      <Section
+        id="wd-wire"
+        title={`Conflict scale & headlines · ${root}`}
+        defaultOpen
+        hideInnerTitle={false}
+        summary={`${headlines.length} headlines · conflict pressure ${(pressure[root] ?? 0).toFixed(2)}`}
+      >
+        <div className="world-wire-grid">
           {sel ? (
             <Panel
               id="world-sentiment"
@@ -557,7 +566,22 @@ export function WorldView({ view }: { view: ConsoleView }) {
             />
           </Panel>
         </div>
-      </div>
+      </Section>
+
+      <Section
+        id="wd-matrix"
+        title="Commodity exposure matrix"
+        hideInnerTitle={false}
+        summary={channelOn ? `Conflict channel trading · cap +${(channel?.cap ?? 0.15).toFixed(2)} fear` : "Conflict channel display-only"}
+      >
+        <GeoChannelMatrix
+          live={live}
+          selectedRoot={root}
+          pressure={pressure}
+          channel={channel}
+          conflicts={conflicts}
+        />
+      </Section>
     </div>
   );
 }

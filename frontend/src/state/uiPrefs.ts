@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-/** Unified workspace views (keyboard shortcuts 1–5). */
-export type WorkspaceTab = "trading" | "positions" | "market" | "world" | "risk";
+/** Workspace pages (keyboard shortcuts 1–6), routed by URL hash (`#/overview`, `#/markets`, …). */
+export type WorkspaceTab = "trading" | "positions" | "market" | "world" | "risk" | "ledgers";
 /** Alias retained for compatibility across components. */
 export type AdvancedTab = WorkspaceTab;
 
@@ -10,6 +10,8 @@ export type ActivityScope = "all" | "selected";
 
 export interface WorkspaceTabMeta {
   id: WorkspaceTab;
+  /** URL hash slug (`#/<slug>`). */
+  slug: string;
   label: string;
   short: string;
   scope: "market" | "portfolio" | "hybrid";
@@ -19,13 +21,15 @@ export interface WorkspaceTabMeta {
 export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
   {
     id: "trading",
-    label: "Trading",
-    short: "Trading",
-    scope: "market",
-    hint: "Open positions, clean price chart, market summary & recent trades",
+    slug: "overview",
+    label: "Overview",
+    short: "Overview",
+    scope: "portfolio",
+    hint: "Account equity, open positions, trade-entry signal check & recent trades",
   },
   {
     id: "positions",
+    slug: "positions",
     label: "Positions & Trades",
     short: "Positions",
     scope: "portfolio",
@@ -33,13 +37,15 @@ export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
   },
   {
     id: "market",
-    label: "Market Analysis",
-    short: "Analysis",
+    slug: "markets",
+    label: "Markets",
+    short: "Markets",
     scope: "market",
-    hint: "Futures curve, volatility, CFTC positioning, price range outlook & news",
+    hint: "Price chart, futures curve & sentiment, signal inputs, outlook & news for the selected market",
   },
   {
     id: "world",
+    slug: "world",
     label: "World Risks",
     short: "World",
     scope: "hybrid",
@@ -47,12 +53,36 @@ export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
   },
   {
     id: "risk",
-    label: "Risk & Strategy",
+    slug: "risk",
+    label: "Risk & Sizing",
     short: "Risk",
     scope: "portfolio",
-    hint: "Margin & drawdown safety limits, strategy switches (H1–H6), benchmarks & audit log",
+    hint: "Margin & drawdown safety limits, target sizing, strategy switches (H1–H6) & audit log",
+  },
+  {
+    id: "ledgers",
+    slug: "ledgers",
+    label: "Ledgers & Strategy",
+    short: "Ledgers",
+    scope: "portfolio",
+    hint: "Validation books, strategy-profile shadow ledgers & the active profile's parameters",
   },
 ];
+
+function tabFromHash(): WorkspaceTab | null {
+  if (typeof window === "undefined") return null;
+  const slug = window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] ?? "";
+  const hit = WORKSPACE_TABS.find((t) => t.slug === slug || t.id === slug);
+  return hit ? hit.id : null;
+}
+
+function writeHash(tab: WorkspaceTab): void {
+  if (typeof window === "undefined") return;
+  const slug = WORKSPACE_TABS.find((t) => t.id === tab)?.slug ?? tab;
+  if (tabFromHash() === tab) return;
+  if (window.location.hash) window.location.hash = `/${slug}`; // history entry → Back/Forward work
+  else window.history.replaceState(null, "", `#/${slug}`);
+}
 
 const TAB_KEY = "msa.workspaceTab";
 const LEGACY_TAB_KEY = "msa.advancedTab";
@@ -82,7 +112,7 @@ function read(): Prefs {
   let activityScope: ActivityScope = "all";
   try {
     const storedTab = localStorage.getItem(TAB_KEY) ?? localStorage.getItem(LEGACY_TAB_KEY);
-    tab = normalizeTab(storedTab);
+    tab = tabFromHash() ?? normalizeTab(storedTab);
     railCollapsed = localStorage.getItem(RAIL_KEY) === "1";
     activityScope = localStorage.getItem(ACTIVITY_SCOPE_KEY) === "selected" ? "selected" : "all";
   } catch {
@@ -103,7 +133,16 @@ function set(patch: Partial<Prefs>): void {
   } catch {
     /* storage unavailable */
   }
+  writeHash(prefs.tab);
   for (const l of listeners) l();
+}
+
+if (typeof window !== "undefined") {
+  writeHash(prefs.tab);
+  window.addEventListener("hashchange", () => {
+    const t = tabFromHash();
+    if (t && t !== prefs.tab) set({ tab: t });
+  });
 }
 
 const subscribe = (fn: () => void) => {

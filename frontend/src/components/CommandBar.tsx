@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import {
   BREAKER_LABEL,
   BREAKER_PLAIN,
   ENGINE_LABEL,
+  REGIME_BLURB,
+  REGIME_COLOR,
+  REGIME_LABEL,
+  SHORT_COMMODITY_NAME,
   SPEED_PRESETS,
 } from "../lib/domain";
 import {
@@ -17,15 +21,19 @@ import {
   fmtUtcHm,
   signClass,
 } from "../lib/format";
+import { REALIZED_PNL_TIP, fmtVsTbill, portfolioMetrics } from "../lib/metrics";
 import { useActions } from "../state/actions";
+import { controlsEnabled, type Liveness } from "../state/liveness";
 import type { ConsoleView } from "../state/store";
 import { uiPrefs } from "../state/uiPrefs";
 import { BreakerResetDialog } from "./BreakerResetDialog";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Flash } from "./Flash";
+import { HoldButton } from "./HoldButton";
 import {
   IconFlatten,
   IconHazard,
+  IconMore,
   IconPause,
   IconPlay,
   IconShield,
@@ -77,11 +85,14 @@ export function SpeedControl({ view }: { view: ConsoleView }) {
   );
 }
 
-export function CommandBar({ view }: { view: ConsoleView }) {
+export function CommandBar({ view, live }: { view: ConsoleView; live: { state: Liveness; ageS: number | null } }) {
   const { run, busy } = useActions();
   const [confirm, setConfirm] = useState<"flatten" | "kill" | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+  const [slim, setSlim] = useState(false);
 
   const snap = view.snapshot;
   const engine = snap?.engine ?? null;
@@ -91,29 +102,28 @@ export function CommandBar({ view }: { view: ConsoleView }) {
 
   const status = engine?.status ?? null;
   const running = status === "running";
-  const offline = view.conn !== "open" || !engine;
+  // Controls need an open socket and a snapshot (STALE keeps emergency controls reachable).
+  const offline = !engine || !controlsEnabled(live.state);
   const positions = portfolio?.positions ?? [];
   const positionsCount = positions.length;
-  const openUpnl = positions.reduce((acc, p) => acc + p.unrealized_pnl, 0);
   const isLiveFeed = engine?.feed === "live";
 
-  // Portfolio KPI metrics
-  const startEq = portfolio?.starting_equity || 250_000;
-  const equity = portfolio?.equity ?? null;
-  const totalPnl = equity !== null ? equity - startEq : null;
-  const totalRetPct = totalPnl !== null ? (totalPnl / startEq) * 100 : null;
-  const marginUtil =
-    portfolio && portfolio.equity > 0 ? portfolio.initial_margin_used / portfolio.equity : null;
+  // One shared derivation for every headline number (header, sticky bar, cards).
+  const m = portfolioMetrics(portfolio);
+  const { equity, totalPnl, totalRetPct, openUpnl, marginUsedFrac: marginUtil } = m;
 
-  const ledgersById = portfolio
-    ? Object.fromEntries(portfolio.ledgers.map((l) => [l.id, l]))
-    : {};
-  const tbill = ledgersById.tbill_cash;
-  const passive = ledgersById.passive_roll;
-  const vsCashUsd = equity !== null && tbill ? equity - tbill.equity : null;
-  const vsCashBps = vsCashUsd !== null ? (vsCashUsd / startEq) * 10_000 : null;
-  const vsPassiveUsd = equity !== null && passive ? equity - passive.equity : null;
-  const vsPassiveBps = vsPassiveUsd !== null ? (vsPassiveUsd / startEq) * 10_000 : null;
+  // Sticky slim bar: shown once the full header has scrolled out of view.
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([entry]) => setSlim(!entry?.isIntersecting), { threshold: 0 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-slimbar", slim);
+    return () => document.documentElement.removeAttribute("data-slimbar");
+  }, [slim]);
 
   // Feed & safety health for quiet right-hand status pill
   const healthEntries = Object.entries(engine?.provider_health ?? {});
@@ -126,9 +136,9 @@ export function CommandBar({ view }: { view: ConsoleView }) {
   const breakerNonNormal = Boolean(breaker && breaker.state !== "normal");
 
   const statusTone: "calm" | "warn" | "bad" =
-    view.conn !== "open" || breakerHaltedOrLocked || engine?.data_fault
+    live.state === "offline" || live.state === "stale" || breakerHaltedOrLocked || engine?.data_fault
       ? "bad"
-      : breakerNonNormal || feedDegraded || status === "paused"
+      : live.state === "loading" || breakerNonNormal || feedDegraded || status === "paused"
         ? "warn"
         : "calm";
 
@@ -136,316 +146,436 @@ export function CommandBar({ view }: { view: ConsoleView }) {
     ? SPEED_PRESETS.find((p) => Math.abs(engine.bar_interval_s - p.intervalS) < 0.025)?.label ?? "Sim"
     : "Sim";
 
-  const feedLabel =
-    view.conn !== "open"
-      ? "Reconnecting"
-      : isLiveFeed
-        ? "Live"
-        : `Replay ${activeSpeed}`;
-
+  const feedLabel = isLiveFeed ? "Live" : `Replay ${activeSpeed}`;
   const safetyWord = breaker ? BREAKER_LABEL[breaker.state] : "Connecting";
+  const staleAge = live.ageS !== null ? ` ${fmtAge(live.ageS)}` : "";
   const statusPillText =
-    engine?.data_fault
-      ? "Feed Fault"
-      : status === "paused"
-        ? `Paused · ${feedLabel}`
-        : `${safetyWord} · ${feedLabel}`;
+    live.state === "loading"
+      ? "Connecting…"
+      : live.state === "offline"
+        ? `Offline · reconnecting${staleAge ? ` ·${staleAge}` : ""}`
+        : live.state === "stale"
+          ? `Stale · no data${staleAge}`
+          : engine?.data_fault
+            ? "Feed Fault"
+            : status === "paused"
+              ? `Paused · ${feedLabel}`
+              : `${safetyWord} · ${feedLabel}`;
 
   const channelOn = Boolean(world?.channel?.enabled);
+  const selComm = snap?.commodities[view.selectedRoot];
+  const regime = selComm?.regime.state ?? null;
 
   const pnlTooltip = (
     <div className="tip-bench">
       <div className="tip-bench-title">Performance vs Benchmarks ($250k Paper Account)</div>
       <div className="tip-bench-row">
         <span>vs T-Bill Cash Yield</span>
-        <span className={`mono ${signClass(vsCashUsd, 0.005)}`}>
-          {fmtSignedUsd(vsCashUsd, 2)} ({fmtSignedBps(vsCashBps, 1)})
-        </span>
+        <span className={`mono ${signClass(m.vsTbillUsd, 0.005)}`}>{fmtVsTbill(m.vsTbillUsd, m.vsTbillBps)}</span>
       </div>
       <div className="tip-bench-row">
         <span>vs Passive Commodity Index</span>
-        <span className={`mono ${signClass(vsPassiveUsd, 0.005)}`}>
-          {fmtSignedUsd(vsPassiveUsd, 2)} ({fmtSignedBps(vsPassiveBps, 1)})
+        <span className={`mono ${signClass(m.vsPassiveUsd, 0.005)}`}>
+          {fmtSignedUsd(m.vsPassiveUsd, 2)} ({fmtSignedBps(m.vsPassiveBps, 1)})
         </span>
       </div>
       {portfolio ? (
-        <div className="tip-bench-foot mono">
-          Fees {fmtUsd(portfolio.cumulative_fees, 2)} · T-Bill Interest +
-          {fmtUsd(portfolio.cumulative_tbill_interest, 2)}
-        </div>
+        <>
+          <div className="tip-bench-row">
+            <span>Realized P&amp;L</span>
+            <span className={`mono ${signClass(portfolio.realized_pnl, 0.005)}`}>
+              {fmtSignedUsd(portfolio.realized_pnl, 2)}
+            </span>
+          </div>
+          <div className="tip-bench-foot mono">
+            Fees {fmtUsd(portfolio.cumulative_fees, 2)} · T-Bill Interest +
+            {fmtUsd(portfolio.cumulative_tbill_interest, 2)}
+          </div>
+          <div className="tip-bench-foot">{REALIZED_PNL_TIP}</div>
+        </>
       ) : null}
     </div>
   );
 
+  const runBtn = (
+    <button
+      type="button"
+      className={`btn ${running ? "btn-ghost" : "btn-primary"} btn-run`}
+      disabled={offline || busy.has("run") || status === "warming"}
+      aria-busy={busy.has("run") || undefined}
+      onClick={() => void run("run", running ? "Pause engine" : "Start engine", running ? api.pause : api.start)}
+      title={offline ? "Unavailable while disconnected" : status === "warming" ? "Engine is warming up" : undefined}
+    >
+      {running ? <IconPause size={13} /> : <IconPlay size={13} />}
+      <span>{running ? "Pause" : "Start"}</span>
+    </button>
+  );
+  const flattenBtn = (
+    <button
+      type="button"
+      className="btn btn-ghost"
+      disabled={offline || busy.has("flatten")}
+      onClick={() => {
+        setSheetOpen(false);
+        setConfirm("flatten");
+      }}
+      title="Close all open paper positions at market"
+    >
+      <IconFlatten size={13} />
+      <span>Flatten</span>
+    </button>
+  );
+  const killBtn = (idSuffix: string) => (
+    <div className="cmd-danger-zone" role="group" aria-label="Emergency kill switch">
+      <HoldButton
+        className="btn btn-kill"
+        disabled={offline || busy.has("kill") || status === "killed"}
+        describedBy={`kill-hint-${idSuffix}`}
+        title="Press and hold (0.8 s) to open the kill-switch confirmation"
+        hint="Hold 0.8 s to arm Kill"
+        onHoldComplete={() => {
+          setSheetOpen(false);
+          setConfirm("kill");
+        }}
+      >
+        <IconHazard size={13} />
+        <span>{status === "killed" ? "Killed" : "Hold to Kill"}</span>
+      </HoldButton>
+      <span id={`kill-hint-${idSuffix}`} className="visually-hidden">
+        Press and hold for 0.8 seconds (or hold Enter / Space) to open the confirmation. Closes all open futures
+        contracts immediately and locks the circuit breaker.
+      </span>
+    </div>
+  );
+
   return (
-    <header className="cmdbar">
-      {/* Left: Clean Brand + Paper Tag */}
-      <div className="cmd-left">
-        <Mark />
-        <span className="paper-badge" title="Paper trading simulation — no real capital at risk">
-          Paper
-        </span>
-      </div>
-
-      {/* Center: 3 Clean, High-Clarity KPIs */}
-      <div className="cmd-hud" aria-label="Account summary and open positions">
-        <div className="hud-cell">
-          <span className="hud-label">Account Value</span>
-          <div className="hud-val-row">
-            <Flash value={equity} epsilon={0.005} className="hud-val num">
-              {equity !== null ? fmtUsd(equity, 2) : "—"}
-            </Flash>
-            <Flash value={totalRetPct} epsilon={0.0005} className={`hud-sub ${signClass(totalRetPct, 0.001)}`}>
-              {fmtSignedPctDirect(totalRetPct, 2)}
-            </Flash>
-          </div>
+    <>
+      <header className="cmdbar" ref={headerRef} data-liveness={live.state}>
+        {/* Left: Clean Brand + Paper Tag */}
+        <div className="cmd-left">
+          <Mark />
+          <span className="paper-badge" title="Paper trading simulation — no real capital at risk">
+            Paper
+          </span>
         </div>
 
-        <div className="hud-cell">
-          <span className="hud-label">Total P&amp;L</span>
-          <Tip tip={pnlTooltip} className="hud-tip-trigger">
-            <span className="hud-val-row">
-              <Flash value={totalPnl} epsilon={0.005} className={`hud-val num ${signClass(totalPnl, 0.005)}`}>
-                {totalPnl !== null ? fmtSignedUsd(totalPnl, 2) : "—"}
+        {/* Center: 3 Clean, High-Clarity KPIs */}
+        <div className="cmd-hud" aria-label="Account summary and open positions">
+          <div className="hud-cell">
+            <span className="hud-label">Account Value</span>
+            <div className="hud-val-row">
+              <Flash value={equity} epsilon={0.005} className="hud-val num">
+                {equity !== null ? fmtUsd(equity, 2) : "—"}
               </Flash>
-            </span>
-          </Tip>
-        </div>
+              <Flash value={totalRetPct} epsilon={0.0005} className={`hud-sub ${signClass(totalRetPct, 0.001)}`}>
+                {fmtSignedPctDirect(totalRetPct, 2)}
+              </Flash>
+            </div>
+          </div>
 
-        <button
-          type="button"
-          className="hud-cell hud-cell-btn hud-cell-positions"
-          data-open={positionsCount > 0 ? (openUpnl >= -0.005 ? "pos" : "neg") : "flat"}
-          onClick={() => uiPrefs.setTab("positions")}
-          title="Open full Positions & Trades view"
-        >
-          <span className="hud-label">Current Positions</span>
-          <span className="hud-val-row">
-            {positionsCount > 0 ? (
-              <span
-                className={`hud-pos-pill num ${openUpnl >= -0.005 ? "hud-pos-pill-long" : "hud-pos-pill-short"}`}
-              >
-                {positionsCount} Open ·{" "}
-                <Flash value={openUpnl} epsilon={0.005}>
-                  {fmtSignedUsd(openUpnl, 2)}
+          <div className="hud-cell">
+            <span className="hud-label">Total P&amp;L</span>
+            <Tip tip={pnlTooltip} className="hud-tip-trigger">
+              <span className="hud-val-row">
+                <Flash value={totalPnl} epsilon={0.005} className={`hud-val num ${signClass(totalPnl, 0.005)}`}>
+                  {totalPnl !== null ? fmtSignedUsd(totalPnl, 2) : "—"}
                 </Flash>
               </span>
-            ) : (
-              <span className="hud-pos-flat">
-                0 Open <span className="muted">(Flat)</span>
-              </span>
-            )}
-          </span>
-        </button>
-      </div>
+            </Tip>
+          </div>
 
-      {/* Right: Quiet System Status Pill + Execution Controls */}
-      <div className="cmd-right">
-        <button
-          type="button"
-          className={`sys-pill sys-pill-${statusTone}`}
-          aria-haspopup="dialog"
-          aria-expanded={statusOpen}
-          onClick={() => setStatusOpen(true)}
-          title="System safety, replay speed, margin & data feed status"
-        >
-          <span className="sys-pill-dot" aria-hidden="true" />
-          <span>{statusPillText}</span>
-        </button>
-
-        <div className="cmd-controls" role="toolbar" aria-label="Trading engine controls">
           <button
             type="button"
-            className={`btn ${running ? "btn-ghost" : "btn-primary"} btn-run`}
-            disabled={offline || busy.has("run") || status === "warming"}
-            aria-busy={busy.has("run") || undefined}
-            onClick={() =>
-              void run("run", running ? "Pause engine" : "Start engine", running ? api.pause : api.start)
+            className="hud-cell hud-cell-btn hud-cell-positions"
+            data-open={positionsCount > 0 ? (openUpnl >= -0.005 ? "pos" : "neg") : "flat"}
+            onClick={() => uiPrefs.setTab("positions")}
+            title="Open full Positions & Trades view"
+          >
+            <span className="hud-label">Current Positions</span>
+            <span className="hud-val-row">
+              {positionsCount > 0 ? (
+                <span className={`hud-pos-pill num ${openUpnl >= -0.005 ? "hud-pos-pill-long" : "hud-pos-pill-short"}`}>
+                  {positionsCount} Open ·{" "}
+                  <Flash value={openUpnl} epsilon={0.005}>
+                    {fmtSignedUsd(openUpnl, 2)}
+                  </Flash>
+                </span>
+              ) : (
+                <span className="hud-pos-flat">
+                  0 Open <span className="muted">(Flat)</span>
+                </span>
+              )}
+            </span>
+          </button>
+        </div>
+
+        {/* Right: Quiet System Status Pill + Execution Controls */}
+        <div className="cmd-right">
+          <button
+            type="button"
+            className={`sys-pill sys-pill-${statusTone}`}
+            data-liveness={live.state}
+            aria-haspopup="dialog"
+            aria-expanded={statusOpen}
+            onClick={() => setStatusOpen(true)}
+            title={
+              live.state === "stale"
+                ? "No stream message within the expected tick window — figures may be out of date"
+                : live.state === "offline"
+                  ? "WebSocket disconnected — showing the last received snapshot; controls disabled"
+                  : "System safety, replay speed, margin & data feed status"
             }
-            title={status === "warming" ? "Engine is warming up" : undefined}
           >
-            {running ? <IconPause size={13} /> : <IconPlay size={13} />}
-            <span>{running ? "Pause" : "Start"}</span>
+            <span className="sys-pill-dot" aria-hidden="true" />
+            <span aria-live="polite">{statusPillText}</span>
           </button>
+
+          <div className="cmd-controls" role="toolbar" aria-label="Trading engine controls">
+            {runBtn}
+            {flattenBtn}
+            {killBtn("bar")}
+          </div>
 
           <button
             type="button"
-            className="btn btn-ghost"
-            disabled={offline || busy.has("flatten")}
-            onClick={() => setConfirm("flatten")}
-            title="Close all open paper positions at market"
+            className="btn btn-ghost cmd-controls-toggle"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={() => setSheetOpen(true)}
           >
-            <IconFlatten size={13} />
-            <span>Flatten</span>
+            <IconMore size={14} />
+            <span>Controls</span>
           </button>
-
-          <button
-            type="button"
-            className="btn btn-kill"
-            disabled={offline || busy.has("kill") || status === "killed"}
-            onClick={() => setConfirm("kill")}
-            aria-describedby="kill-hint"
-          >
-            <IconHazard size={13} />
-            <span>{status === "killed" ? "Killed" : "Kill"}</span>
-          </button>
-          <span id="kill-hint" className="visually-hidden">
-            Closes all open futures contracts immediately and locks the circuit breaker.
-          </span>
         </div>
-      </div>
 
-      {/* System Status, Replay Speed, Margin & Feed Health Dialog */}
-      <Dialog
-        open={statusOpen}
-        onClose={() => setStatusOpen(false)}
-        title="System Status, Replay Speed & Data Feeds"
-        footer={
-          <>
-            {breakerHaltedOrLocked ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  setStatusOpen(false);
-                  setResetOpen(true);
-                }}
-              >
-                Reset Circuit Breaker…
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => {
-                  setStatusOpen(false);
-                  uiPrefs.setTab("risk");
-                }}
-              >
-                Open Risk &amp; Strategy →
-              </button>
-            )}
-            <button type="button" className="btn btn-primary" onClick={() => setStatusOpen(false)}>
-              Done
+        {/* Mobile controls sheet (Pause / Flatten / Kill) */}
+        <Dialog
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title="Engine controls"
+          footer={
+            <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
+              Close
             </button>
-          </>
-        }
-      >
-        <div className="sys-dialog-grid">
-          <div className="dialog-fact">
-            <div className="field-label">Engine &amp; Market Clock</div>
-            <div className="sys-dialog-row">
-              <span>
-                {status ? ENGINE_LABEL[status] : "Connecting"} ({isLiveFeed ? "Live Globex" : "Simulated Replay"})
-              </span>
-              <span className="num">
-                {fmtEtClock(engine?.market_time)} ET · {fmtUtcHm(engine?.market_time)} UTC
-              </span>
+          }
+        >
+          <div className="ctl-sheet">
+            <p className="small muted">
+              {status ? ENGINE_LABEL[status] : "Connecting"} · {positionsCount} open position
+              {positionsCount === 1 ? "" : "s"}
+              {offline ? " · controls unavailable while disconnected" : ""}
+            </p>
+            <div className="ctl-sheet-row">
+              {runBtn}
+              {flattenBtn}
             </div>
-            <div className="small muted">{fmtEtDate(engine?.market_time)}</div>
+            {killBtn("sheet")}
           </div>
+        </Dialog>
 
-          {engine && !isLiveFeed ? (
+        {/* System Status, Replay Speed, Margin & Feed Health Dialog */}
+        <Dialog
+          open={statusOpen}
+          onClose={() => setStatusOpen(false)}
+          title="System Status, Replay Speed & Data Feeds"
+          footer={
+            <>
+              {breakerHaltedOrLocked ? (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setStatusOpen(false);
+                    setResetOpen(true);
+                  }}
+                >
+                  Reset Circuit Breaker…
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    setStatusOpen(false);
+                    uiPrefs.setTab("risk");
+                  }}
+                >
+                  Open Risk &amp; Strategy →
+                </button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={() => setStatusOpen(false)}>
+                Done
+              </button>
+            </>
+          }
+        >
+          <div className="sys-dialog-grid">
             <div className="dialog-fact">
+              <div className="field-label">Stream</div>
               <div className="sys-dialog-row">
-                <span className="field-label">Simulation Replay Speed</span>
-                <SpeedControl view={view} />
+                <span>
+                  {live.state === "live"
+                    ? "Live — receiving updates"
+                    : live.state === "stale"
+                      ? "Stale — socket open but no recent messages"
+                      : live.state === "offline"
+                        ? "Offline — reconnecting"
+                        : "Connecting…"}
+                </span>
+                <span className="num">{live.ageS !== null ? `last msg ${fmtAge(live.ageS)} ago` : "—"}</span>
               </div>
             </div>
-          ) : null}
 
-          <div className="dialog-fact">
-            <div className="field-label">Safety &amp; Margin</div>
-            <div className="sys-dialog-row">
-              <span className="inline-icon-text">
-                <IconShield size={13} />
-                <strong>{breaker ? BREAKER_PLAIN[breaker.state] : "—"}</strong>
-              </span>
-              <span className="num">
-                {marginUtil !== null ? `${fmtPct(marginUtil, 1)} margin used` : "—"}
-              </span>
+            <div className="dialog-fact">
+              <div className="field-label">Engine &amp; Market Clock</div>
+              <div className="sys-dialog-row">
+                <span>
+                  {status ? ENGINE_LABEL[status] : "Connecting"} ({isLiveFeed ? "Live Globex" : "Simulated Replay"})
+                </span>
+                <span className="num">
+                  {fmtEtClock(engine?.market_time)} ET · {fmtUtcHm(engine?.market_time)} UTC
+                </span>
+              </div>
+              <div className="small muted">{fmtEtDate(engine?.market_time)}</div>
             </div>
-            <div className="small muted">
-              {engine ? `${engine.active_roots.length} of 8 markets enabled for trading` : "—"}
-              {channelOn ? " · Geopolitical risk adjustment active" : ""}
+
+            {engine && !isLiveFeed ? (
+              <div className="dialog-fact">
+                <div className="sys-dialog-row">
+                  <span className="field-label">Simulation Replay Speed</span>
+                  <SpeedControl view={view} />
+                </div>
+              </div>
+            ) : null}
+
+            <div className="dialog-fact">
+              <div className="field-label">Safety &amp; Margin</div>
+              <div className="sys-dialog-row">
+                <span className="inline-icon-text">
+                  <IconShield size={13} />
+                  <strong>{breaker ? BREAKER_PLAIN[breaker.state] : "—"}</strong>
+                </span>
+                <span className="num">{marginUtil !== null ? `${fmtPct(marginUtil, 1)} margin used` : "—"}</span>
+              </div>
+              <div className="small muted">
+                {engine ? `${engine.active_roots.length} of 8 markets enabled for trading` : "—"}
+                {channelOn ? " · Geopolitical risk adjustment active" : ""}
+              </div>
             </div>
+
+            {healthEntries.length > 0 ? (
+              <div>
+                <div className="field-label" style={{ marginBottom: 6 }}>
+                  Data Feeds ({okWires}/{totalWires} healthy)
+                </div>
+                <ul className="health-list mono">
+                  {healthEntries.map(([k, v]) => {
+                    const isOk = v.toLowerCase().startsWith("ok");
+                    return (
+                      <li key={k} className="health-row" data-ok={isOk || undefined}>
+                        <span className="health-key">{k}</span>
+                        <span className={`health-val ${isOk ? "pos" : "neg"}`}>{v}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
           </div>
+        </Dialog>
 
-          {healthEntries.length > 0 ? (
-            <div>
-              <div className="field-label" style={{ marginBottom: 6 }}>
-                Data Feeds ({okWires}/{totalWires} healthy)
-              </div>
-              <ul className="health-list mono">
-                {healthEntries.map(([k, v]) => {
-                  const isOk = v.toLowerCase().startsWith("ok");
-                  return (
-                    <li key={k} className="health-row" data-ok={isOk || undefined}>
-                      <span className="health-key">{k}</span>
-                      <span className={`health-val ${isOk ? "pos" : "neg"}`}>{v}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : null}
-        </div>
-      </Dialog>
+        <ConfirmDialog
+          open={confirm === "flatten"}
+          title="Flatten all open futures positions?"
+          confirmLabel={`Flatten ${positionsCount} position${positionsCount === 1 ? "" : "s"}`}
+          busy={busy.has("flatten")}
+          onCancel={() => setConfirm(null)}
+          onConfirm={async () => {
+            if (await run("flatten", "Flatten all", api.flatten)) setConfirm(null);
+          }}
+        >
+          <p>
+            Closes every open paper futures position at market across all 8 commodities. Active markets may enter new
+            positions on later bars if signals qualify.
+          </p>
+          <p className="dialog-fact">
+            Open positions right now: <span className="num">{positionsCount}</span>
+          </p>
+        </ConfirmDialog>
 
-      <ConfirmDialog
-        open={confirm === "flatten"}
-        title="Flatten all open futures positions?"
-        confirmLabel={`Flatten ${positionsCount} position${positionsCount === 1 ? "" : "s"}`}
-        busy={busy.has("flatten")}
-        onCancel={() => setConfirm(null)}
-        onConfirm={async () => {
-          if (await run("flatten", "Flatten all", api.flatten)) setConfirm(null);
-        }}
-      >
-        <p>
-          Closes every open paper futures position at market across all 8 commodities. Active markets may enter new
-          positions on later bars if signals qualify.
-        </p>
-        <p className="dialog-fact">
-          Open positions right now: <span className="num">{positionsCount}</span>
-        </p>
-      </ConfirmDialog>
+        <ConfirmDialog
+          open={confirm === "kill"}
+          tone="danger"
+          title="Engage portfolio kill switch?"
+          confirmLabel="Engage kill switch"
+          busy={busy.has("kill")}
+          onCancel={() => setConfirm(null)}
+          onConfirm={async () => {
+            if (await run("kill", "Kill switch", api.kill)) setConfirm(null);
+          }}
+        >
+          <ul className="kill-list">
+            <li>
+              <strong>Closes</strong>{" "}
+              {positionsCount === 0
+                ? "any open futures contracts immediately (0 open right now)."
+                : `all ${positionsCount} open futures position${positionsCount === 1 ? "" : "s"} immediately.`}
+            </li>
+            <li>
+              Sets the engine to <strong>killed</strong> and <strong>locks</strong> the portfolio circuit breaker.
+            </li>
+            <li>
+              Trading remains paused until you confirm <kbd>RESET</kbd>, resuming on 10-trade{" "}
+              <strong>probation</strong> (50% risk).
+            </li>
+          </ul>
+        </ConfirmDialog>
 
-      <ConfirmDialog
-        open={confirm === "kill"}
-        tone="danger"
-        title="Engage portfolio kill switch?"
-        confirmLabel="Engage kill switch"
-        busy={busy.has("kill")}
-        onCancel={() => setConfirm(null)}
-        onConfirm={async () => {
-          if (await run("kill", "Kill switch", api.kill)) setConfirm(null);
-        }}
-      >
-        <ul className="kill-list">
-          <li>
-            <strong>Closes</strong>{" "}
-            {positionsCount === 0
-              ? "any open futures contracts immediately (0 open right now)."
-              : `all ${positionsCount} open futures position${positionsCount === 1 ? "" : "s"} immediately.`}
-          </li>
-          <li>
-            Sets the engine to <strong>killed</strong> and <strong>locks</strong> the portfolio circuit breaker.
-          </li>
-          <li>
-            Trading remains paused until you confirm <kbd>RESET</kbd>, resuming on 10-trade{" "}
-            <strong>probation</strong> (50% risk).
-          </li>
-        </ul>
-      </ConfirmDialog>
+        <BreakerResetDialog open={resetOpen} breaker={breaker} onClose={() => setResetOpen(false)} />
+      </header>
 
-      <BreakerResetDialog
-        open={resetOpen}
-        breaker={breaker}
-        onClose={() => setResetOpen(false)}
-      />
-    </header>
+      {/* Slim sticky bar: key numbers never scroll away. */}
+      <div className="slimbar" data-visible={slim || undefined} aria-hidden={!slim} data-liveness={live.state}>
+        <span className={`slim-dot slim-dot-${statusTone}`} aria-hidden="true" />
+        <span className="slim-cell">
+          <span className="slim-k">Equity</span>
+          <span className="slim-v num">{equity !== null ? fmtUsd(equity, 2) : "—"}</span>
+        </span>
+        <span className="slim-cell">
+          <span className="slim-k">P&amp;L</span>
+          <span className={`slim-v num ${signClass(totalPnl, 0.005)}`}>
+            {totalPnl !== null ? fmtSignedUsd(totalPnl, 2) : "—"}
+          </span>
+        </span>
+        <span className="slim-cell">
+          <span className="slim-k">Margin</span>
+          <span className="slim-v num">{marginUtil !== null ? fmtPct(marginUtil, 1) : "—"}</span>
+        </span>
+        <span className="slim-cell slim-regime" title={regime ? REGIME_BLURB[regime] : undefined}>
+          <span className="slim-k">{selComm ? (SHORT_COMMODITY_NAME[selComm.root] ?? selComm.root) : "Regime"}</span>
+          {regime ? (
+            <span className="slim-v" style={{ color: REGIME_COLOR[regime] }}>
+              <i className="slim-regime-dot" style={{ background: REGIME_COLOR[regime] }} aria-hidden="true" />
+              {REGIME_LABEL[regime]}
+            </span>
+          ) : (
+            <span className="slim-v">—</span>
+          )}
+        </span>
+        {live.state !== "live" ? (
+          <span className="slim-cell slim-stale">
+            {live.state === "stale" ? "STALE" : live.state === "offline" ? "OFFLINE" : "CONNECTING"}
+          </span>
+        ) : null}
+      </div>
+    </>
   );
+}
+
+function fmtAge(s: number): string {
+  if (s < 90) return `${s}s`;
+  if (s < 5400) return `${Math.round(s / 60)}m`;
+  return `${Math.round(s / 3600)}h`;
 }
 
 /** High-visibility alert banner rendered below CommandBar only when circuit breaker is halted/locked. */
@@ -483,7 +613,7 @@ export function BreakerBanner({ view }: { view: ConsoleView }) {
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          disabled={view.conn !== "open"}
+          disabled={view.conn !== "open" || !engine}
           onClick={() => setResetOpen(true)}
         >
           Reset Breaker…

@@ -75,6 +75,7 @@ function Lean({ o }: { o: OutlookView }) {
         <span className="olean-mid" />
         <i
           className={o.lean >= 0 ? "up" : "dn"}
+          data-dir={o.lean >= 0 ? "long" : "short"}
           style={
             o.lean >= 0
               ? { left: "50%", width: `${o.lean * 50}%` }
@@ -82,7 +83,10 @@ function Lean({ o }: { o: OutlookView }) {
           }
         />
       </div>
-      <div className="olean-lbl mono">
+      <div
+        className="olean-lbl mono"
+        title={`Directional lean ${fmtSigned(o.lean, 2)} (−1 bearish … +1 bullish) · probability of an up move ${fmtPct(o.p_up, 1)}`}
+      >
         <span className="muted">Bearish</span>
         <b className="num">
           {fmtSigned(o.lean, 2)} · P↑ {fmtPct(o.p_up, 1)}
@@ -105,7 +109,9 @@ function Drivers({
     <ul className="odrv">
       {items.map((d) => (
         <li key={d.key}>
-          <span className="odrv-l">{d.label}</span>
+          <span className="odrv-l" title={d.label}>
+            {d.label}
+          </span>
           <span className="odrv-bar" aria-hidden="true">
             <i
               data-sign={d.value >= 0 ? "pos" : "neg"}
@@ -119,7 +125,10 @@ function Drivers({
               }
             />
           </span>
-          <span className="num odrv-v">
+          <span
+            className="num odrv-v"
+            title={`${d.label}: ${unit === "vol" ? `${d.value.toFixed(1)} vol pts` : `${fmtSigned(d.value, 2)} lean`}`}
+          >
             {unit === "vol" ? `${d.value.toFixed(1)} pts` : fmtSigned(d.value, 2)}
           </span>
         </li>
@@ -228,7 +237,9 @@ export function OutlookPanel({
               </h3>
               <Drivers items={o.vol_drivers} unit="vol" />
               {o.iv_standin ? (
-                <p className="small warn-txt">IV30 unavailable — using EWMA realized-vol stand-in.</p>
+                <p className="small warn-txt" title="Implied-vol source: RV stand-in (EWMA realized volatility)">
+                  IV30 unavailable — using EWMA realized-vol stand-in.
+                </p>
               ) : null}
             </div>
 
