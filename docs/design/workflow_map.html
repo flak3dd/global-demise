@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacroSentiment v3.2 — workflow map</title>
+<meta name="description" content="Venn, workflow tree and LOC treemap of the MacroSentiment v3.2 paper-trading engine, Sentinel supervisor and operator console.">
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#07090d; --panel:#0f131b; --raised:#141a24; --raised-2:#1b2230;
+  --hair:#1e2634; --hair-2:#2c384e;
+  --text:#edf0f5; --text-2:#c5ccd8; --muted:#8490a3; --faint:#586376;
+  --calm:#2dd4bf; --anxiety:#f59e0b; --panic:#f43f5e; --euphoria:#c084fc; --info:#60a5fa;
+  --sans:"Inter Tight",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{background:var(--bg);color:var(--text)}
+body{margin:0;padding:0 0 64px;font-family:var(--sans);font-size:13px;line-height:1.5;
+  background:radial-gradient(1200px 600px at 15% -10%,#0d1622 0%,var(--bg) 60%) no-repeat,var(--bg)}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+header.top{padding:34px 0 18px;border-bottom:1px solid var(--hair)}
+.eyebrow{font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--calm)}
+h1{margin:8px 0 6px;font-size:25px;letter-spacing:-.01em;font-weight:650}
+.lede{margin:0;max-width:76ch;color:var(--text-2);font-size:13px}
+.meta{margin-top:14px;display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-family:var(--mono);font-size:10.5px;padding:3px 8px;border-radius:3px;
+  border:1px solid var(--hair-2);background:var(--raised);color:var(--text-2);white-space:nowrap}
+.chip b{color:var(--text);font-weight:600}
+section{margin:44px 0 0}
+h2{font-size:16.5px;margin:0 0 4px;letter-spacing:-.005em;font-weight:640}
+h2 .num{font-family:var(--mono);font-size:11px;color:var(--faint);margin-right:9px;font-weight:500}
+.sub{margin:0 0 18px;color:var(--muted);font-size:12px;max-width:88ch}
+.card{background:var(--panel);border:1px solid var(--hair);border-radius:6px;padding:18px}
+figure{margin:0}
+svg{display:block;width:100%;height:auto;overflow:visible}
+text{font-family:var(--sans)}
+.mono{font-family:var(--mono)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;font-size:11.5px;color:var(--text-2)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:11px;height:11px;border-radius:2px;display:inline-block}
+.regions{margin-top:18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:1px;
+  background:var(--hair);border:1px solid var(--hair);border-radius:5px;overflow:hidden}
+.reg{background:var(--panel);padding:11px 13px}
+.reg h4{margin:0 0 3px;font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--text)}
+.reg p{margin:0;font-size:11.5px;color:var(--muted);line-height:1.45}
+.reg code{font-family:var(--mono);font-size:10.5px;color:var(--faint);display:block;margin-top:5px}
+.tree{display:flex;flex-direction:column;gap:1px;background:var(--hair);border:1px solid var(--hair);border-radius:6px;overflow:hidden}
+.lane{background:var(--panel);padding:0}
+.lane-head{padding:12px 15px 11px;border-left:3px solid currentColor;background:var(--raised)}
+.lane-head .lt{font-size:12.5px;font-weight:640;color:var(--text)}
+.lane-head .ls{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:2px}
+.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:1px;background:var(--hair)}
+.stage{background:var(--panel);padding:11px 12px}
+.stage .st{font-size:11.5px;font-weight:600;color:var(--text)}
+.stage .ss{font-family:var(--mono);font-size:10px;color:var(--faint);margin:1px 0 7px}
+.stage ul{margin:0;padding-left:13px}
+.stage li{font-size:11px;color:var(--muted);line-height:1.42;margin-bottom:1px}
+.stage li::marker{color:var(--hair-2)}
+.tm-key{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}
+.tm-key button{font:inherit;font-size:11px;padding:4px 9px;border-radius:3px;cursor:pointer;
+  background:var(--raised);border:1px solid var(--hair-2);color:var(--text-2);
+  display:inline-flex;align-items:center;gap:6px}
+.tm-key button[aria-pressed="true"]{border-color:var(--text-2);color:var(--text);background:var(--raised-2)}
+.tm-key button:hover{background:var(--raised-2)}
+.tm .cell rect{transition:fill-opacity .12s ease}
+.tm .leaf:hover rect{fill-opacity:.42}
+footer{margin-top:52px;padding-top:16px;border-top:1px solid var(--hair);color:var(--faint);font-size:11px}
+footer code{font-family:var(--mono);color:var(--muted)}
+@media (max-width:760px){
+  h1{font-size:21px}
+  .wrap{padding:0 14px}
+  .stages{grid-template-columns:1fr 1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="eyebrow">MacroSentiment &alpha; &middot; v3.2 Commodities Edition &middot; workflow map</div>
+  <h1>How a trade happens here, from three angles</h1>
+  <p class="lede">
+    One diagram cannot hold this system. The <em>logic</em> is a three-way conjunction &mdash; a
+    trade exists only where signal, risk and execution overlap. The <em>process</em> is three
+    concurrent lanes that must never merge. And the <em>mass</em> of the code is not where the
+    philosophy is. The three views below are the same workflow at three resolutions.
+  </p>
+  <div class="meta">
+    <span class="chip"><b>44,053</b> lines measured</span>
+    <span class="chip"><b>140</b> source files</span>
+    <span class="chip"><b>18</b> workflow stages</span>
+    <span class="chip"><b>8</b> commodities &middot; <b>8</b> hypotheses (7 live)</span>
+    <span class="chip">largest group: <b>Console UI</b> 36%</span>
+    <span class="chip">paper money only</span>
+  </div>
+</header>
+
+<section>
+  <h2><span class="num">01</span>The workflow Venn &mdash; a trade is a three-way conjunction</h2>
+  <p class="sub">
+    Three independent gates must pass in order. <b>Signal</b> decides direction and conviction.
+    <b>Risk</b> decides whether a permitted size exists at all. <b>Execution</b> decides whether
+    that size may be sent <em>now</em> &mdash; gate, no-trade band, roll window, lot step. Any pair
+    without the third produces activity but never a position, which is why the engine can look
+    busy while the book is flat.
+  </p>
+  <div class="card">
+    <figure><svg viewBox="0 0 1100 540" role="img" aria-label="Venn diagram: signal, risk and execution must all hold for a trade">
+<defs>
+<radialGradient id="g-signal" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.46"/><stop offset="70%" stop-color="#2dd4bf" stop-opacity="0.22"/><stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.10"/></radialGradient>
+<radialGradient id="g-risk" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#60a5fa" stop-opacity="0.46"/><stop offset="70%" stop-color="#60a5fa" stop-opacity="0.22"/><stop offset="100%" stop-color="#60a5fa" stop-opacity="0.10"/></radialGradient>
+<radialGradient id="g-exec" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#c084fc" stop-opacity="0.46"/><stop offset="70%" stop-color="#c084fc" stop-opacity="0.22"/><stop offset="100%" stop-color="#c084fc" stop-opacity="0.10"/></radialGradient>
+</defs>
+<g style="mix-blend-mode:screen">
+<path d="M 354.0 208.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="url(#g-signal)"/>
+<path d="M 270.0 352.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="url(#g-risk)"/>
+<path d="M 438.0 352.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="url(#g-exec)"/>
+</g>
+<path d="M 354.0 208.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="none" stroke="#2dd4bf" stroke-opacity="0.6" stroke-width="1.4"/>
+<path d="M 270.0 352.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="none" stroke="#60a5fa" stroke-opacity="0.6" stroke-width="1.4"/>
+<path d="M 438.0 352.0 a 196.0 196.0 0 1 0 392.0 0 a 196.0 196.0 0 1 0 -392.0 0 Z" fill="none" stroke="#c084fc" stroke-opacity="0.6" stroke-width="1.4"/>
+<text x="550" y="34" text-anchor="middle" font-size="15" font-weight="700" letter-spacing="2.5" fill="#2dd4bf">SIGNAL</text>
+<text x="550" y="51" text-anchor="middle" font-size="11" font-style="italic" fill="#8490a3">what to do</text>
+<text x="152" y="452" text-anchor="middle" font-size="15" font-weight="700" letter-spacing="2.5" fill="#60a5fa">RISK</text>
+<text x="152" y="469" text-anchor="middle" font-size="11" font-style="italic" fill="#8490a3">how much</text>
+<text x="948" y="452" text-anchor="middle" font-size="15" font-weight="700" letter-spacing="2.5" fill="#c084fc">EXECUTION</text>
+<text x="948" y="469" text-anchor="middle" font-size="11" font-style="italic" fill="#8490a3">how it lands</text>
+<text x="550.0" y="89.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">S</text>
+<text x="550.0" y="103.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">signal only</text>
+<text x="414.0" y="223.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">S&#183;R</text>
+<text x="414.0" y="237.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">no order</text>
+<text x="686.0" y="223.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">S&#183;E</text>
+<text x="686.0" y="237.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">capped size</text>
+<text x="550.0" y="303.0" text-anchor="middle" font-family="var(--mono)" font-size="13.5" font-weight="700" fill="#edf0f5" fill-opacity="1">S&#183;R&#183;E</text>
+<text x="550.0" y="317.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">a live trade</text>
+<text x="366.0" y="411.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">R</text>
+<text x="366.0" y="425.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">risk only</text>
+<text x="734.0" y="411.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">E</text>
+<text x="734.0" y="425.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">execution only</text>
+<text x="550.0" y="461.0" text-anchor="middle" font-family="var(--mono)" font-size="11.5" font-weight="600" fill="#edf0f5" fill-opacity="0.8">R&#183;E</text>
+<text x="550.0" y="475.0" text-anchor="middle" font-size="9.5" fill="#c5ccd8" fill-opacity="0.7" letter-spacing=".03em">no direction</text>
+</svg></figure>
+    <div class="legend">
+      <span><i class="sw" style="background:#2dd4bf"></i>Signal &mdash; features, regime, hypotheses</span>
+      <span><i class="sw" style="background:#60a5fa"></i>Risk &mdash; vol target, caps, breaker</span>
+      <span><i class="sw" style="background:#c084fc"></i>Execution &mdash; gate, sizing, broker</span>
+      <span style="color:var(--muted)">S&#183;R&#183;E is the only region where a fill exists</span>
+    </div>
+    <div class="regions">
+<div class="reg"><h4>1. Signal only</h4><p>A hypothesis fires, but sizing or the gate refuses it. Nothing is sent.<code>signals.py &rarr; engine</code></p></div>
+<div class="reg"><h4>2. Risk only</h4><p>Position limits are free, but no hypothesis is enabled or |D| is below the entry bar.<code>risk.py &rarr; idle</code></p></div>
+<div class="reg"><h4>3. Execution only</h4><p>Broker, rolls and ledgers keep running with a flat book (marks, margin, T-bill).<code>futures_paper.py</code></p></div>
+<div class="reg"><h4>4. Signal + Risk</h4><p>Direction and size agree but are blocked: stale senders, fear-rising timing, no-trade band.<code>sentiment_gate &middot; apply_timing</code></p></div>
+<div class="reg"><h4>5. Signal + Execution</h4><p>Fills happen, but every size is pinned by a cap, so the edge is truncated.<code>binding_cap reported</code></p></div>
+<div class="reg"><h4>6. Risk + Execution</h4><p>A safe machine with empty orders: D &asymp; 0, so vol targeting sizes to zero lots.<code>sizing_c &rarr; 0</code></p></div>
+<div class="reg"><h4>7. A live trade</h4><p>Signal &times; Risk &times; Execution: hypothesis, causal features and a funded, permitted order all line up.<code>engine._rebalance_universe</code></p></div>
+</div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="num">02</span>The workflow tree &mdash; three lanes that must not merge</h2>
+  <p class="sub">
+    Lane A is the only writer. Lane B is deliberately powerless: it reads, archives, analyses and
+    <em>recommends</em>, and the schema itself refuses an Applier. Lane C can issue guarded commands
+    but cannot invent a hypothesis. The separation is a safety property, not a code-organisation
+    preference.
+  </p>
+  <div class="tree">
+<div class="lane" style="color:#2dd4bf">
+<div class="lane-head"><div class="lt">Lane A &middot; Engine process</div><div class="ls">python -m macrosentiment &middot; fastapi + uvicorn :8000</div></div>
+<div class="stages">
+<div class="stage">
+<div class="st">1 &middot; Warm-up<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">engine.warmup()</div>
+<ul><li>point-in-time history replay</li><li>feature accumulation</li><li>initial allocation</li></ul>
+</div>
+<div class="stage">
+<div class="st">2 &middot; Ingest<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">data/*.py</div>
+<ul><li>CME/CBOT curves + ticks</li><li>Cboe OVX/GVZ &middot; 25&Delta; skew</li><li>CFTC COT (PIT-gated)</li><li>11 news wires &middot; CFR conflicts</li></ul>
+</div>
+<div class="stage">
+<div class="st">3 &middot; Compute<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">per bar, per root</div>
+<ul><li>features F&#771;/G&#771;/ATR/IV</li><li>regime &theta;<sub>c</sub> transitions</li><li>panic / euphoria episodes</li><li>sentiment-gate report</li></ul>
+</div>
+<div class="stage">
+<div class="st">4 &middot; Decide<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">signal &times; risk &times; execution</div>
+<ul><li>vol-target direction book</li><li>H1/H3 tactical + H2a/H4a overlays</li><li>caps: margin &middot; gross &middot; gap</li><li>timing gate vs rebalance band</li></ul>
+</div>
+<div class="stage">
+<div class="st">5 &middot; Execute<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">futures_paper.py</div>
+<ul><li>calendar-spread rolls first</li><li>fills, fees, T-bill accrual</li><li>stops &middot; 2R targets &middot; trims</li><li>all 8 ledgers marked</li></ul>
+</div>
+<div class="stage">
+<div class="st">6 &middot; Guard<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">risk.py breaker</div>
+<ul><li>dd_20d / dd_hwm / dd_daily</li><li>normal &rarr; probation &rarr; halted</li><li>locked = terminal</li><li>operator reset w/ reviewer</li></ul>
+</div>
+<div class="stage">
+<div class="st">7 &middot; Publish</div>
+<div class="ss">api/app.py + store.py</div>
+<ul><li>SQLite WAL commit</li><li>/ws tick &middot; status frames</li><li>GET snapshots for console</li><li>world outlook log (6 h)</li></ul>
+</div>
+</div></div>
+<div class="lane" style="color:#f59e0b">
+<div class="lane-head"><div class="lt">Lane B &middot; Sentinel supervisor</div><div class="ls">separate process &middot; GET + mode=ro only &middot; no Applier</div></div>
+<div class="stages">
+<div class="stage">
+<div class="st">&#9312; Observer<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">every 300 s</div>
+<ul><li>sanitized telemetry</li><li>feed health per provider</li><li>equity &amp; bar archive</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9313; Archivist<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">append-only</div>
+<ul><li>event/publish/available ts</li><li>UPDATE + DELETE refused</li><li>spec_hash locked</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9314; Referencer<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">every 900 s</div>
+<ul><li>peer &amp; ETF refs</li><li>internal consistency</li><li>divergence &gt; 3%</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9315; Analyst<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">4 lenses</div>
+<ul><li>calibration &middot; Brier</li><li>ledger effectiveness</li><li>CUSUM drift</li><li>attribution</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9316; Conceptualiser<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">daily lab</div>
+<ul><li>draft hypotheses</li><li>pre-register</li><li>hash the spec</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9317; Challenger<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">&le; 4 experiments</div>
+<ul><li>fight the hypothesis</li><li>deflated Sharpe</li><li>BH-FDR control</li></ul>
+</div>
+<div class="stage">
+<div class="st">&#9318; Reviewer</div>
+<div class="ss">human gate</div>
+<ul><li>mature / primary checks</li><li>recommend only</li><li>decisions.applied_ts NULL</li></ul>
+</div>
+</div></div>
+<div class="lane" style="color:#7dd3fc">
+<div class="lane-head"><div class="lt">Lane C &middot; Operator surfaces</div><div class="ls">read-mostly, guarded writes &middot; nothing here can fabricate a trade</div></div>
+<div class="stages">
+<div class="stage">
+<div class="st">Console<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">6 workspace tabs</div>
+<ul><li>Overview</li><li>Positions &amp; Trades</li><li>Markets</li><li>World Risks</li><li>Risk &amp; Sizing</li><li>Ledgers &amp; Strategy</li></ul>
+</div>
+<div class="stage">
+<div class="st">Commands<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">POST &middot; X-API-Key</div>
+<ul><li>start / pause / speed</li><li>flatten / kill</li><li>commodity &amp; hypothesis toggles</li><li>profile preset &amp; weights</li></ul>
+</div>
+<div class="stage">
+<div class="st">Native iOS<span style="opacity:.3"> &rarr;</span></div>
+<div class="ss">SwiftUI + widgets</div>
+<ul><li>same REST contract</li><li>shared models</li><li>read-only console</li></ul>
+</div>
+<div class="stage">
+<div class="st">Snapshots</div>
+<div class="ss">scripts/daily_snapshot.py</div>
+<ul><li>read-only SQLite</li><li>GET-only live state</li><li>secret-scanned output</li></ul>
+</div>
+</div></div>
+</div>
+</section>
+
+<section>
+  <h2><span class="num">03</span>The codebase treemap &mdash; where the mass actually sits</h2>
+  <p class="sub">
+    Cell area is lines of code measured from this working tree by
+    <code class="mono">docs/design/gen_workflow_map.py</code>; groups are architectural roles, not
+    directories. The decision core &mdash; the part that carries the edge &mdash; is a thin slice
+    next to the console, which is the honest picture of where the effort went.
+  </p>
+  <div class="card">
+    <div class="tm-key">
+<button type="button" aria-pressed="true" data-g="console" title="React 19 + TradingView lightweight-charts, six workspace tabs, regime seismograph"><span class="sw" style="background:#7dd3fc;opacity:.85"></span>Console UI <span class="mono" style="color:var(--faint)">35.7%</span></button>
+<button type="button" aria-pressed="true" data-g="ios" title="SwiftUI console, shared models and widgets over the same REST contract"><span class="sw" style="background:#fb7185;opacity:.85"></span>Native iOS <span class="mono" style="color:var(--faint)">19.5%</span></button>
+<button type="button" aria-pressed="true" data-g="decision" title="Causal F/G sentiment channels, per-root regime machine, vol-target sizing, stop/gap risk, sentiment gate, H1-H6 hypothesis definitions"><span class="sw" style="background:#2dd4bf;opacity:.85"></span>Decision core <span class="mono" style="color:var(--faint)">9.2%</span></button>
+<button type="button" aria-pressed="true" data-g="tests" title="pytest suite including hypothesis property invariants and Sentinel read-only proofs"><span class="sw" style="background:#94a3b8;opacity:.85"></span>Tests <span class="mono" style="color:var(--faint)">8.5%</span></button>
+<button type="button" aria-pressed="true" data-g="orchestration" title="The bar loop itself: warm-up replay, per-bar pipeline, settlement rebalance, breaker, ledger marks, world outlook, settings, persistence"><span class="sw" style="background:#60a5fa;opacity:.85"></span>Orchestration <span class="mono" style="color:var(--faint)">8.4%</span></button>
+<button type="button" aria-pressed="true" data-g="data" title="Live CME/CBOT curves, Cboe OVX/GVZ and ETF 25-delta skew, PIT-gated CFTC COT, 11 news wires, CFR conflict tracker"><span class="sw" style="background:#f97316;opacity:.85"></span>Data feeds <span class="mono" style="color:var(--faint)">6.3%</span></button>
+<button type="button" aria-pressed="true" data-g="sentinel" title="Observer to Archivist to Referencer to Analyst to Conceptualiser to Challenger to Reviewer. Deliberately no Applier"><span class="sw" style="background:#f59e0b;opacity:.85"></span>Sentinel (read-only) <span class="mono" style="color:var(--faint)">5.7%</span></button>
+<button type="button" aria-pressed="true" data-g="exec" title="FuturesPaperBroker: fills, commission, calendar-spread rolls, margin, T-bill accrual, and the 8 parallel ledgers (5 twins + 2 profile shadows + cash hurdle)"><span class="sw" style="background:#c084fc;opacity:.85"></span>Execution & ledger <span class="mono" style="color:var(--faint)">3.0%</span></button>
+<button type="button" aria-pressed="true" data-g="api" title="FastAPI read routes, guarded POST commands, /ws tick frames, pydantic schemas"><span class="sw" style="background:#22d3ee;opacity:.85"></span>API surface <span class="mono" style="color:var(--faint)">2.1%</span></button>
+<button type="button" aria-pressed="true" data-g="scripts" title="Read-only daily snapshot for the external trademonitor agent"><span class="sw" style="background:#a3e635;opacity:.85"></span>Operator scripts <span class="mono" style="color:var(--faint)">1.5%</span></button>
+</div>
+    <figure><svg class="tm" viewBox="0 0 1100 620" role="img" aria-label="Treemap of the codebase; cell area is proportional to lines of code">
+<defs>
+<pattern id="hatch-console" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#7dd3fc" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#7dd3fc" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-ios" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#fb7185" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#fb7185" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-decision" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#2dd4bf" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#2dd4bf" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-tests" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#94a3b8" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#94a3b8" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-orchestration" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#60a5fa" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#60a5fa" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-data" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#f97316" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#f97316" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-sentinel" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#f59e0b" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#f59e0b" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-exec" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#c084fc" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#c084fc" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-api" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#22d3ee" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#22d3ee" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+<pattern id="hatch-scripts" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#a3e635" fill-opacity="0.055"/><line x1="0" y1="0" x2="0" y2="5" stroke="#a3e635" stroke-opacity="0.30" stroke-width="1.1"/></pattern>
+</defs>
+<rect width="100%" height="100%" fill="#0a0e15"/>
+<g class="grp" data-g="console">
+<rect x="0.0" y="0.0" width="392.9" height="620.0" fill="#7dd3fc" fill-opacity="0.055" stroke="#7dd3fc" stroke-opacity="0.5" stroke-width="1"/>
+<text x="7.0" y="13.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#7dd3fc">CONSOLE UI</text>
+<text x="385.9" y="13.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#7dd3fc" fill-opacity=".72">15,736</text>
+<g class="leaf rest"><title>5,309 lines in 45 small files — e.g. frontend/src/components/world/OutlookPanel.tsx, frontend/src/components/SizingPanel.tsx, frontend/src/components/CommodityRail.tsx, frontend/src/components/AttentionPanel.tsx, frontend/src/components/world/ConflictDetail.tsx, frontend/src/components/LedgersPanel.tsx</title><rect x="3.0" y="22.0" width="385.9" height="199.7" rx="1.5" fill="url(#hatch-console)" stroke="#7dd3fc" stroke-opacity="0.30" stroke-width="0.7" stroke-dasharray="3 2"/></g>
+<text x="6.5" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.72" pointer-events="none">45 small files</text>
+<text x="6.5" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">5,309 lines</text>
+<g class="leaf"><title>components/EquityHistoryChart.tsx — 2,297 lines</title><rect x="3.0" y="222.7" width="213.6" height="155.6" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="6.5" y="233.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">components/EquityHistoryChart.tsx</text>
+<text x="6.5" y="243.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">2,297 lines</text>
+<g class="leaf"><title>components/PositionsPanel.tsx — 935 lines</title><rect x="217.6" y="222.7" width="86.4" height="155.6" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="221.1" y="233.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">PositionsPanel…</text>
+<text x="221.1" y="243.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">935 lines</text>
+<g class="leaf"><title>components/MainChart.tsx — 909 lines</title><rect x="305.0" y="222.7" width="83.9" height="155.6" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="308.5" y="233.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">MainChart.tsx</text>
+<text x="308.5" y="243.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">909 lines</text>
+<g class="leaf"><title>components/ProfilePanel.tsx — 705 lines</title><rect x="3.0" y="379.3" width="82.6" height="122.4" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="6.5" y="389.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ProfilePanel.tsx</text>
+<text x="6.5" y="399.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">705 lines</text>
+<g class="leaf"><title>components/TradingBlotter.tsx — 653 lines</title><rect x="3.0" y="502.7" width="82.6" height="113.3" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="6.5" y="513.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">TradingBlotter…</text>
+<text x="6.5" y="523.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">653 lines</text>
+<g class="leaf"><title>components/CommandBar.tsx — 629 lines</title><rect x="86.6" y="379.3" width="111.8" height="80.6" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="90.1" y="389.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">CommandBar.tsx</text>
+<text x="90.1" y="399.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">629 lines</text>
+<g class="leaf"><title>api/types.ts — 608 lines</title><rect x="86.6" y="460.9" width="111.8" height="77.8" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="90.1" y="471.4" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">api/types.ts</text>
+<text x="90.1" y="481.4" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">608 lines</text>
+<g class="leaf"><title>App.tsx — 596 lines</title><rect x="86.6" y="539.7" width="111.8" height="76.3" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="90.1" y="550.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">App.tsx</text>
+<text x="90.1" y="560.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">596 lines</text>
+<g class="leaf"><title>components/world/WorldView.tsx — 587 lines</title><rect x="199.4" y="379.3" width="96.8" height="86.8" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="202.9" y="389.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">WorldView.tsx</text>
+<text x="202.9" y="399.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">587 lines</text>
+<g class="leaf"><title>state/store.ts — 556 lines</title><rect x="297.3" y="379.3" width="91.7" height="86.8" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="300.8" y="389.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">state/store.ts</text>
+<text x="300.8" y="399.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">556 lines</text>
+<g class="leaf"><title>components/world/WorldMap.tsx — 388 lines</title><rect x="199.4" y="467.1" width="69.2" height="79.9" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="202.9" y="477.6" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">WorldMap.tsx</text>
+<text x="202.9" y="487.6" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">388 lines</text>
+<g class="leaf"><title>lib/domain.ts — 331 lines</title><rect x="199.4" y="548.0" width="69.2" height="68.0" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="202.9" y="558.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">lib/domain.ts</text>
+<text x="202.9" y="568.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">331 lines</text>
+<g class="leaf"><title>components/CurveAndSentimentPanel.tsx — 327 lines</title><rect x="269.6" y="467.1" width="59.7" height="77.8" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="273.1" y="477.6" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">CurveAndSe…</text>
+<text x="273.1" y="487.6" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">327 lines</text>
+<g class="leaf"><title>components/RiskPanel.tsx — 321 lines</title><rect x="330.3" y="467.1" width="58.6" height="77.8" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="333.8" y="477.6" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">RiskPanel…</text>
+<text x="333.8" y="487.6" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">321 lines</text>
+<g class="leaf"><title>components/NewsPanel.tsx — 304 lines</title><rect x="269.6" y="545.9" width="61.5" height="70.1" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="273.1" y="556.4" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">NewsPanel.t…</text>
+<text x="273.1" y="566.4" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">304 lines</text>
+<g class="leaf"><title>components/MarketSummaryCard.tsx — 281 lines</title><rect x="332.1" y="545.9" width="56.8" height="70.1" rx="1.5" fill="#7dd3fc" fill-opacity="0.16" stroke="#7dd3fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="335.6" y="556.4" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">MarketSumm…</text>
+<text x="335.6" y="566.4" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">281 lines</text>
+</g>
+<g class="grp" data-g="ios">
+<rect x="392.9" y="0.0" width="315.1" height="421.8" fill="#fb7185" fill-opacity="0.055" stroke="#fb7185" stroke-opacity="0.5" stroke-width="1"/>
+<text x="399.9" y="13.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#fb7185">NATIVE IOS</text>
+<text x="701.0" y="13.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#fb7185" fill-opacity=".72">8,585</text>
+<g class="leaf rest"><title>2,265 lines in 16 small files — e.g. ios/MacroSentimentIOS/Views/MarketsTabView.swift, ios/MacroSentimentIOS/Views/PositionsTabView.swift, ios/MacroSentimentIOSTests/WireDecodingTests.swift, ios/MacroSentimentIOS/Views/ServerAuthSheet.swift, ios/MacroSentimentIOS/Theme/Theme.swift, ios/MacroSentimentIOS/Services/AlertMonitor.swift</title><rect x="395.9" y="22.0" width="210.2" height="152.2" rx="1.5" fill="url(#hatch-ios)" stroke="#fb7185" stroke-opacity="0.30" stroke-width="0.7" stroke-dasharray="3 2"/></g>
+<text x="399.4" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.72" pointer-events="none">16 small files</text>
+<text x="399.4" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">2,265 lines</text>
+<g class="leaf"><title>ios/Models/ConsoleModels.swift — 1,050 lines</title><rect x="607.1" y="22.0" width="96.9" height="152.2" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="610.6" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ConsoleModels.swift</text>
+<text x="610.6" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">1,050 lines</text>
+<g class="leaf"><title>ios/Services/ConsoleStore.swift — 942 lines</title><rect x="395.9" y="175.2" width="104.3" height="126.8" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="399.4" y="185.7" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ConsoleStore.swift</text>
+<text x="399.4" y="195.7" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">942 lines</text>
+<g class="leaf"><title>ios/Views/TerminalTabView.swift — 853 lines</title><rect x="395.9" y="303.1" width="104.3" height="114.8" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="399.4" y="313.6" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">TerminalTabView.swi…</text>
+<text x="399.4" y="323.6" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">853 lines</text>
+<g class="leaf"><title>ios/Views/WorldFleetTabView.swift — 787 lines</title><rect x="501.2" y="175.2" width="114.9" height="96.0" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="504.7" y="185.7" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">WorldFleetTabView.swi…</text>
+<text x="504.7" y="195.7" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">787 lines</text>
+<g class="leaf"><title>ios/Theme/Components.swift — 597 lines</title><rect x="617.1" y="175.2" width="86.9" height="96.0" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="620.6" y="185.7" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">Components.swift</text>
+<text x="620.6" y="195.7" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">597 lines</text>
+<g class="leaf"><title>ios/Views/ControlsTabView.swift — 565 lines</title><rect x="501.2" y="272.3" width="100.4" height="78.6" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="504.7" y="282.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ControlsTabView.sw…</text>
+<text x="504.7" y="292.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">565 lines</text>
+<g class="leaf"><title>ios/Views/ProfileSlidersCard.swift — 475 lines</title><rect x="501.2" y="351.9" width="100.4" height="65.9" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="504.7" y="362.4" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ProfileSlidersCard…</text>
+<text x="504.7" y="372.4" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">475 lines</text>
+<g class="leaf"><title>ios/MacroSentimentWidgets/MacroSentimentWidgetsBundle.swift — 384 lines</title><rect x="602.6" y="272.3" width="101.4" height="52.6" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="606.1" y="282.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">MacroSentimentWidg…</text>
+<text x="606.1" y="292.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">384 lines</text>
+<g class="leaf"><title>ios/Services/APIClient.swift — 343 lines</title><rect x="602.6" y="325.8" width="51.7" height="92.0" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="606.1" y="336.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">APIClient…</text>
+<text x="606.1" y="346.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">343 lines</text>
+<g class="leaf"><title>ios/Models/ProfileModels.swift — 324 lines</title><rect x="655.2" y="325.8" width="48.8" height="92.0" rx="1.5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="658.7" y="336.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">ProfileM…</text>
+<text x="658.7" y="346.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">324 lines</text>
+</g>
+<g class="grp" data-g="decision">
+<rect x="392.9" y="421.8" width="315.1" height="198.2" fill="#2dd4bf" fill-opacity="0.055" stroke="#2dd4bf" stroke-opacity="0.5" stroke-width="1"/>
+<text x="399.9" y="435.3" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#2dd4bf">DECISION CORE</text>
+<text x="701.0" y="435.3" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#2dd4bf" fill-opacity=".72">4,033</text>
+<g class="leaf"><title>features.py — 897 lines</title><rect x="395.9" y="443.8" width="118.3" height="98.8" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="399.4" y="454.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">features.py</text>
+<text x="399.4" y="464.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">897 lines</text>
+<g class="leaf"><title>signals.py — 660 lines</title><rect x="395.9" y="543.6" width="118.3" height="72.4" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="399.4" y="554.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">signals.py</text>
+<text x="399.4" y="564.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">660 lines</text>
+<g class="leaf"><title>commodity.py — 572 lines</title><rect x="515.2" y="443.8" width="75.2" height="98.6" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="518.7" y="454.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">commodity.py</text>
+<text x="518.7" y="464.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">572 lines</text>
+<g class="leaf"><title>outlook.py — 422 lines</title><rect x="515.2" y="543.5" width="75.2" height="72.5" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="518.7" y="554.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">outlook.py</text>
+<text x="518.7" y="564.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">422 lines</text>
+<g class="leaf"><title>risk.py — 309 lines</title><rect x="591.4" y="443.8" width="57.3" height="69.3" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="594.9" y="454.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">risk.py</text>
+<text x="594.9" y="464.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">309 lines</text>
+<g class="leaf"><title>regime.py — 293 lines</title><rect x="649.7" y="443.8" width="54.3" height="69.3" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="653.2" y="454.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">regime.py</text>
+<text x="653.2" y="464.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">293 lines</text>
+<g class="leaf"><title>sizing_c.py — 274 lines</title><rect x="591.4" y="514.2" width="64.0" height="54.9" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="594.9" y="524.7" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">sizing_c.py</text>
+<text x="594.9" y="534.7" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">274 lines</text>
+<g class="leaf"><title>sentiment_gate.py — 230 lines</title><rect x="591.4" y="570.1" width="64.0" height="45.9" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="594.9" y="580.6" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">sentiment_g…</text>
+<text x="594.9" y="590.6" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">230 lines</text>
+<g class="leaf"><title>conflict_channel.py — 144 lines</title><rect x="656.5" y="514.2" width="47.5" height="38.4" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="660.0" y="524.7" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">conflict…</text>
+<text x="660.0" y="534.7" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">144 lines</text>
+<g class="leaf"><title>pit.py — 142 lines</title><rect x="656.5" y="553.6" width="47.5" height="37.8" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="660.0" y="564.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">pit.py</text>
+<text x="660.0" y="574.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">142 lines</text>
+<g class="leaf"><title>panic_kind.py — 90 lines</title><rect x="656.5" y="592.4" width="47.5" height="23.6" rx="1.5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="660.0" y="602.9" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">panic_ki…</text>
+<text x="660.0" y="612.9" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">90 lines</text>
+</g>
+<g class="grp" data-g="tests">
+<rect x="708.0" y="0.0" width="197.0" height="295.0" fill="#94a3b8" fill-opacity="0.055" stroke="#94a3b8" stroke-opacity="0.5" stroke-width="1"/>
+<text x="715.0" y="13.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#94a3b8">TESTS</text>
+<text x="898.0" y="13.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#94a3b8" fill-opacity=".72">3,753</text>
+<g class="leaf rest"><title>1,157 lines in 8 small files — e.g. backend/tests/test_micro_sizing.py, backend/tests/test_features.py, backend/tests/test_grok_geopolitics.py, backend/tests/test_equity_history.py, backend/tests/test_risk.py, backend/tests/test_sentiment_gate.py</title><rect x="711.0" y="22.0" width="136.7" height="114.5" rx="1.5" fill="url(#hatch-tests)" stroke="#94a3b8" stroke-opacity="0.30" stroke-width="0.7" stroke-dasharray="3 2"/></g>
+<text x="714.5" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.72" pointer-events="none">8 small files</text>
+<text x="714.5" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">1,157 lines</text>
+<g class="leaf"><title>tests/test_sentinel.py — 448 lines</title><rect x="848.7" y="22.0" width="52.3" height="114.5" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="852.2" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_sent…</text>
+<text x="852.2" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">448 lines</text>
+<g class="leaf"><title>tests/test_world.py — 336 lines</title><rect x="711.0" y="137.5" width="54.9" height="81.5" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="714.5" y="148.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_worl…</text>
+<text x="714.5" y="158.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">336 lines</text>
+<g class="leaf"><title>tests/test_profile_runtime_update.py — 293 lines</title><rect x="711.0" y="220.0" width="54.9" height="71.0" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="714.5" y="230.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_prof…</text>
+<text x="714.5" y="240.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">293 lines</text>
+<g class="leaf"><title>tests/test_fractional.py — 272 lines</title><rect x="766.9" y="137.5" width="66.8" height="54.1" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="770.4" y="148.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_fractio…</text>
+<text x="770.4" y="158.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">272 lines</text>
+<g class="leaf"><title>tests/test_conflict_channel.py — 270 lines</title><rect x="834.7" y="137.5" width="66.3" height="54.1" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="838.2" y="148.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_conflic…</text>
+<text x="838.2" y="158.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">270 lines</text>
+<g class="leaf"><title>tests/test_futures_broker.py — 269 lines</title><rect x="766.9" y="192.6" width="71.6" height="49.9" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="770.4" y="203.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_futures…</text>
+<text x="770.4" y="213.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">269 lines</text>
+<g class="leaf"><title>tests/test_strategy_profiles.py — 256 lines</title><rect x="766.9" y="243.5" width="71.6" height="47.5" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="770.4" y="254.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_strategy…</text>
+<text x="770.4" y="264.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">256 lines</text>
+<g class="leaf"><title>tests/test_engine_api.py — 226 lines</title><rect x="839.5" y="192.6" width="61.5" height="48.7" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="843.0" y="203.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_engine…</text>
+<text x="843.0" y="213.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">226 lines</text>
+<g class="leaf"><title>tests/test_properties_v32.py — 226 lines</title><rect x="839.5" y="242.3" width="61.5" height="48.7" rx="1.5" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="843.0" y="252.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">test_proper…</text>
+<text x="843.0" y="262.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">226 lines</text>
+</g>
+<g class="grp" data-g="orchestration">
+<rect x="905.0" y="0.0" width="195.0" height="295.0" fill="#60a5fa" fill-opacity="0.055" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1"/>
+<text x="912.0" y="13.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#60a5fa">ORCHESTRATION</text>
+<text x="1093.0" y="13.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#60a5fa" fill-opacity=".72">3,716</text>
+<g class="leaf"><title>engine.py — 2,500 lines</title><rect x="908.0" y="22.0" width="188.0" height="180.6" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="911.5" y="32.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">engine.py</text>
+<text x="911.5" y="42.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">2,500 lines</text>
+<g class="leaf"><title>config.py — 414 lines</title><rect x="908.0" y="203.6" width="63.4" height="87.3" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="911.5" y="214.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">config.py</text>
+<text x="911.5" y="224.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">414 lines</text>
+<g class="leaf"><title>world.py — 380 lines</title><rect x="972.3" y="203.6" width="58.1" height="87.3" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="975.8" y="214.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">world.py</text>
+<text x="975.8" y="224.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">380 lines</text>
+<g class="leaf"><title>store.py — 295 lines</title><rect x="1031.4" y="203.6" width="64.6" height="60.8" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="1034.9" y="214.1" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">store.py</text>
+<text x="1034.9" y="224.1" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">295 lines</text>
+<g class="leaf"><title>__main__.py — 77 lines</title><rect x="1031.4" y="265.4" width="38.8" height="25.6" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<g class="leaf"><title>sqlite_util.py — 50 lines</title><rect x="1071.2" y="265.4" width="24.8" height="25.6" rx="1.5" fill="#60a5fa" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.24" stroke-width="0.7"/></g>
+</g>
+<g class="grp" data-g="data">
+<rect x="708.0" y="295.0" width="253.0" height="170.8" fill="#f97316" fill-opacity="0.055" stroke="#f97316" stroke-opacity="0.5" stroke-width="1"/>
+<text x="715.0" y="308.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#f97316">DATA FEEDS</text>
+<text x="954.0" y="308.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#f97316" fill-opacity=".72">2,791</text>
+<g class="leaf"><title>commodities_feed.py — 1,072 lines</title><rect x="711.0" y="317.0" width="93.9" height="144.8" rx="1.5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="714.5" y="327.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">commodities_feed…</text>
+<text x="714.5" y="337.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">1,072 lines</text>
+<g class="leaf"><title>sentiment_live.py — 930 lines</title><rect x="805.9" y="317.0" width="81.3" height="144.8" rx="1.5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="809.4" y="327.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">sentiment_live…</text>
+<text x="809.4" y="337.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">930 lines</text>
+<g class="leaf"><title>conflict_tracker.py — 789 lines</title><rect x="888.1" y="317.0" width="68.8" height="144.8" rx="1.5" fill="#f97316" fill-opacity="0.16" stroke="#f97316" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="891.6" y="327.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">conflict_tra…</text>
+<text x="891.6" y="337.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">789 lines</text>
+</g>
+<g class="grp" data-g="sentinel">
+<rect x="708.0" y="465.8" width="253.0" height="154.2" fill="#f59e0b" fill-opacity="0.055" stroke="#f59e0b" stroke-opacity="0.5" stroke-width="1"/>
+<text x="715.0" y="479.3" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#f59e0b">SENTINEL (READ-ONLY)</text>
+<text x="954.0" y="479.3" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#f59e0b" fill-opacity=".72">2,520</text>
+<g class="leaf"><title>observer.py — 467 lines</title><rect x="711.0" y="487.8" width="77.1" height="74.7" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="714.5" y="498.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">observer.py</text>
+<text x="714.5" y="508.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">467 lines</text>
+<g class="leaf"><title>analyst.py — 330 lines</title><rect x="711.0" y="563.5" width="77.1" height="52.5" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="714.5" y="574.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">analyst.py</text>
+<text x="714.5" y="584.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">330 lines</text>
+<g class="leaf"><title>__main__.py — 249 lines</title><rect x="789.1" y="487.8" width="47.1" height="64.5" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="792.6" y="498.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">__main…</text>
+<text x="792.6" y="508.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">249 lines</text>
+<g class="leaf"><title>archivist.py — 242 lines</title><rect x="789.1" y="553.3" width="47.1" height="62.7" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="792.6" y="563.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">archivis…</text>
+<text x="792.6" y="573.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">242 lines</text>
+<g class="leaf"><title>challenger.py — 235 lines</title><rect x="837.2" y="487.8" width="59.5" height="48.2" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="840.7" y="498.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">challenger…</text>
+<text x="840.7" y="508.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">235 lines</text>
+<g class="leaf"><title>lenses.py — 234 lines</title><rect x="897.7" y="487.8" width="59.2" height="48.2" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="901.2" y="498.3" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">lenses.py</text>
+<text x="901.2" y="508.3" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">234 lines</text>
+<g class="leaf"><title>conceptualiser.py — 198 lines</title><rect x="837.2" y="537.0" width="58.2" height="41.4" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="840.7" y="547.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">conceptual…</text>
+<text x="840.7" y="557.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">198 lines</text>
+<g class="leaf"><title>referencer.py — 176 lines</title><rect x="837.2" y="579.3" width="58.2" height="36.7" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="840.7" y="589.8" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">referencer…</text>
+<text x="840.7" y="599.8" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">176 lines</text>
+<g class="leaf"><title>reviewer.py — 136 lines</title><rect x="896.4" y="537.0" width="33.3" height="49.2" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<g class="leaf"><title>quarantine.py — 108 lines</title><rect x="930.7" y="537.0" width="26.2" height="49.2" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<g class="leaf"><title>readonly.py — 80 lines</title><rect x="896.4" y="587.2" width="33.0" height="28.8" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<g class="leaf"><title>config.py — 65 lines</title><rect x="930.4" y="587.2" width="26.6" height="28.8" rx="1.5" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.24" stroke-width="0.7"/></g>
+</g>
+<g class="grp" data-g="exec">
+<rect x="961.0" y="295.0" width="139.0" height="148.5" fill="#c084fc" fill-opacity="0.055" stroke="#c084fc" stroke-opacity="0.5" stroke-width="1"/>
+<text x="968.0" y="308.5" font-size="10.5" font-weight="700" letter-spacing=".09em" fill="#c084fc">EXECUTION & LEDGER</text>
+<text x="1093.0" y="308.5" text-anchor="end" font-family="var(--mono)" font-size="9.5" fill="#c084fc" fill-opacity=".72">1,334</text>
+<g class="leaf"><title>futures_paper.py — 1,334 lines</title><rect x="964.0" y="317.0" width="132.0" height="122.5" rx="1.5" fill="#c084fc" fill-opacity="0.16" stroke="#c084fc" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="967.5" y="327.5" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">futures_paper.py</text>
+<text x="967.5" y="337.5" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">1,334 lines</text>
+</g>
+<g class="grp" data-g="api">
+<rect x="961.0" y="443.5" width="139.0" height="105.2" fill="#22d3ee" fill-opacity="0.055" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1"/>
+<g class="leaf"><title>schemas.py — 657 lines</title><rect x="964.0" y="446.5" width="91.5" height="98.2" rx="1.5" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="967.5" y="457.0" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">schemas.py</text>
+<text x="967.5" y="467.0" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">657 lines</text>
+<g class="leaf"><title>app.py — 288 lines</title><rect x="1056.5" y="446.5" width="39.5" height="98.2" rx="1.5" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-opacity="0.24" stroke-width="0.7"/></g>
+</g>
+<g class="grp" data-g="scripts">
+<rect x="961.0" y="548.7" width="139.0" height="71.3" fill="#a3e635" fill-opacity="0.055" stroke="#a3e635" stroke-opacity="0.5" stroke-width="1"/>
+<g class="leaf"><title>scripts/daily_snapshot.py — 640 lines</title><rect x="964.0" y="551.7" width="132.0" height="64.3" rx="1.5" fill="#a3e635" fill-opacity="0.16" stroke="#a3e635" stroke-opacity="0.24" stroke-width="0.7"/></g>
+<text x="967.5" y="562.2" font-family="var(--mono)" font-size="8.6" fill="#dfe5ee" fill-opacity="0.93" pointer-events="none">scripts/daily_snapshot.py</text>
+<text x="967.5" y="572.2" font-family="var(--mono)" font-size="8" fill="#9aa6b6" fill-opacity="0.8" pointer-events="none">640 lines</text>
+</g>
+</svg></figure>
+    <div class="legend">
+      <span style="color:var(--muted)">
+        Hover a cell for its path and line count. Click a swatch above to hide or show a group.
+      </span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="num">04</span>Reading it correctly</h2>
+  <p class="sub">Three things this map is meant to make obvious, and one it must not imply.</p>
+  <div class="regions">
+    <div class="reg"><h4>A flat book is a feature</h4>
+      <p>Vol targeting sizes to zero lots when |D| is small, and the sentiment gate refuses new risk
+      on stale inputs. Long stretches of no trades are the design working, not failing.
+      <code>sizing_c.py &middot; sentiment_gate.py</code></p></div>
+    <div class="reg"><h4>Caps are visible, not silent</h4>
+      <p>Every sized target reports a <span class="mono">binding_cap</span> &mdash; margin, gross
+      3&times;, gap-loss, entry threshold, timing gate. When fills are tiny the map names the
+      binding gate instead of leaving you to guess.
+      <code>engine._compute_root_target</code></p></div>
+    <div class="reg"><h4>Sentinel cannot promote anything</h4>
+      <p>The chain ends at Reviewer with a <span class="mono">recommended</span> flag for a human.
+      There is no Applier, mutations refuse inserts, and
+      <span class="mono">decisions.applied_ts</span> must stay NULL.
+      <code>sentinel/archivist.py</code></p></div>
+  </div>
+  <div class="regions" style="margin-top:1px">
+    <div class="reg"><h4>What this map does <em>not</em> say</h4>
+      <p>Diagram size and stage count are not evidence of edge. The strategy review's own verdict is
+      that the machinery passes and the evidence is incomplete; nothing in these views contradicts
+      that, and nothing here is a performance claim.
+      <code>STRATEGY_REVIEW_v3.2.md</code></p></div>
+    <div class="reg"><h4>Regenerate, don't hand-edit</h4>
+      <p>Run <span class="mono">python3 docs/design/gen_workflow_map.py</span> from the repo root.
+      Line counts, cell areas and label anchors are recomputed and asserted, so drift after a
+      refactor fails loudly instead of producing a quietly wrong picture.
+      <code>assert_layout() &middot; venn_label_points()</code></p></div>
+  </div>
+</section>
+
+<footer>
+  Generated by <code>docs/design/gen_workflow_map.py</code> from this working tree. Step names,
+  cadences and code anchors are read from the source; treemap geometry is asserted for area
+  fidelity and non-overlap at generation time. Paper-trading and research framework only &mdash;
+  not financial advice.
+</footer>
+
+</div>
+<script>
+(function () {
+  var key = document.querySelector('.tm-key');
+  if (!key) return;
+  key.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button[data-g]');
+    if (!btn) return;
+    var on = btn.getAttribute('aria-pressed') !== 'true';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    var id = btn.getAttribute('data-g');
+    document.querySelectorAll('.tm .grp').forEach(function (g) {
+      if (g.getAttribute('data-g') === id) { g.style.display = on ? '' : 'none'; }
+    });
+  });
+})();
+</script>
+</body>
+</html>
