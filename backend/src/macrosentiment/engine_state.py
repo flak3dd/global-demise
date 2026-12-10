@@ -48,6 +48,8 @@ def capture(eng: Engine) -> dict[str, Any]:
         "market_time": eng.market_time.isoformat() if eng.market_time else None,
         "status": eng.status,
         "config_hash": eng.config_hash,
+        "live_config_locked": eng.live_config_locked,
+        "sizing_overrides": eng._sizing_overrides(),
         "profile_record": {  # audit trail only - NOT restored
             "name": eng.base_profile.name,
             "base": eng.base_profile.as_dict(),

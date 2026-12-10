@@ -206,10 +206,9 @@ struct ControlsTabView: View {
                     .tracking(0.5)
                     .foregroundStyle(MSATheme.muted)
                 Spacer()
-                Button("Test Alert") {
+                Button("Test Push") {
                     MSAHaptics.impact()
-                    store.alerts.sendTestAlert(equity: store.snapshot?.portfolio.equity)
-                    store.showToast("Test Alert Sent", subtitle: "Delivered via UNUserNotificationCenter", isError: false)
+                    store.sendServerTestAlert()
                 }
                 .font(MSATheme.mono(10, weight: .bold))
                 .foregroundStyle(MSATheme.info)
@@ -243,8 +242,37 @@ struct ControlsTabView: View {
 
             Divider().overlay(MSATheme.hair)
 
-            // Alert Notification Channels
+            // Alert Notification Channels (stale_feed, breaker, rolls, disaster stops, CUSUM drift + fills/regime/fleet)
+            Text(store.alerts.apnsStatusText)
+                .font(MSATheme.mono(10))
+                .foregroundStyle(MSATheme.muted)
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                miniAlertPill(
+                    label: "Stale Feed",
+                    icon: "antenna.radiowaves.left.and.right.slash",
+                    isOn: Binding(get: { store.alerts.notifyStaleFeed }, set: { store.alerts.notifyStaleFeed = $0; store.alerts.requestPermission() })
+                )
+                miniAlertPill(
+                    label: "Breaker",
+                    icon: "shield.lefthalf.filled",
+                    isOn: Binding(get: { store.alerts.notifyBreaker }, set: { store.alerts.notifyBreaker = $0; store.alerts.requestPermission() })
+                )
+                miniAlertPill(
+                    label: "Rolls ≤3d",
+                    icon: "arrow.triangle.2.circlepath",
+                    isOn: Binding(get: { store.alerts.notifyUpcomingRolls }, set: { store.alerts.notifyUpcomingRolls = $0; store.alerts.requestPermission() })
+                )
+                miniAlertPill(
+                    label: "Disaster Stops",
+                    icon: "exclamationmark.octagon.fill",
+                    isOn: Binding(get: { store.alerts.notifyDisasterStops }, set: { store.alerts.notifyDisasterStops = $0; store.alerts.requestPermission() })
+                )
+                miniAlertPill(
+                    label: "CUSUM Drift",
+                    icon: "chart.line.uptrend.xyaxis",
+                    isOn: Binding(get: { store.alerts.notifyCusumDrift }, set: { store.alerts.notifyCusumDrift = $0; store.alerts.requestPermission() })
+                )
                 miniAlertPill(
                     label: "Order Fills",
                     icon: "bolt.fill",
@@ -254,11 +282,6 @@ struct ControlsTabView: View {
                     label: "Panic Flips",
                     icon: "waveform.path.ecg",
                     isOn: Binding(get: { store.alerts.notifyRegimePanic }, set: { store.alerts.notifyRegimePanic = $0; store.alerts.requestPermission() })
-                )
-                miniAlertPill(
-                    label: "Breaker Trips",
-                    icon: "shield.lefthalf.filled",
-                    isOn: Binding(get: { store.alerts.notifyBreaker }, set: { store.alerts.notifyBreaker = $0; store.alerts.requestPermission() })
                 )
                 miniAlertPill(
                     label: "GX10 Fleet",

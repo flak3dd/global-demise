@@ -22,6 +22,13 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def max_gross_leverage(margin_model: str = "cfd") -> float:
+    """Portfolio gross-notional leverage ceiling (20x in CFD mode matching Gold 20:1, else 3x CME)."""
+    if margin_model == "cfd":
+        return max(s.cfd_max_leverage for s in SPECS.values())
+    return 3.0
+
+
 def _read_api_token() -> str | None:
     """API token from ``MSA_API_TOKEN_FILE`` (preferred: keeps the secret out of argv/env dumps) or ``MSA_API_TOKEN``.
 
@@ -84,11 +91,11 @@ class StrategyProfile:
 
 
 STRATEGY_PROFILES: dict[str, StrategyProfile] = {
-    "balanced": StrategyProfile(
-        name="balanced", size_mult=1.0, risk_mult=1.0, rebalance_band=0.15, entry_threshold=0.0, h3_min_urgency=0.60,
-        dir_k_stop=3.0, tactical_horizon_mult=1.0, tactical_k_stop_mult=1.0, tactical_target_r=2.0,
-        trail_atr_mult=1.5, trim_frac=0.10, trim_max_cum=0.30, max_margin_frac=0.40, tactical_reserve_frac=0.10,
-        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.6, hold_frac=None,
+    "balanced": StrategyProfile(  # rebalanced default: patient-style turnover bands & wider stops at ×1.0 size
+        name="balanced", size_mult=1.0, risk_mult=1.0, rebalance_band=0.25, entry_threshold=0.06, h3_min_urgency=0.65,
+        dir_k_stop=4.0, tactical_horizon_mult=1.25, tactical_k_stop_mult=1.20, tactical_target_r=2.5,
+        trail_atr_mult=2.0, trim_frac=0.08, trim_max_cum=0.25, max_margin_frac=0.40, tactical_reserve_frac=0.10,
+        max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.6, hold_frac=0.50,
     ),
     "active": StrategyProfile(  # larger, more frequent: ×1.75 size, caps lifted ×1.75, tighter/shorter
         name="active", size_mult=1.75, risk_mult=1.75, rebalance_band=0.06, entry_threshold=0.0, h3_min_urgency=0.50,
@@ -96,10 +103,10 @@ STRATEGY_PROFILES: dict[str, StrategyProfile] = {
         trail_atr_mult=1.0, trim_frac=0.15, trim_max_cum=0.40, max_margin_frac=0.70, tactical_reserve_frac=0.175,
         max_gap_loss_frac=0.035, tactical_risk_cap_mult=1.75, min_lot_frac=0.6, hold_frac=None,
     ),
-    "patient": StrategyProfile(  # smaller, held longer: ×0.5 size, higher bar to enter, wider/slower
-        name="patient", size_mult=0.5, risk_mult=1.0, rebalance_band=0.30, entry_threshold=0.12, h3_min_urgency=0.70,
-        dir_k_stop=4.5, tactical_horizon_mult=2.5, tactical_k_stop_mult=1.5, tactical_target_r=3.0,
-        trail_atr_mult=2.5, trim_frac=0.05, trim_max_cum=0.20, max_margin_frac=0.40, tactical_reserve_frac=0.10,
+    "patient": StrategyProfile(  # smaller, held longer: ×0.5 size, highest entry bar, widest/slowest
+        name="patient", size_mult=0.5, risk_mult=1.0, rebalance_band=0.35, entry_threshold=0.12, h3_min_urgency=0.75,
+        dir_k_stop=5.0, tactical_horizon_mult=2.5, tactical_k_stop_mult=1.5, tactical_target_r=3.0,
+        trail_atr_mult=2.75, trim_frac=0.05, trim_max_cum=0.20, max_margin_frac=0.40, tactical_reserve_frac=0.10,
         max_gap_loss_frac=0.02, tactical_risk_cap_mult=1.0, min_lot_frac=0.4, hold_frac=0.75,
     ),
 }  # fmt: skip
@@ -201,22 +208,22 @@ PROFILE_FIELD_GROUP: dict[str, str] = {
 PROFILE_AXIS: dict[str, tuple[float, float]] = {
     "size_mult": (0.50, 0.75),
     "risk_mult": (0.50, 0.75),
-    "rebalance_band": (0.30, -0.09),
+    "rebalance_band": (0.35, -0.19),
     "entry_threshold": (0.12, -0.06),
-    "h3_min_urgency": (0.70, -0.10),
-    "dir_k_stop": (4.50, -0.75),
-    "tactical_horizon_mult": (2.50, -0.50),
-    "tactical_k_stop_mult": (1.50, -0.20),
-    "tactical_target_r": (3.00, -0.50),
-    "trail_atr_mult": (2.50, -0.50),
-    "trim_frac": (0.05, 0.05),
-    "trim_max_cum": (0.20, 0.10),
+    "h3_min_urgency": (0.75, -0.15),
+    "dir_k_stop": (5.00, -1.75),
+    "tactical_horizon_mult": (2.50, -0.75),
+    "tactical_k_stop_mult": (1.50, -0.40),
+    "tactical_target_r": (3.00, -1.00),
+    "trail_atr_mult": (2.75, -1.00),
+    "trim_frac": (0.05, 0.07),
+    "trim_max_cum": (0.20, 0.15),
     "max_margin_frac": (0.20, 0.30),
     "tactical_reserve_frac": (0.05, 0.075),
     "max_gap_loss_frac": (0.01, 0.015),
     "tactical_risk_cap_mult": (0.50, 0.75),
     "min_lot_frac": (0.85, -0.15),
-    "hold_frac": (0.0, 0.50),
+    "hold_frac": (0.75, -0.50),
 }
 
 
@@ -339,7 +346,7 @@ class Settings:
     frontend_dist: Path = field(default_factory=lambda: _REPO_ROOT / "frontend" / "dist")
 
     # §11.1 Pilot defaults: $250,000 paper equity, Gold + Crude Micro Pilot (MGC + MCL) active
-    starting_equity: float = 10_000.0  # user-set paper equity (MSA_STARTING_EQUITY)
+    starting_equity: float = 200_000.0  # user-set paper equity (MSA_STARTING_EQUITY)
     active_roots: tuple[str, ...] = ("CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW")  # all on (MSA_ACTIVE_ROOTS)
     selected_root: str = "CL"
     prefer_micro: bool = True
@@ -348,6 +355,21 @@ class Settings:
     tbill_rate: float = 0.0425
     seed: int = 42
     profile: StrategyProfile = field(default_factory=lambda: STRATEGY_PROFILES["balanced"])
+
+    # Margin / leverage model:
+    # - "cfd": Gold (GC) 20:1 / 5% initial margin; all other commodities 10:1 / 10% initial margin.
+    # - "cme": fixed-USD CME schedule with 1.5x Anxiety/Panic stress and 3.0x gross notional cap.
+    margin_model: str = "cfd"
+
+    # Pluggable execution adapter: "paper" | "ibkr" | "tradovate" | "rithmic"
+    execution_adapter: str = "paper"
+    broker_account_id: str = "DEMO"
+
+    # Out-of-sample (OOS) promotion gate: require stitched historical backtest to show positive excess Sharpe
+    # over T-bills for H5+H6 and H3 before enabling live (non-paper) execution.
+    oos_gate_path: Path = field(default_factory=lambda: _REPO_ROOT / "data" / "oos_gate.json")
+    require_oos_gate_for_live: bool = True
+    anxiety_mult: float = 0.90  # MSA_ANXIETY_MULT: REGIME_MULTIPLIER[ANXIETY] (lifted 0.65 -> 0.90)
 
     # Fractional-contract mode (paper only): targets keep their fractional size, rounded down to ``lot_step``
     # exec contracts (micro where listed) instead of whole lots, so small accounts can trade every market.
@@ -378,9 +400,25 @@ class Settings:
     conflict_trading_enabled: bool = True
     conflict_weight: float = 0.15
 
+    # Pre-trade edge-vs-cost suppression gate (suppresses risk-increasing entries whose expected edge < friction).
+    # Off in the dataclass default so legacy synthetic tests keep their exact trade counts; ``from_env`` turns it
+    # on by default unless MSA_EDGE_COST_GATE=0. The pre-trade meter itself is always computed and surfaced.
+    edge_cost_gate_enabled: bool = False
+    edge_cost_min_ratio: float = 1.0
+    roll_alert_days: int = 3
+
+    # Live-run parameter lock (prevents mid-session parameter churn from corrupting the live track record).
+    # None => auto: locked on ``feed == "live"``, unlocked on ``feed == "synthetic"``. Manual slider/preset
+    # edits while locked are routed into isolated shadow/paper sleeves instead of mutating the live book.
+    live_config_lock: bool | None = None
+
     # Optional official agency keys
     eia_api_key: str | None = None
     fred_api_key: str | None = None
+
+    @property
+    def is_live_locked(self) -> bool:
+        return (self.feed == "live") if self.live_config_lock is None else bool(self.live_config_lock)
 
     @property
     def strategy_profile(self) -> str:
@@ -414,7 +452,17 @@ class Settings:
             book_risk_frac=float(os.environ.get("MSA_BOOK_RISK_FRAC", d.book_risk_frac)),
             tbill_rate=float(os.environ.get("MSA_TBILL_RATE", d.tbill_rate)),
             profile=profile_from_env(),
-            fractional=_env_bool("MSA_FRACTIONAL", True),
+            execution_adapter=(
+                exec_adapter := os.environ.get("MSA_EXECUTION_ADAPTER", d.execution_adapter).strip().lower()
+            ),
+            broker_account_id=os.environ.get("MSA_BROKER_ACCOUNT_ID", d.broker_account_id).strip(),
+            oos_gate_path=Path(os.environ.get("MSA_OOS_GATE_PATH", d.oos_gate_path)),
+            require_oos_gate_for_live=_env_bool("MSA_REQUIRE_OOS_GATE", d.require_oos_gate_for_live),
+            anxiety_mult=float(os.environ.get("MSA_ANXIETY_MULT", d.anxiety_mult)),
+            margin_model=(
+                os.environ.get("MSA_MARGIN_MODEL", d.margin_model).strip().lower() or d.margin_model
+            ),
+            fractional=False if exec_adapter != "paper" else _env_bool("MSA_FRACTIONAL", True),
             lot_step=float(os.environ.get("MSA_LOT_STEP", d.lot_step)),
             min_trade_notional=float(os.environ.get("MSA_MIN_TRADE_NOTIONAL", d.min_trade_notional)),
             min_commission=float(os.environ.get("MSA_MIN_COMMISSION", d.min_commission)),
@@ -432,6 +480,12 @@ class Settings:
             world_db_path=Path(os.environ["MSA_WORLD_DB_PATH"]) if os.environ.get("MSA_WORLD_DB_PATH") else None,
             conflict_trading_enabled=_env_bool("MSA_CONFLICT_TRADING", d.conflict_trading_enabled),
             conflict_weight=float(os.environ.get("MSA_CONFLICT_WEIGHT", d.conflict_weight)),
+            edge_cost_gate_enabled=_env_bool("MSA_EDGE_COST_GATE", True),
+            edge_cost_min_ratio=float(os.environ.get("MSA_EDGE_COST_MIN_RATIO", d.edge_cost_min_ratio)),
+            roll_alert_days=max(1, int(os.environ.get("MSA_ROLL_ALERT_DAYS", d.roll_alert_days))),
+            live_config_lock=(
+                _env_bool("MSA_LIVE_CONFIG_LOCK", True) if os.environ.get("MSA_LIVE_CONFIG_LOCK") is not None else None
+            ),
             eia_api_key=os.environ.get("EIA_API_KEY") or os.environ.get("MSA_EIA_API_KEY") or None,
             fred_api_key=os.environ.get("FRED_API_KEY") or os.environ.get("MSA_FRED_API_KEY") or None,
         )
@@ -465,10 +519,17 @@ def _git_describe() -> dict[str, Any]:
     return out
 
 
-def effective_config(settings: Settings, *, profile_name: str, profile_weights: dict[str, float],
-                     profile_effective: dict[str, Any], profile_base: dict[str, Any]) -> dict[str, Any]:
+def effective_config(
+    settings: Settings,
+    *,
+    profile_name: str,
+    profile_weights: dict[str, float],
+    profile_effective: dict[str, Any],
+    profile_base: dict[str, Any],
+    sizing_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Behaviour-relevant configuration the engine is *actually* trading with right now."""
-    return {
+    cfg: dict[str, Any] = {
         "schema": CONFIG_SCHEMA,
         "feed": settings.feed,
         "starting_equity": settings.starting_equity,
@@ -485,6 +546,11 @@ def effective_config(settings: Settings, *, profile_name: str, profile_weights: 
         "min_commission": settings.min_commission,
         "conflict_trading": settings.conflict_trading_enabled,
         "conflict_weight": settings.conflict_weight,
+        "edge_cost_gate_enabled": settings.edge_cost_gate_enabled,
+        "edge_cost_min_ratio": settings.edge_cost_min_ratio,
+        "anxiety_mult": settings.anxiety_mult,
+        "margin_model": settings.margin_model,
+        "require_oos_gate_for_live": settings.require_oos_gate_for_live,
         "warmup_days": settings.warmup_days,
         "seed": settings.seed,
         "strategy_profile": profile_name,
@@ -492,6 +558,9 @@ def effective_config(settings: Settings, *, profile_name: str, profile_weights: 
         "profile_weights": {k: round(float(v), 6) for k, v in sorted(profile_weights.items())},
         "profile_effective": profile_effective,
     }
+    if sizing_overrides:
+        cfg["sizing_overrides"] = sizing_overrides
+    return cfg
 
 
 def config_hash(cfg: dict[str, Any]) -> str:

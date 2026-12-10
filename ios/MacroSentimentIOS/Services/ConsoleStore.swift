@@ -125,6 +125,24 @@ final class ConsoleStore: ObservableObject {
         alerts.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &subCancellables)
+
+        NotificationCenter.default.publisher(for: .msaDidRegisterAPNsToken)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                guard let self, let token = note.object as? String else { return }
+                self.alerts.apnsDeviceToken = token
+                self.alerts.apnsStatusText = "APNs token received · syncing with server…"
+                Task { await self.registerAPNsTokenIfReady() }
+            }
+            .store(in: &subCancellables)
+
+        NotificationCenter.default.publisher(for: .msaDidFailAPNsRegistration)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                let msg = (note.object as? String) ?? "Unavailable (Simulator)"
+                self?.alerts.apnsStatusText = "Local alerts active · APNs: \(msg)"
+            }
+            .store(in: &subCancellables)
     }
 
     var client: APIClient? {
@@ -279,10 +297,14 @@ final class ConsoleStore: ObservableObject {
 
         let (ev, tr, eq, cf) = await (evTask, trTask, eqTask, cfTask)
         guard generation == wsSessionGeneration else { return }
-        if let ev { events = ev.reversed() }
+        if let ev {
+            events = ev.reversed()
+            alerts.evaluateEvents(ev)
+        }
         if let tr { trades = tr.reversed() }
         if let eq { equityHistory = eq }
         if let cf { conflictsResponse = cf }
+        await registerAPNsTokenIfReady()
     }
 
     func loadSeriesForSelectedRoot(generation: Int? = nil) async {
@@ -427,6 +449,7 @@ final class ConsoleStore: ObservableObject {
         }
 
         if let newEvents = env.events, !newEvents.isEmpty {
+            alerts.evaluateEvents(newEvents)
             let existing = Set(events.map(\.id))
             let fresh = newEvents.filter { !existing.contains($0.id) }.reversed()
             if !fresh.isEmpty {
@@ -515,6 +538,50 @@ final class ConsoleStore: ObservableObject {
         guard let api = client else { return }
         if let s = try? await api.sentinelStatus() {
             sentinelStatus = s
+            alerts.evaluateSentinel(s)
+        }
+    }
+
+    func registerAPNsTokenIfReady() async {
+        guard let token = alerts.apnsDeviceToken, !token.isEmpty, let api = client else { return }
+        #if DEBUG
+        let isSandbox = true
+        #else
+        let isSandbox = false
+        #endif
+        let bundleId = Bundle.main.bundleIdentifier ?? "ai.macrosentiment.ios"
+        let name = UIDevice.current.name
+        do {
+            let res = try await api.registerAlertDevice(
+                deviceToken: token,
+                bundleId: bundleId,
+                sandbox: isSandbox,
+                deviceName: name,
+                enabledKinds: alerts.enabledServerKinds
+            )
+            alerts.apnsStatusText = "APNs registered (\(res.registeredDevices) device\(res.registeredDevices == 1 ? "" : "s"))"
+        } catch {
+            alerts.apnsStatusText = "APNs token ready · sync pending (\(error.localizedDescription))"
+        }
+    }
+
+    func sendServerTestAlert() {
+        alerts.sendTestAlert(equity: snapshot?.portfolio.equity)
+        guard controlsUnlocked, let api = client else {
+            showToast("Local Test Alert Sent", subtitle: "Unlock token to also test server webhooks/Telegram/APNs", isError: false)
+            return
+        }
+        Task {
+            do {
+                let res = try await api.sendServerTestAlert()
+                showToast(
+                    res.ok ? "Push Test Dispatched" : "Push Test Partial Failure",
+                    subtitle: res.note,
+                    isError: !res.ok
+                )
+            } catch {
+                showToast("Server Push Test Failed", subtitle: error.localizedDescription, isError: true)
+            }
         }
     }
 

@@ -8,6 +8,8 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from macrosentiment.alerts import AlertDispatcher
+
 from . import analyst as A
 from .archivist import Archivist, canon, content_hash, iso
 from .challenger import LabData
@@ -50,7 +52,8 @@ def load_bars(arch: Archivist) -> list[dict[str, Any]]:
     return [
         dict(r)
         for r in arch.query(
-            "SELECT root, event_ts, close, panama_close, f_tilde, direction, iv30_pct, regime FROM market_bars "
+            "SELECT root, event_ts, contract, close, panama_close, f_tilde, g_tilde, f_vel, "
+            "direction, iv30_pct, regime, structural_stress FROM market_bars "
             "ORDER BY root, event_ts"
         )
     ]
@@ -82,7 +85,10 @@ def _latest_state(arch: Archivist) -> dict[str, Any]:
 
 
 def run_analysis(
-    settings: SentinelSettings, arch: Archivist, forecasts: Sequence[A.ForecastRow] | None = None
+    settings: SentinelSettings,
+    arch: Archivist,
+    forecasts: Sequence[A.ForecastRow] | None = None,
+    alerts: AlertDispatcher | None = None,
 ) -> dict[str, Any]:
     batch = iso(None)
     fc = list(forecasts) if forecasts is not None else load_forecasts(settings)
@@ -228,7 +234,20 @@ def run_analysis(
     arch.append_many("drift_checks", drift_rows)
     for name, c in report["cusum"].items():
         if c["alarm"] and not prev_alarm.get(name):  # raise once on the transition into alarm
+            peak_s = max(float(c["s_pos"]), float(c["s_neg"]))
             arch.append(
-                "interrupts", {"kind": "cusum_alarm", "severity": "medium", "source": name, "value": c["s_pos"]}
+                "interrupts", {"kind": "cusum_alarm", "severity": "medium", "source": name, "value": peak_s}
             )
+            if alerts is not None:
+                alerts.dispatch(
+                    kind="cusum_alarm",
+                    severity="warn",
+                    title=f"CUSUM Drift Alarm · {name}",
+                    message=(
+                        f"Two-sided CUSUM breached threshold h={c['h']} on {name} "
+                        f"(S+={c['s_pos']:.2f}, S-={c['s_neg']:.2f}, n={c['n']})."
+                    ),
+                    dedup_key=f"cusum_alarm:{name}:{batch[:13]}",
+                    data={"series": name, **c},
+                )
     return report

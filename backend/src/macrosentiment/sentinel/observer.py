@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from macrosentiment.alerts import AlertDispatcher
+
 from .archivist import Archivist, canon, content_hash, iso, utcnow
 from .config import SentinelSettings
 from .quarantine import SchemaViolation, num, project, provider_status, token
@@ -212,10 +214,17 @@ class ObserveResult:
 
 
 class Observer:
-    def __init__(self, settings: SentinelSettings, archivist: Archivist, client: EngineClient | None = None) -> None:
+    def __init__(
+        self,
+        settings: SentinelSettings,
+        archivist: Archivist,
+        client: EngineClient | None = None,
+        alerts: AlertDispatcher | None = None,
+    ) -> None:
         self.s = settings
         self.arch = archivist
         self.client = client or EngineClient(settings.engine_url, settings.http_timeout_s)
+        self.alerts = alerts
         self._last_progress: tuple[float | None, str | None] | None = None
         self._stale_passes = 0
         self._last_full: dict[str, datetime] = {}
@@ -245,6 +254,16 @@ class Observer:
     def _alert(self, res: ObserveResult, kind: str, severity: str, source: str, now: datetime) -> None:
         res.interrupts.append(kind)
         self.arch.append("interrupts", {"kind": kind, "severity": severity, "source": source[:80]}, event_ts=now)
+        if self.alerts is not None and kind in ("breaker_transition", "stale_feed", "engine_down"):
+            sev = "critical" if severity == "high" else ("warn" if severity == "medium" else "info")
+            self.alerts.dispatch(
+                kind=kind,
+                severity=sev,
+                title=f"Sentinel · {kind.replace('_', ' ').upper()}",
+                message=f"Observed {kind}: {source}",
+                dedup_key=f"sentinel:{kind}:{source}",
+                data={"kind": kind, "source": source, "ts": iso(now)},
+            )
 
     def _record_changes(
         self, proj: dict[str, Any], run_id: int | None, now: datetime, res: ObserveResult, prev: dict[str, Any]
@@ -396,6 +415,15 @@ class Observer:
         self.arch.append(
             "interrupts", {"kind": "engine_down", "severity": "high", "source": "engine_api"}, event_ts=now
         )
+        if self.alerts is not None:
+            self.alerts.dispatch(
+                kind="engine_down",
+                severity="critical",
+                title="Sentinel · ENGINE DOWN",
+                message=f"Engine API unreachable: {err}",
+                dedup_key="sentinel:engine_down",
+                data={"error": err, "ts": iso(now)},
+            )
         # cold-wake reconciliation still works off the read-only ledger
         marks = self.db_equity_marks(run_id)
         added = len([i for i in self.arch.append_many("equity_marks", marks, or_ignore=True) if i]) if marks else 0
@@ -440,6 +468,18 @@ class Observer:
                 {"kind": "stale_feed", "severity": "high", "value": float(self._stale_passes)},
                 event_ts=now,
             )
+            if self.alerts is not None:
+                self.alerts.dispatch(
+                    kind="stale_feed",
+                    severity="critical",
+                    title="Sentinel · STALE FEED DETECTED",
+                    message=(
+                        f"Engine bar progress stalled for {self._stale_passes} consecutive passes "
+                        f"while market sessions are open."
+                    ),
+                    dedup_key="sentinel:stale_feed",
+                    data={"stale_passes": self._stale_passes, "market_time": mt},
+                )
 
     def _record_breaker(self, proj: dict[str, Any], now: datetime, res: ObserveResult) -> None:
         b = proj["breaker"]
@@ -460,6 +500,17 @@ class Observer:
         if b["state"] == "locked":
             res.interrupts.append("breaker_locked")
             self.arch.append("interrupts", {"kind": "breaker_locked", "severity": "high"}, event_ts=now)
+            if self.alerts is not None:
+                self.alerts.dispatch(
+                    kind="breaker_transition",
+                    severity="critical",
+                    title="Sentinel · CIRCUIT BREAKER LOCKED",
+                    message=(
+                        f"Portfolio breaker is LOCKED (20d DD {b.get('dd_20d')}, HWM DD {b.get('dd_hwm')})."
+                    ),
+                    dedup_key="sentinel:breaker_locked",
+                    data=dict(b),
+                )
 
     def _record_marks(self, proj: dict[str, Any], run_id: int | None, now: datetime) -> int:
         mt = proj["engine"]["market_time"] or iso(now)

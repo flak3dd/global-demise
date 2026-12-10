@@ -29,20 +29,20 @@ const FIELD_SPEC: Record<string, FieldSpec> = {
   min_lot_frac: { label: "Hold 1 lot when fractional ≥", group: "margin", min: 0, max: 1, step: 0.05, neutral: 0.6, pZero: 0.85, dActive: -0.15, nullable: true, onDefault: 0.5 },
 
   risk_mult: { label: "Stop-risk × (hard cap)", group: "risk", min: 0.25, max: 3, step: 0.05, neutral: 1, pZero: 0.5, dActive: 0.75 },
-  dir_k_stop: { label: "Direction stop (daily ATRs)", group: "risk", min: 1, max: 8, step: 0.25, neutral: 3, pZero: 4.5, dActive: -0.75 },
+  dir_k_stop: { label: "Direction stop (daily ATRs)", group: "risk", min: 1, max: 8, step: 0.25, neutral: 4, pZero: 5, dActive: -1.75 },
   max_gap_loss_frac: { label: "Gap-loss cap per position", group: "risk", min: 0, max: 0.1, step: 0.005, neutral: 0.02, pZero: 0.01, dActive: 0.015 },
   tactical_risk_cap_mult: { label: "Tactical open-risk cap ×", group: "risk", min: 0.25, max: 3, step: 0.05, neutral: 1, pZero: 0.5, dActive: 0.75 },
-  tactical_k_stop_mult: { label: "Tactical stop ×", group: "risk", min: 0.25, max: 3, step: 0.05, neutral: 1, pZero: 1.5, dActive: -0.2 },
-  trail_atr_mult: { label: "Trailing stop (stop-ATRs)", group: "risk", min: 0.5, max: 5, step: 0.1, neutral: 1.5, pZero: 2.5, dActive: -0.5 },
-  trim_frac: { label: "Overlay trim step", group: "risk", min: 0, max: 0.5, step: 0.01, neutral: 0.1, pZero: 0.05, dActive: 0.05 },
-  trim_max_cum: { label: "Overlay trim cap", group: "risk", min: 0, max: 1, step: 0.01, neutral: 0.3, pZero: 0.2, dActive: 0.1 },
+  tactical_k_stop_mult: { label: "Tactical stop ×", group: "risk", min: 0.25, max: 3, step: 0.05, neutral: 1.2, pZero: 1.5, dActive: -0.4 },
+  trail_atr_mult: { label: "Trailing stop (stop-ATRs)", group: "risk", min: 0.5, max: 5, step: 0.1, neutral: 2, pZero: 2.75, dActive: -1 },
+  trim_frac: { label: "Overlay trim step", group: "risk", min: 0, max: 0.5, step: 0.01, neutral: 0.08, pZero: 0.05, dActive: 0.07 },
+  trim_max_cum: { label: "Overlay trim cap", group: "risk", min: 0, max: 1, step: 0.01, neutral: 0.25, pZero: 0.2, dActive: 0.15 },
 
-  rebalance_band: { label: "Rebalance no-trade band", group: "tempo", min: 0, max: 0.5, step: 0.01, neutral: 0.15, pZero: 0.3, dActive: -0.09 },
-  entry_threshold: { label: "Entry threshold |D| (open/add)", group: "tempo", min: 0, max: 0.5, step: 0.01, neutral: 0, pZero: 0.12, dActive: -0.06 },
-  h3_min_urgency: { label: "H3 narrative urgency to enter", group: "tempo", min: 0, max: 1, step: 0.01, neutral: 0.6, pZero: 0.7, dActive: -0.1 },
-  tactical_horizon_mult: { label: "Tactical horizon ×", group: "tempo", min: 0.25, max: 4, step: 0.05, neutral: 1, pZero: 2.5, dActive: -0.5 },
-  tactical_target_r: { label: "Tactical profit target (R)", group: "tempo", min: 0.5, max: 5, step: 0.1, neutral: 2, pZero: 3, dActive: -0.5 },
-  hold_frac: { label: "Exit hysteresis (lots)", group: "tempo", min: 0, max: 5, step: 0.05, neutral: 0, pZero: 0, dActive: 0.5, nullable: true, onDefault: 0.75 },
+  rebalance_band: { label: "Rebalance no-trade band", group: "tempo", min: 0, max: 0.5, step: 0.01, neutral: 0.25, pZero: 0.35, dActive: -0.19 },
+  entry_threshold: { label: "Entry threshold |D| (open/add)", group: "tempo", min: 0, max: 0.5, step: 0.01, neutral: 0.06, pZero: 0.12, dActive: -0.06 },
+  h3_min_urgency: { label: "H3 narrative urgency to enter", group: "tempo", min: 0, max: 1, step: 0.01, neutral: 0.65, pZero: 0.75, dActive: -0.15 },
+  tactical_horizon_mult: { label: "Tactical horizon ×", group: "tempo", min: 0.25, max: 4, step: 0.05, neutral: 1.25, pZero: 2.5, dActive: -0.75 },
+  tactical_target_r: { label: "Tactical profit target (R)", group: "tempo", min: 0.5, max: 5, step: 0.1, neutral: 2.5, pZero: 3, dActive: -1 },
+  hold_frac: { label: "Exit hysteresis (lots)", group: "tempo", min: 0, max: 5, step: 0.05, neutral: 0.5, pZero: 0.75, dActive: -0.5, nullable: true, onDefault: 0.5 },
 };
 
 interface WeightSliderGroup {

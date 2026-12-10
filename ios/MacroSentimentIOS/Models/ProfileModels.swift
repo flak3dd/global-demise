@@ -148,20 +148,20 @@ struct ProfileFieldSpec: Identifiable, Sendable {
         ProfileFieldSpec(key: "min_lot_frac", group: .margin, label: "Hold 1 lot if frac ≥", min: 0.0, max: 1.0, step: 0.05, neutral: 0.60, pZero: 0.85, dActive: -0.15, nullable: true, onDefault: 0.5),
 
         ProfileFieldSpec(key: "risk_mult", group: .risk, label: "Stop-risk × (hard cap)", min: 0.25, max: 3.0, step: 0.05, neutral: 1.0, pZero: 0.50, dActive: 0.75, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "dir_k_stop", group: .risk, label: "Direction stop (ATRs)", min: 1.0, max: 8.0, step: 0.25, neutral: 3.0, pZero: 4.50, dActive: -0.75, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "dir_k_stop", group: .risk, label: "Direction stop (ATRs)", min: 1.0, max: 8.0, step: 0.25, neutral: 4.0, pZero: 5.00, dActive: -1.75, nullable: false, onDefault: nil),
         ProfileFieldSpec(key: "max_gap_loss_frac", group: .risk, label: "Gap-loss cap / pos", min: 0.0, max: 0.10, step: 0.005, neutral: 0.02, pZero: 0.01, dActive: 0.015, nullable: false, onDefault: nil),
         ProfileFieldSpec(key: "tactical_risk_cap_mult", group: .risk, label: "Tactical risk cap ×", min: 0.25, max: 3.0, step: 0.05, neutral: 1.0, pZero: 0.50, dActive: 0.75, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "tactical_k_stop_mult", group: .risk, label: "Tactical stop ×", min: 0.25, max: 3.0, step: 0.05, neutral: 1.0, pZero: 1.50, dActive: -0.20, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "trail_atr_mult", group: .risk, label: "Trailing stop (ATRs)", min: 0.5, max: 5.0, step: 0.1, neutral: 1.5, pZero: 2.50, dActive: -0.50, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "trim_frac", group: .risk, label: "Overlay trim step", min: 0.0, max: 0.5, step: 0.01, neutral: 0.10, pZero: 0.05, dActive: 0.05, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "trim_max_cum", group: .risk, label: "Overlay trim cap", min: 0.0, max: 1.0, step: 0.01, neutral: 0.30, pZero: 0.20, dActive: 0.10, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "tactical_k_stop_mult", group: .risk, label: "Tactical stop ×", min: 0.25, max: 3.0, step: 0.05, neutral: 1.2, pZero: 1.50, dActive: -0.40, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "trail_atr_mult", group: .risk, label: "Trailing stop (ATRs)", min: 0.5, max: 5.0, step: 0.1, neutral: 2.0, pZero: 2.75, dActive: -1.00, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "trim_frac", group: .risk, label: "Overlay trim step", min: 0.0, max: 0.5, step: 0.01, neutral: 0.08, pZero: 0.05, dActive: 0.07, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "trim_max_cum", group: .risk, label: "Overlay trim cap", min: 0.0, max: 1.0, step: 0.01, neutral: 0.25, pZero: 0.20, dActive: 0.15, nullable: false, onDefault: nil),
 
-        ProfileFieldSpec(key: "rebalance_band", group: .tempo, label: "Rebalance no-trade band", min: 0.0, max: 0.5, step: 0.01, neutral: 0.15, pZero: 0.30, dActive: -0.09, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "entry_threshold", group: .tempo, label: "Entry threshold |D|", min: 0.0, max: 0.5, step: 0.01, neutral: 0.0, pZero: 0.12, dActive: -0.06, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "h3_min_urgency", group: .tempo, label: "H3 narrative urgency", min: 0.0, max: 1.0, step: 0.01, neutral: 0.60, pZero: 0.70, dActive: -0.10, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "tactical_horizon_mult", group: .tempo, label: "Tactical horizon ×", min: 0.25, max: 4.0, step: 0.05, neutral: 1.0, pZero: 2.50, dActive: -0.50, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "tactical_target_r", group: .tempo, label: "Tactical target (R)", min: 0.5, max: 5.0, step: 0.1, neutral: 2.0, pZero: 3.00, dActive: -0.50, nullable: false, onDefault: nil),
-        ProfileFieldSpec(key: "hold_frac", group: .tempo, label: "Exit hysteresis (lots)", min: 0.0, max: 5.0, step: 0.05, neutral: 0.0, pZero: 0.0, dActive: 0.50, nullable: true, onDefault: 0.75),
+        ProfileFieldSpec(key: "rebalance_band", group: .tempo, label: "Rebalance no-trade band", min: 0.0, max: 0.5, step: 0.01, neutral: 0.25, pZero: 0.35, dActive: -0.19, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "entry_threshold", group: .tempo, label: "Entry threshold |D|", min: 0.0, max: 0.5, step: 0.01, neutral: 0.06, pZero: 0.12, dActive: -0.06, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "h3_min_urgency", group: .tempo, label: "H3 narrative urgency", min: 0.0, max: 1.0, step: 0.01, neutral: 0.65, pZero: 0.75, dActive: -0.15, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "tactical_horizon_mult", group: .tempo, label: "Tactical horizon ×", min: 0.25, max: 4.0, step: 0.05, neutral: 1.25, pZero: 2.50, dActive: -0.75, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "tactical_target_r", group: .tempo, label: "Tactical target (R)", min: 0.5, max: 5.0, step: 0.1, neutral: 2.5, pZero: 3.00, dActive: -1.00, nullable: false, onDefault: nil),
+        ProfileFieldSpec(key: "hold_frac", group: .tempo, label: "Exit hysteresis (lots)", min: 0.0, max: 5.0, step: 0.05, neutral: 0.5, pZero: 0.75, dActive: -0.50, nullable: true, onDefault: 0.5),
     ]
 }
 

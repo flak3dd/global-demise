@@ -75,11 +75,11 @@ def test_update_profile_rejects_empty_unknown_out_of_bounds_and_non_nullable(tmp
 
 def test_nullable_helpers_can_be_switched_on_and_off(tmp_path, clean_profile_env):
     _, eng = _make_engine(tmp_path)
-    assert eng.profile.hold_frac is None  # balanced default: off
-    prof = eng.update_profile({"hold_frac": 0.75})
-    assert prof.hold_frac == 0.75
+    assert eng.profile.hold_frac == pytest.approx(0.50)  # rebalanced default exit hysteresis
     prof = eng.update_profile({"hold_frac": None})
     assert prof.hold_frac is None
+    prof = eng.update_profile({"hold_frac": 0.75})
+    assert prof.hold_frac == 0.75
     prof = eng.update_profile({"min_lot_frac": 0.4})
     assert prof.min_lot_frac == 0.4
 
@@ -155,13 +155,13 @@ def test_weights_blend_and_clamp_without_touching_technical_values(tmp_path, cle
 
     # Whole 100-pt budget on margin (f = 100 / (100/3) = 3.0):
     # size_mult = 1.75 + 0.75·2 = 3.25 → clamped to 3.0; max_margin_frac = 0.7 + 0.3·2 = 1.3 → clamped to 0.95;
-    # starved risk & tempo sliders (w = 0) move monotonically to their conservative anchors (0.50, 0.30).
+    # starved risk & tempo sliders (w = 0) move monotonically to their conservative anchors (0.50, 0.35).
     eng.set_profile_weights({"margin": 100.0, "risk": 0.0, "tempo": 0.0})
     assert eng.base_profile == STRATEGY_PROFILES["active"]  # technical values untouched
     assert eng.profile.size_mult == 3.0
     assert eng.profile.max_margin_frac == 0.95
     assert eng.profile.risk_mult == pytest.approx(0.50)
-    assert eng.profile.rebalance_band == pytest.approx(0.30)
+    assert eng.profile.rebalance_band == pytest.approx(0.35)
     assert eng.settings.eff_sigma_target == pytest.approx(eng.settings.sigma_target_ann * 3.0)
     assert eng.broker.max_margin_frac == pytest.approx(0.95)
     assert eng.broker.dir_k_stop == eng.profile.dir_k_stop
@@ -222,14 +222,14 @@ def test_weights_api_roundtrip(tmp_path, clean_profile_env):
         st = client.get("/api/state").json()["engine"]
         assert st["profile_weights"]["risk"] == 60.0
         assert st["profile_weights"]["tempo"] == 40.0
-        assert st["profile"]["h3_min_urgency"] == 0.60  # technical value untouched
+        assert st["profile"]["h3_min_urgency"] == 0.65  # technical value untouched
 
         # Value update + risk slider (f = 60 / 33.3333 = 1.8) compose monotonically:
-        # dir_k_stop has d_active = -0.75 (higher risk slider ⇒ tighter stop): 4.0 - 0.75·0.8 = 3.4
+        # dir_k_stop has d_active = -1.75 (higher risk slider ⇒ tighter stop): 4.0 - 1.75·0.8 = 2.6
         client.post("/api/profile", json={"dir_k_stop": 4.0})
         st = client.get("/api/state").json()["engine"]
         assert st["profile"]["dir_k_stop"] == 4.0  # technical value still 4.0
-        assert st["profile_effective"]["dir_k_stop"] == pytest.approx(3.4)
+        assert st["profile_effective"]["dir_k_stop"] == pytest.approx(2.6)
 
         # Over-budget / per-weight bounds / unknown keys are refused by the engine (409)
         assert client.post("/api/profile/weights", json={"weights": {"margin": 101.0}}).status_code == 409
@@ -254,8 +254,8 @@ def test_balanced_weights_follow_directional_axis_instead_of_noop(tmp_path, clea
     assert eng.base_profile == STRATEGY_PROFILES["balanced"]
 
     # Double uniform weight (66.67 pts ⇒ f = 2) on margin reaches active margin/size poles (0.70, 1.75),
-    # while starved risk (0 pts ⇒ f = 0) moves to conservative anchors (0.50, 4.50) and uniform tempo
-    # (33.33 pts ⇒ f = 1) keeps balanced execution parameters unchanged.
+    # while starved risk (0 pts ⇒ f = 0) moves to conservative anchors (0.50, 5.00) and uniform tempo
+    # (33.33 pts ⇒ f = 1) keeps balanced execution parameters unchanged (0.25).
     u = 100.0 / 3.0
     eng.set_profile_weights({"margin": 2.0 * u, "risk": 0.0, "tempo": u})
 
@@ -263,8 +263,8 @@ def test_balanced_weights_follow_directional_axis_instead_of_noop(tmp_path, clea
     assert eng.profile.max_margin_frac == pytest.approx(0.70)
     assert eng.profile.size_mult == pytest.approx(1.75)
     assert eng.profile.risk_mult == pytest.approx(0.50)
-    assert eng.profile.dir_k_stop == pytest.approx(4.50)
-    assert eng.profile.rebalance_band == pytest.approx(0.15)
+    assert eng.profile.dir_k_stop == pytest.approx(5.00)
+    assert eng.profile.rebalance_band == pytest.approx(0.25)
 
 
 def test_auto_rebalance_locked_pins_and_preset_switch_api(tmp_path, clean_profile_env):

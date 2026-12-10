@@ -3431,3 +3431,98 @@
   gap: 6px;
   font-size: 12px;
 }
+
+/* ---- Pre-Trade Edge-vs-Cost Meter (`SizingPanel`) ------------------------- */
+.ec-box {
+  margin: 10px 12px 0;
+  padding: 10px 11px;
+  border-radius: var(--radius);
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ec-box[data-suppressed] {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.05);
+}
+.ec-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ec-bar-row {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 128px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.ec-bar-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ec-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--raised-2);
+  overflow: hidden;
+}
+.ec-fill-edge {
+  display: block;
+  height: 100%;
+  background: var(--pos);
+  border-radius: 3px;
+}
+.ec-fill-cost {
+  display: block;
+  height: 100%;
+  background: var(--neg);
+  border-radius: 3px;
+}
+.ec-bar-val {
+  text-align: right;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.ec-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+  font-size: 11px;
+}
+
+/* ---- Mobile & Push Alerting Strip (`RiskPanel`) --------------------------- */
+.alert-strip {
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  background: var(--surface-rail);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.alert-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.btn-xs {
+  padding: 2px 8px;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.info-txt {
+  color: var(--info);
+}
+
+@media (max-width: 640px) {
+  .ec-bar-row {
+    grid-template-columns: 96px minmax(0, 1fr) 104px;
+  }
+}

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from macrosentiment.api.schemas import (
+    CalibrationView,
     CommoditySnapshot,
     ConflictAffectedView,
     ConflictChannelRootView,
@@ -295,9 +296,10 @@ class WorldIntel:
                     "conflict_dir": self.conflict_dir.get(root, 0.0),
                 }
             )
-            out = compute_outlook(x)
-            self.outlooks[root] = out
             self.forecasts.score(root, now, x.panama, wall)
+            cal = self.forecasts.calibrator(root)
+            out = compute_outlook(x, calibrator=cal)
+            self.outlooks[root] = out
             inputs_rec = {
                 **{k: (round(v, 6) if isinstance(v, float) else v) for k, v in x.__dict__.items()},
                 "conflict_model": CONFLICT_MODEL_VERSION,
@@ -312,6 +314,7 @@ class WorldIntel:
         out = self.outlooks.get(root)
         if out is None:
             return None
+        cal_dict = out.get("calibration") or self.forecasts.calibrator(root).as_dict()
         return OutlookView(
             root=root,
             model_version=out["model_version"],
@@ -319,17 +322,21 @@ class WorldIntel:
             price=out["price"],
             vol_ann_pct=out["vol_ann_pct"],
             base_vol_ann_pct=out["base_vol_ann_pct"],
+            vol_scale=float(out.get("vol_scale", 1.0)),
             iv_standin=out["iv_standin"],
             conflict_pressure=self.pressure.get(root, 0.0),
             vol_drivers=[DriverView(**d) for d in out["vol_drivers"]],
             lean=out["lean"],
             p_up=out["p_up"],
+            p_up_raw=out.get("p_up_raw", out["p_up"]),
+            p_up_calibrated=out.get("p_up_calibrated"),
             direction_drivers=[DriverView(**d) for d in out["direction_drivers"]],
             horizons=[
                 OutlookHorizonView(**{k: v for k, v in h.items() if not k.startswith("_")}) for h in out["horizons"]
             ],
             track_record=TrackRecordView(**self.forecasts.track_record(root)),
             track_record_all=TrackRecordView(**self.forecasts.track_record(None)),
+            calibration=CalibrationView(**cal_dict),
         )
 
     def close(self) -> None:

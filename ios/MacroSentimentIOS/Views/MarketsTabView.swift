@@ -224,6 +224,38 @@ struct CommodityDetailSheet: View {
                             }
                         }
 
+                        if let ec = comm.edgeCost {
+                            SurfaceCard(padding: 14, accentEdge: ec.suppressed ? MSATheme.panic : (ec.clearsFriction ? MSATheme.calm : MSATheme.anxiety)) {
+                                HStack {
+                                    Text("PRE-TRADE EDGE VS COST · \(ec.action)")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .tracking(0.6)
+                                        .foregroundStyle(MSATheme.muted)
+                                    Spacer()
+                                    Text(ec.suppressed ? "AUTO-SUPPRESSED" : (ec.clearsFriction ? "CLEARS FRICTION" : "BELOW COST"))
+                                        .font(MSATheme.mono(9.5, weight: .bold))
+                                        .foregroundStyle(ec.suppressed ? MSATheme.panic : (ec.clearsFriction ? MSATheme.calm : MSATheme.anxiety))
+                                }
+                                HStack(spacing: 8) {
+                                    MetricTile(
+                                        label: "Gross Edge",
+                                        value: String(format: "+%.2ft", ec.expectedEdgeTicks),
+                                        detail: MSAFormat.usd(ec.expectedEdgeUsd, decimals: 2)
+                                    )
+                                    MetricTile(
+                                        label: "Comm + Slip",
+                                        value: String(format: "-%.2ft", ec.totalCostTicks),
+                                        detail: String(format: "%.1ft + %.1ft", ec.commissionTicks, ec.slippageTicks)
+                                    )
+                                    MetricTile(
+                                        label: "Net Edge",
+                                        value: String(format: "%+.2ft", ec.netEdgeTicks),
+                                        detail: MSAFormat.signedUSD(ec.netEdgeUsd)
+                                    )
+                                }
+                            }
+                        }
+
                         if let out = outlook ?? (store.selectedOutlook?.root == root ? store.selectedOutlook : nil) {
                             SurfaceCard(padding: 14) {
                                 HStack {
@@ -232,9 +264,15 @@ struct CommodityDetailSheet: View {
                                         .tracking(0.6)
                                         .foregroundStyle(MSATheme.muted)
                                     Spacer()
-                                    Text("P(Up) \(String(format: "%.0f%%", out.pUp * 100)) · Vol \(String(format: "%.1f%%", out.volAnnPct))")
-                                        .font(MSATheme.mono(10.5, weight: .semibold))
-                                        .foregroundStyle(out.pUp >= 0.5 ? MSATheme.calm : MSATheme.negative)
+                                    if let cal = out.calibration, cal.probabilityTrusted, let pCal = out.pUpCalibrated {
+                                        Text("Cal P↑ \(String(format: "%.0f%%", pCal * 100)) · BSS \(String(format: "%+.2f", cal.bssVsCoin ?? 0))")
+                                            .font(MSATheme.mono(10.5, weight: .semibold))
+                                            .foregroundStyle(MSATheme.calm)
+                                    } else {
+                                        Text("P↑ Stripped · Vol \(String(format: "%.1f%%", out.volAnnPct))")
+                                            .font(MSATheme.mono(10.5, weight: .semibold))
+                                            .foregroundStyle(MSATheme.anxiety)
+                                    }
                                 }
 
                                 ForEach(out.horizons) { h in

@@ -31,18 +31,18 @@ final class WireDecodingTests: XCTestCase {
         let effUniform = sizeSpec.effectiveValue(base: 1.75, weight: WeightGroupSpec.uniformShare)!
         XCTAssertEqual(effUniform, 1.75, accuracy: 1e-6)
 
-        // Zero weight moves monotonically to conservative anchor (0.50); custom 0.25 band widens at 0.2x tempo
+        // Zero weight moves monotonically to conservative anchor (0.50); balanced 0.25 band widens toward 0.35 at 0.2x tempo
         let effZero = sizeSpec.effectiveValue(base: 1.75, weight: 0.0)!
         XCTAssertEqual(effZero, 0.50, accuracy: 1e-6)
         let effBandLowTempo = bandSpec.effectiveValue(base: 0.25, weight: 0.2 * WeightGroupSpec.uniformShare)!
-        XCTAssertEqual(effBandLowTempo, 0.29, accuracy: 1e-6)
+        XCTAssertEqual(effBandLowTempo, 0.33, accuracy: 1e-6)
 
         // Balanced (base == neutral) follows directional axis: 2x weight (66.67 pts) hits active poles
         let effMarginBoost = marginSpec.effectiveValue(base: 0.40, weight: 2.0 * WeightGroupSpec.uniformShare)!
         XCTAssertEqual(effMarginBoost, 0.70, accuracy: 1e-6)
         let effSizeBoost = sizeSpec.effectiveValue(base: 1.0, weight: 2.0 * WeightGroupSpec.uniformShare)!
         XCTAssertEqual(effSizeBoost, 1.75, accuracy: 1e-6)
-        let effBandBoost = bandSpec.effectiveValue(base: 0.15, weight: 2.0 * WeightGroupSpec.uniformShare)!
+        let effBandBoost = bandSpec.effectiveValue(base: 0.25, weight: 2.0 * WeightGroupSpec.uniformShare)!
         XCTAssertEqual(effBandBoost, 0.06, accuracy: 1e-6)
 
         // 3-slider proportional zero-sum auto-rebalancer preserves locked slider and sums to 100.0

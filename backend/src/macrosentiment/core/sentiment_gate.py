@@ -136,6 +136,7 @@ def evaluate_sentiment(
     conflict_enabled: bool = False,
     conflict_asof: datetime | None = None,
     conflict_value: float | None = None,
+    historical_archive: bool = False,
 ) -> GateReport:
     """Check every sentiment input for ``root`` at ``bar``.
 
@@ -161,15 +162,23 @@ def evaluate_sentiment(
 
     # 1-2. Fear slow (implied vol) — only where an IV source exists.
     if root in IV_ROOTS:
-        iv_ok = bar.iv30_pct is not None and _finite(bar.iv30_pct) and not feats.iv30_standin
-        fresh("fear_iv30", iv_ok, round(float(bar.iv30_pct), 2) if _finite(bar.iv30_pct) else None, bar.iv_asof)
+        if historical_archive and bar.iv30_pct is None and feats.iv30_standin:
+            # Historical archive without exchange IV series for this root (e.g. SI/NG): documented RV stand-in
+            put("fear_iv30", "n/a", "rv_standin", None)
+        else:
+            iv_ok = bar.iv30_pct is not None and _finite(bar.iv30_pct) and not feats.iv30_standin
+            fresh("fear_iv30", iv_ok, round(float(bar.iv30_pct), 2) if _finite(bar.iv30_pct) else None, bar.iv_asof)
         srf_ok = bar.iv_term_ratio is not None or bar.rr25 is not None
-        val = (
-            round(float(bar.rr25), 2)
-            if _finite(bar.rr25)
-            else (round(float(bar.iv_term_ratio), 3) if _finite(bar.iv_term_ratio) else None)
-        )
-        fresh("fear_iv_surface", srf_ok, val, bar.options_asof)
+        if historical_archive and not srf_ok:
+            # Historical archives lack daily option-chain RR25/term-ratio surfaces; never silently freeze IV roots.
+            put("fear_iv_surface", "n/a", "archive", None)
+        else:
+            val = (
+                round(float(bar.rr25), 2)
+                if _finite(bar.rr25)
+                else (round(float(bar.iv_term_ratio), 3) if _finite(bar.iv_term_ratio) else None)
+            )
+            fresh("fear_iv_surface", srf_ok, val, bar.options_asof)
     else:
         put("fear_iv30", "n/a", "rv_standin", None)
         put("fear_iv_surface", "n/a", None, None)

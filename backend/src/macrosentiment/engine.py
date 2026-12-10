@@ -16,12 +16,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from macrosentiment import engine_state
+from macrosentiment.alerts import AlertDispatcher
 from macrosentiment.api.schemas import (
     BarPoint,
     BreakerView,
     ClusterView,
     CommoditySnapshot,
     ConflictsResponse,
+    EdgeCostView,
     EngineStatus,
     EngineView,
     EquityHistory,
@@ -44,6 +46,11 @@ from macrosentiment.api.schemas import (
     TradeView,
     WorldSummaryView,
 )
+from macrosentiment.broker.execution_adapter import (
+    ExecutionAdapter,
+    ReconciliationReport,
+    create_execution_adapter,
+)
 from macrosentiment.broker.futures_paper import (
     ClosedFuturesTrade,
     FuturesFill,
@@ -65,11 +72,13 @@ from macrosentiment.config import (
     config_diff,
     config_hash,
     effective_config,
+    max_gross_leverage,
     profile_from_env,
     rebalance_profile_weights,
     uniform_profile_weights,
     weighted_profile,
 )
+from macrosentiment.core.capital_tier import CapitalTierPlan, RootCandidate, optimize_capital_tiers
 from macrosentiment.core.commodity import (
     SPECS,
     UNIVERSE_ORDER,
@@ -81,12 +90,18 @@ from macrosentiment.core.commodity import (
     in_roll_window,
     roll_date,
 )
+from macrosentiment.core.edge_cost import (
+    EdgeCostEstimate,
+    estimate_direction_edge_cost,
+    estimate_tactical_edge_cost,
+)
 from macrosentiment.core.features import (
     CommodityBar,
     CommodityFeatureEngine,
     CommodityFeatures,
     validate_commodity_bar,
 )
+from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
 from macrosentiment.core.pit import scheduled_event_state
@@ -205,6 +220,10 @@ class _CommoditySlot:
     binding_cap: str = "flat_signal"
     signals: GateReport | None = None  # latest pre-trade sentiment gate report
     gate_block_sig: str = ""  # last emitted blocking set (event de-dup)
+    edge_cost: EdgeCostEstimate | None = None  # latest pre-trade edge-vs-cost evaluation
+    edge_suppressed_count: int = 0
+    edge_suppress_sig: str = ""
+    roll_alerted_key: str = ""
 
     def __post_init__(self) -> None:
         self.panic_ep = EpisodeTracker(self.spec.root, "panic")
@@ -272,8 +291,21 @@ class Engine:
         self.profile_weights: dict[str, float] = uniform_profile_weights()
         self.profile = weighted_profile(self.base_profile, self.profile_weights)
         self.settings = replace(settings, profile=self.profile)
-        # Fractional-contract mode (MSA_FRACTIONAL): quantities in multiples of ``lot_step`` instead of whole lots
-        self.lot_step: float | None = settings.lot_step if settings.fractional and settings.lot_step > 0 else None
+        # Live sizing overrides (spec defaults; updated ONLY via gated Sentinel canary promotion)
+        self.fear_kappa: float = 0.5
+        self.regime_mult_overrides: dict[str, float] = {}
+        self.direction_deadband: float = 0.0
+        # Manual shadow draft (used when live_config_locked routes mid-session manual changes to shadow sleeves)
+        self._shadow_draft_base: StrategyProfile = self.base_profile
+        self._shadow_draft_weights: dict[str, float] = dict(self.profile_weights)
+        self._shadow_draft_hyps: dict[str, bool] = {}
+        self._last_routed_sleeve_id: str | None = None
+        self._pre_promotion_snapshot: dict[str, Any] | None = None
+        # Fractional-contract mode (MSA_FRACTIONAL): disabled in live execution mode (integer lots only)
+        is_live_adapter = settings.execution_adapter != "paper"
+        self.lot_step: float | None = (
+            None if is_live_adapter else (settings.lot_step if settings.fractional and settings.lot_step > 0 else None)
+        )
         self.broker = FuturesPaperBroker(
             starting_equity=settings.starting_equity,
             prefer_micro=settings.prefer_micro,
@@ -285,12 +317,19 @@ class Engine:
             lot_step=self.lot_step,
             min_trade_notional=settings.min_trade_notional,
             min_commission=settings.min_commission,
+            margin_model=settings.margin_model,
         )
         self.ledgers = ParallelLedgerSuite(
             starting_equity=settings.starting_equity,
             prefer_micro=settings.prefer_micro,
             tbill_rate=settings.tbill_rate,
             lot_step=self.lot_step,
+            margin_model=settings.margin_model,
+        )
+        self.execution_adapter: ExecutionAdapter = create_execution_adapter(
+            settings.execution_adapter,
+            broker=self.broker,
+            account_id=settings.broker_account_id,
         )
         self.breaker = CircuitBreaker()
         self.breaker.new_session(settings.starting_equity)
@@ -299,6 +338,12 @@ class Engine:
 
         self.locks = EpisodeLocks()
         self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
+        self.oos_gate: OOSGateReport | None = OOSGateReport.load(settings.oos_gate_path)
+        if is_live_adapter and settings.require_oos_gate_for_live:
+            # Keep H3 off by default in live mode unless its OOS excess-Sharpe gate explicitly passed.
+            v3 = self.oos_gate.components.get("H3") if self.oos_gate is not None else None
+            if v3 is None or not v3.passed:
+                self.hypotheses["H3"].enabled = False
         self.news_tracker = NarrativeClusterTracker()
 
         self.events: deque[EventView] = deque(maxlen=500)
@@ -336,6 +381,7 @@ class Engine:
             conflict_trading=settings.conflict_trading_enabled,
             conflict_weight=settings.conflict_weight,
         )
+        self.alerts = AlertDispatcher.from_env(store=store, source="engine")
         self._world_task: asyncio.Task[None] | None = None
         self._warmup_fut: asyncio.Future[None] | None = None
 
@@ -363,6 +409,16 @@ class Engine:
             }
         )
 
+    def _sizing_overrides(self) -> dict[str, Any]:
+        ov: dict[str, Any] = {}
+        if abs(self.fear_kappa - 0.5) > 1e-9:
+            ov["fear_kappa"] = round(self.fear_kappa, 6)
+        if self.regime_mult_overrides:
+            ov["regime_mult"] = {k: round(float(v), 6) for k, v in sorted(self.regime_mult_overrides.items())}
+        if self.direction_deadband > 1e-9:
+            ov["deadband"] = round(self.direction_deadband, 6)
+        return ov
+
     def _build_config_snapshot(self) -> dict[str, Any]:
         return effective_config(
             self.settings,
@@ -370,6 +426,7 @@ class Engine:
             profile_weights=self.profile_weights,
             profile_effective=self.profile.as_dict(),
             profile_base=self.base_profile.as_dict(),
+            sizing_overrides=self._sizing_overrides() or None,
         )
 
     def _refresh_config_hash(self, why: str) -> None:
@@ -441,6 +498,109 @@ class Engine:
         )
 
     # ---- Logging & Persistence Helpers -----------------------------------------------------
+
+    def _dispatch_alert(
+        self,
+        *,
+        kind: str,
+        severity: str,
+        title: str,
+        message: str,
+        action: str = "",
+        dedup_key: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        """Dispatch an external mobile/push alert (live session only; warm-up replay stays silent)."""
+        if self.live_since is None:
+            return
+        with contextlib.suppress(Exception):
+            self.alerts.dispatch(
+                kind=kind,
+                severity=severity,
+                title=title,
+                message=message,
+                action=action,
+                dedup_key=dedup_key,
+                data=data,
+            )
+
+    def _effective_direction(self, feats: CommodityFeatures) -> float:
+        carry_on = self.hypotheses["H5"].enabled
+        trend_on = self.hypotheses["H6"].enabled
+        if carry_on and trend_on:
+            return feats.direction
+        if carry_on:
+            return max(-1.0, min(1.0, feats.carry_comp))
+        if trend_on:
+            return max(-1.0, min(1.0, feats.trend_comp))
+        return 0.0
+
+    def _evaluate_direction_edge_cost(
+        self, slot: _CommoditySlot, cur_qty: float, target_qty: float
+    ) -> EdgeCostEstimate | None:
+        b, feats = slot.last_bar, slot.last_feats
+        if b is None or feats is None:
+            return None
+        px = self._mark_price_for(slot.spec.root)
+        if px <= 0:
+            px = b.close
+        return estimate_direction_edge_cost(
+            spec=slot.spec,
+            regime=slot.regime.state,
+            price=px,
+            vol_fc_ann=feats.vol_fc_ann,
+            direction=self._effective_direction(feats),
+            cur_qty=cur_qty,
+            target_qty=target_qty,
+            prefer_micro=self.settings.prefer_micro,
+            lot_step=self.lot_step,
+            min_commission=self.settings.min_commission,
+            min_edge_ratio=self.settings.edge_cost_min_ratio,
+            gate_enabled=self.settings.edge_cost_gate_enabled,
+        )
+
+    def _check_upcoming_roll_alert(self, slot: _CommoditySlot, ts: datetime) -> None:
+        pos = self.broker.positions.get(f"direction:{slot.spec.root}")
+        if pos is None or pos.qty == 0:
+            return
+        d_et = ts.astimezone(ET).date()
+        hy, hm = held_contract(slot.spec, d_et, hol=self.hol)
+        r_dt = roll_date(slot.spec, hy, hm, hol=self.hol)
+        days_left = max(0, (r_dt - d_et).days)
+        in_win = in_roll_window(slot.spec, d_et, hol=self.hol)
+        if not in_win and days_left > self.settings.roll_alert_days:
+            return
+        key = f"{slot.spec.root}:{pos.contract}:{r_dt.isoformat()}"
+        if slot.roll_alerted_key == key:
+            return
+        slot.roll_alerted_key = key
+        nxt = slot.last_bar.second_contract if slot.last_bar else "next"
+        msg = (
+            f"{slot.spec.root} ({pos.exec_symbol} {pos.contract} -> {nxt}) roll in {days_left}d "
+            f"on {r_dt.isoformat()} ({fmt_qty(pos.qty)} lots)"
+        )
+        self._emit_event(
+            ts,
+            "upcoming_roll",
+            "warn" if days_left <= 1 else "info",
+            msg,
+            {
+                "root": slot.spec.root,
+                "contract": pos.contract,
+                "next_contract": nxt,
+                "roll_date": r_dt.isoformat(),
+                "days_to_roll": days_left,
+                "qty": pos.qty,
+            },
+        )
+        self._dispatch_alert(
+            kind="upcoming_roll",
+            severity="warn" if days_left <= 1 else "info",
+            title=f"Upcoming Roll · {slot.spec.root} ({days_left}d)",
+            message=msg,
+            dedup_key=f"upcoming_roll:{key}",
+            data={"root": slot.spec.root, "contract": pos.contract, "roll_date": r_dt.isoformat(), "days": days_left},
+        )
 
     def _emit_event(
         self,
@@ -768,7 +928,21 @@ class Engine:
             self.store.commit()
         self._persist_state(force=True)
         self.store.commit()
-        self.status = "running" if self.settings.autostart else "paused"
+        if self.settings.autostart:
+            allowed, reasons = self._check_live_oos_gate()
+            if allowed:
+                self.status = "running"
+            else:
+                self.status = "paused"
+                self._emit_event(
+                    self.market_time or datetime.now(UTC),
+                    "oos_gate_blocked",
+                    "error",
+                    "Live autostart blocked by OOS promotion gate: " + "; ".join(reasons),
+                    {"reasons": reasons, "execution_adapter": self.settings.execution_adapter},
+                )
+        else:
+            self.status = "paused"
         if self._restored_killed:  # the kill switch must survive a restart (breaker is LOCKED too)
             self.status = "killed"
 
@@ -889,9 +1063,9 @@ class Engine:
         ev_state = scheduled_event_state(root, bar.ts, self.hol)
         sector_peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
-        m_reg = REGIME_MULTIPLIER[slot.regime.state]
+        m_reg = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
         m_cb = self.breaker.risk_scale()
-        mf = m_fear(feats.f_tilde)
+        mf = m_fear(feats.f_tilde, kappa=self.fear_kappa)
 
         carry_on = self.hypotheses["H5"].enabled
         trend_on = self.hypotheses["H6"].enabled
@@ -903,13 +1077,20 @@ class Engine:
             d_eff = max(-1.0, min(1.0, feats.trend_comp))
         else:
             d_eff = 0.0
+        if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
+            d_eff = 0.0
 
         if root not in self.active_roots:
             return 0, 0.0, "watch_only", m_corr, ev_state.m_event
 
+        px_live = self._mark_price_for(root)
+        px = px_live if px_live > 0 else bar.close
+
         atr = feats.atr_1d or max(bar.close * 0.018, spec.tick * 10)
         pv = spec.exec_point_value(self.settings.prefer_micro)
-        mpc = stressed_margin(spec, slot.regime.state, self.settings.prefer_micro)
+        mpc = stressed_margin(
+            spec, slot.regime.state, self.settings.prefer_micro, price=px, margin_model=self.settings.margin_model
+        )
         margin_avail = self.broker.margin_free_for_book(regimes, exclude_root=root)
         gap_sig = grain_gap_sigma(spec, atr)
         hold_qty: float = 0
@@ -918,9 +1099,6 @@ class Engine:
             pos0 = self.broker.positions.get(f"direction:{root}")
             tr0 = pos0.trimmed_qty if pos0 is not None else 0
             hold_qty = cur0 + tr0 if cur0 != 0 else 0  # pre-trim size (signed trims are re-applied below)
-
-        px_live = self._mark_price_for(root)
-        px = px_live if px_live > 0 else bar.close
 
         whole, frac, binding = target_contracts_detailed(
             equity=equity,
@@ -949,13 +1127,20 @@ class Engine:
             lot_step=self.lot_step,
         )
 
-        # Enforce §7.2 gross notional <= 3x equity
+        # Enforce gross notional leverage cap: CFD tier caps (20x Gold / 10x others) or §7.2 3x CME cap
         other_notional = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
-        max_notional_rem = max(0.0, 3.0 * equity - other_notional)
+        if self.settings.margin_model == "cfd":
+            port_cap_x = max_gross_leverage("cfd")
+            root_cap_x = spec.cfd_max_leverage
+            max_notional_rem = max(0.0, min(port_cap_x * equity - other_notional, root_cap_x * equity))
+            cap_label = f"{int(root_cap_x)}x"
+        else:
+            max_notional_rem = max(0.0, 3.0 * equity - other_notional)
+            cap_label = "3x"
         if px > 0 and abs(whole) * px * pv > max_notional_rem:
             cap_n = self.broker.quantize(max_notional_rem / (px * pv))
             whole = cap_n if whole > 0 else -cap_n
-            binding = "gross_notional_3x_cap"
+            binding = f"gross_notional_{cap_label}_cap"
 
         # Enforce §7.2 sector (<=40%) and single-commodity (<=20%) caps on book risk. A position's risk is its
         # dollar loss to the disaster stop (|qty| x k_stop x ATR_1d x PV); the caps are shares of the book's risk
@@ -1019,6 +1204,8 @@ class Engine:
         prices_map: dict[str, float] = {}
         contracts_map: dict[str, str] = {}
         dirs_map: dict[str, float] = {}
+        carry_map: dict[str, float] = {}
+        trend_map: dict[str, float] = {}
         rv_map: dict[str, float] = {}
         vfc_map: dict[str, float] = {}
         ft_map: dict[str, float] = {}
@@ -1041,6 +1228,8 @@ class Engine:
             prices_map[root] = b.close
             contracts_map[root] = b.held_contract
             dirs_map[root] = feats.direction
+            carry_map[root] = feats.carry_comp
+            trend_map[root] = feats.trend_comp
             rv_map[root] = feats.rv_ewma_ann
             vfc_map[root] = feats.vol_fc_ann
             ft_map[root] = feats.f_tilde
@@ -1053,10 +1242,12 @@ class Engine:
             entry_ok_map[root] = rep_now is None or rep_now.ok
 
             cur_qty = self.broker.direction_position(root)
+            ec = self._evaluate_direction_edge_cost(slot, cur_qty, timed)
+            slot.edge_cost = ec
             if timed == cur_qty:
                 continue
 
-            # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker gates
+            # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker/edge gates
             increasing = abs(timed) > abs(cur_qty) or (timed != 0 and cur_qty != 0 and (timed > 0) != (cur_qty > 0))
             d_et = b.ts.astimezone(ET).date()
             roll_blk = in_roll_window(slot.spec, d_et, hol=self.hol)
@@ -1074,6 +1265,29 @@ class Engine:
                     slot.binding_cap = "sentiment_gate"
                     if timed == cur_qty:
                         continue
+                if ec is not None and ec.suppressed:
+                    # Pre-trade edge-vs-cost gate: suppress risk-increasing leg when edge < friction.
+                    # Keep slot.target_contracts as the desired target so the pre-trade meter continues
+                    # showing the exact suppressed delta, while executing only any risk-reducing part.
+                    timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
+                    slot.binding_cap = "edge_below_cost"
+                    slot.edge_suppressed_count += 1
+                    esig = f"dir:{ec.action}:{round(ec.net_edge_ticks, 1)}"
+                    if esig != slot.edge_suppress_sig:
+                        slot.edge_suppress_sig = esig
+                        self._emit_event(
+                            ts,
+                            "edge_cost_suppressed",
+                            "info",
+                            f"{root}: {ec.action} suppressed — expected edge {ec.expected_edge_ticks:.2f}t "
+                            f"(${ec.expected_edge_usd:.2f}) < friction {ec.total_cost_ticks:.2f}t "
+                            f"(${ec.total_cost_usd:.2f})",
+                            ec.as_dict(),
+                        )
+                    if timed == cur_qty:
+                        continue
+                else:
+                    slot.edge_suppress_sig = ""
 
             prev_fills_len = len(self.broker.fills)
             fill, c_cnt = self.broker.rebalance_direction_book(
@@ -1132,6 +1346,8 @@ class Engine:
                 base_sigma_target=self.settings.sigma_target_ann,
                 base_book_risk_frac=self.settings.book_risk_frac,
                 entry_ok=entry_ok_map,
+                carry_comps=carry_map,
+                trend_comps=trend_map,
             )
 
         if closed_for_prob > 0:
@@ -1162,6 +1378,25 @@ class Engine:
                 "warn" if new_state is not BreakerState.LOCKED else "error",
                 msg,
                 {"state": new_state.value, "equity": round(eq, 2)},
+            )
+            sev = (
+                "critical"
+                if (new_state in (BreakerState.LOCKED, BreakerState.HALTED) or self.breaker.daily_stopped)
+                else ("warn" if new_state in (BreakerState.RISK_HALVED, BreakerState.PROBATION) else "info")
+            )
+            self._dispatch_alert(
+                kind="breaker_transition",
+                severity=sev,
+                title=f"Circuit Breaker · {prev_state.value.upper()} → {new_state.value.upper()}",
+                message=f"{msg} | Equity ${eq:,.2f}, M_CB ×{self.breaker.risk_scale():.2f}",
+                dedup_key=f"breaker:{prev_state.value}:{new_state.value}:{int(self.breaker.daily_stopped)}",
+                data={
+                    "prev_state": prev_state.value,
+                    "state": new_state.value,
+                    "daily_stopped": self.breaker.daily_stopped,
+                    "equity": round(eq, 2),
+                    "risk_scale": self.breaker.risk_scale(),
+                },
             )
             self._persist_state(force=True)
 
@@ -1231,6 +1466,14 @@ class Engine:
                         f"{root} bar validation failed ({', '.join(faults)}); {root} entries frozen.",
                         {"root": root, "faults": faults},
                     )
+                    self._dispatch_alert(
+                        kind="stale_feed",
+                        severity="critical",
+                        title=f"Stale / Faulty Feed · {root}",
+                        message=f"{root} bar validation failed ({', '.join(faults)}); new entries frozen.",
+                        dedup_key=f"stale_feed:fault:{root}",
+                        data={"root": root, "faults": faults},
+                    )
                     continue
                 slot.stale = False
 
@@ -1252,14 +1495,26 @@ class Engine:
                     )
                     if roll_rec is not None:
                         self._record_roll(roll_rec)
+                        roll_msg = (
+                            f"Calendar roll {roll_rec.exec_symbol}: {roll_rec.from_contract} -> {roll_rec.to_contract} "
+                            f"({fmt_qty(roll_rec.qty)} lots, cost ${roll_rec.roll_cost_usd:.2f})"
+                        )
                         self._emit_event(
                             bar.ts,
                             "contract_roll",
                             "trade",
-                            f"Calendar roll {roll_rec.exec_symbol}: {roll_rec.from_contract} -> {roll_rec.to_contract} "
-                            f"({fmt_qty(roll_rec.qty)} lots, cost ${roll_rec.roll_cost_usd:.2f})",
+                            roll_msg,
                             asdict(roll_rec),
                         )
+                        self._dispatch_alert(
+                            kind="upcoming_roll",
+                            severity="info",
+                            title=f"Contract Rolled · {roll_rec.exec_symbol}",
+                            message=roll_msg,
+                            dedup_key=f"roll_exec:{root}:{roll_rec.from_contract}:{roll_rec.to_contract}",
+                            data=asdict(roll_rec),
+                        )
+                self._check_upcoming_roll_alert(slot, bar.ts)
 
                 # 2. Mark positions & trigger protective stops / 2R targets / retractions
                 prev_closed = len(self.broker.closed_trades)
@@ -1288,6 +1543,25 @@ class Engine:
                         f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
                         {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
                     )
+                    if fl.reason == "disaster_stop":
+                        self._dispatch_alert(
+                            kind="disaster_stop",
+                            severity="critical",
+                            title=f"DISASTER STOP · {fl.exec_symbol} ({fl.contract})",
+                            message=(
+                                f"Stopped out {fmt_qty(fl.qty)} @ {fl.price:g} | "
+                                f"Realized P&L ${fl.realized_pnl:+.2f} | Regime {slot.regime.state.value.upper()}"
+                            ),
+                            dedup_key=f"disaster_stop:{root}:{fl.contract}:{bar.ts.isoformat()}",
+                            data={
+                                "root": root,
+                                "exec_symbol": fl.exec_symbol,
+                                "contract": fl.contract,
+                                "qty": fl.qty,
+                                "price": fl.price,
+                                "pnl": round(fl.realized_pnl, 2),
+                            },
+                        )
                 new_trades.extend(self._record_closed_trades(prev_closed))
 
                 # 3. Update feature engine (+ conflict channel ΔF on F), 1h Panama aggregator, and RegimeMachine
@@ -1358,6 +1632,17 @@ class Engine:
                         f"Forced margin reduction on {mcf.exec_symbol}: {fmt_qty(mcf.qty)} @ {mcf.price:g}",
                         {"root": mcf.root, "qty": mcf.qty},
                     )
+                    self._dispatch_alert(
+                        kind="disaster_stop",
+                        severity="critical",
+                        title=f"MARGIN CALL · {mcf.exec_symbol}",
+                        message=(
+                            f"Forced liquidation {fmt_qty(mcf.qty)} @ {mcf.price:g} "
+                            f"(P&L ${mcf.realized_pnl:+.2f})."
+                        ),
+                        dedup_key=f"margin_call:{mcf.root}:{bar.ts.isoformat()}",
+                        data={"root": mcf.root, "qty": mcf.qty, "price": mcf.price},
+                    )
                 new_trades.extend(self._record_closed_trades(prev_mc))
 
                 self._update_breaker(bar.ts, trades_closed=closed_prob)
@@ -1412,6 +1697,9 @@ class Engine:
                     self.slots[r].target_contracts = t_u
                     self.slots[r].fractional_target = round(f_u, 3)
                     self.slots[r].binding_cap = b_cap
+                    self.slots[r].edge_cost = self._evaluate_direction_edge_cost(
+                        self.slots[r], self.broker.direction_position(r), t_u
+                    )
 
             eq_final = round(self.broker.equity(), 2)
             for r_b, bp_b in tick_bars.items():
@@ -1523,6 +1811,25 @@ class Engine:
                     f"({fl.reason}, P&L ${fl.realized_pnl:+.2f})",
                     {"root": root, "reason": fl.reason, "pnl": round(fl.realized_pnl, 2)},
                 )
+                if fl.reason == "disaster_stop":
+                    self._dispatch_alert(
+                        kind="disaster_stop",
+                        severity="critical",
+                        title=f"DISASTER STOP · {fl.exec_symbol} ({fl.contract})",
+                        message=(
+                            f"Tick stop {fmt_qty(fl.qty)} @ {fl.price:g} | "
+                            f"Realized P&L ${fl.realized_pnl:+.2f} | Regime {slot.regime.state.value.upper()}"
+                        ),
+                        dedup_key=f"disaster_stop:{root}:{fl.contract}:{rt.ts.isoformat()}",
+                        data={
+                            "root": root,
+                            "exec_symbol": fl.exec_symbol,
+                            "contract": fl.contract,
+                            "qty": fl.qty,
+                            "price": fl.price,
+                            "pnl": round(fl.realized_pnl, 2),
+                        },
+                    )
             new_trades.extend(self._record_closed_trades(prev_closed))
             if closed_prob > 0:
                 self._update_breaker(rt.ts, trades_closed=closed_prob)
@@ -1547,6 +1854,9 @@ class Engine:
             self.slots[r].target_contracts = t_u
             self.slots[r].fractional_target = round(f_u, 3)
             self.slots[r].binding_cap = b_cap
+            self.slots[r].edge_cost = self._evaluate_direction_edge_cost(
+                self.slots[r], self.broker.direction_position(r), t_u
+            )
 
         out_ticks: dict[str, TickPoint] = {}
         for root, rt in valid_ticks.items():
@@ -1694,7 +2004,14 @@ class Engine:
                     continue
 
                 pv = slot.spec.exec_point_value(self.settings.prefer_micro)
-                mpc = stressed_margin(slot.spec, slot.regime.state, self.settings.prefer_micro)
+                ref_px = bar.f2 if cand.contract == feats.second_contract else bar.close
+                mpc = stressed_margin(
+                    slot.spec,
+                    slot.regime.state,
+                    self.settings.prefer_micro,
+                    price=ref_px,
+                    margin_model=self.settings.margin_model,
+                )
                 tac_free = self.broker.margin_free_for_tactical(self._regimes_map())
                 atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
                 max_by_margin = tac_free / mpc if self.lot_step else math.floor(tac_free / mpc)
@@ -1705,7 +2022,7 @@ class Engine:
                     k_stop=cand.k_stop,
                     point_value=pv,
                     daily_atr=atr_d,
-                    m_regime=REGIME_MULTIPLIER[slot.regime.state],
+                    m_regime=self._regime_mult(slot.regime.state),
                     m_cb=self.breaker.risk_scale(),
                     m_event=ev_state.m_event,
                     max_gap_loss_frac=prof.max_gap_loss_frac,
@@ -1717,7 +2034,32 @@ class Engine:
                     continue
 
                 signed_u = units if cand.action is Action.LONG else -units
-                ref_px = bar.f2 if cand.contract == feats.second_contract else bar.close
+                tac_ec = estimate_tactical_edge_cost(
+                    spec=slot.spec,
+                    regime=slot.regime.state,
+                    price=ref_px,
+                    qty=signed_u,
+                    stop_atr=cand.stop_atr,
+                    k_stop=cand.k_stop,
+                    target_r=cand.target_r,
+                    prefer_micro=self.settings.prefer_micro,
+                    lot_step=self.lot_step,
+                    min_commission=self.settings.min_commission,
+                    min_edge_ratio=self.settings.edge_cost_min_ratio,
+                    gate_enabled=self.settings.edge_cost_gate_enabled,
+                )
+                if tac_ec.suppressed:
+                    slot.edge_suppressed_count += 1
+                    self._emit_event(
+                        bar.ts,
+                        "edge_cost_suppressed",
+                        "info",
+                        f"{cand.hypothesis} {root} tactical entry suppressed — expected edge "
+                        f"{tac_ec.expected_edge_ticks:.2f}t (${tac_ec.expected_edge_usd:.2f}) < "
+                        f"friction {tac_ec.total_cost_ticks:.2f}t (${tac_ec.total_cost_usd:.2f})",
+                        {**tac_ec.as_dict(), "hypothesis": cand.hypothesis},
+                    )
+                    continue
                 self.locks.reserve(cand.hypothesis, cand.lock_key)
                 cid = cand.lock_key.split(":cluster:")[1] if ":cluster:" in cand.lock_key else None
                 fill = self.broker.open_tactical(
@@ -1860,6 +2202,31 @@ class Engine:
                         self.provider_health = dict(self._live_feed.provider_health)
                         if new_bars or new_news:
                             self.step_bars(new_bars, new_news)
+                        else:
+                            now_utc = datetime.now(UTC)
+                            any_open = any(
+                                globex_session_active(self.slots[r].spec, now_utc, self.hol)
+                                for r in self.active_roots
+                                if r in self.slots
+                            )
+                            if (
+                                any_open
+                                and self.market_time is not None
+                                and (now_utc - self.market_time).total_seconds() / 60.0
+                                > self.settings.live_stale_grace_min
+                            ):
+                                age_m = (now_utc - self.market_time).total_seconds() / 60.0
+                                self._dispatch_alert(
+                                    kind="stale_feed",
+                                    severity="critical",
+                                    title="Stale Live Market Feed",
+                                    message=(
+                                        f"No fresh Globex bars received for {age_m:.1f} min "
+                                        f"(threshold {self.settings.live_stale_grace_min:.0f}m)."
+                                    ),
+                                    dedup_key="stale_feed:live_clock",
+                                    data={"age_min": round(age_m, 1)},
+                                )
                     tick_sleep = max(0.5, min(self.settings.live_tick_s, self.settings.live_poll_s))
                     await asyncio.sleep(tick_sleep)
                 else:
@@ -1941,9 +2308,62 @@ class Engine:
         )
         self.hub.publish(msg.model_dump_json())
 
+    def _regime_mult(self, state: Regime) -> float:
+        """Per-regime sizing multiplier, honoring ``MSA_ANXIETY_MULT`` without mutating globals."""
+        if state is Regime.ANXIETY:
+            return self.settings.anxiety_mult
+        return REGIME_MULTIPLIER[state]
+
+    def _is_live_execution(self) -> bool:
+        return self.settings.execution_adapter != "paper"
+
+    def _reload_oos_gate(self) -> OOSGateReport | None:
+        loaded = OOSGateReport.load(self.settings.oos_gate_path)
+        if loaded is not None:
+            self.oos_gate = loaded
+        return self.oos_gate
+
+    def _check_live_oos_gate(self, extra_hyp: str | None = None) -> tuple[bool, list[str]]:
+        if not self._is_live_execution() or not self.settings.require_oos_gate_for_live:
+            return True, []
+        report = self._reload_oos_gate()
+        enabled = {hid for hid, h in self.hypotheses.items() if h.enabled}
+        if extra_hyp is not None:
+            enabled.add(extra_hyp)
+        return check_live_trading_allowed(
+            report,
+            enabled_hypotheses=enabled,
+            gate_path=self.settings.oos_gate_path,
+        )
+
+    def _enforce_live_oos_gate(self, extra_hyp: str | None = None) -> None:
+        allowed, reasons = self._check_live_oos_gate(extra_hyp=extra_hyp)
+        if not allowed:
+            raise EngineError("Live trading blocked by OOS excess-Sharpe gate: " + "; ".join(reasons))
+
+    def oos_gate_status(self) -> dict[str, Any]:
+        """Current OOS promotion-gate verdict (read-only in paper mode, enforced in live mode)."""
+        report = self._reload_oos_gate()
+        enabled = {hid for hid, h in self.hypotheses.items() if h.enabled}
+        allowed, reasons = check_live_trading_allowed(
+            report,
+            enabled_hypotheses=enabled,
+            gate_path=self.settings.oos_gate_path,
+        )
+        return {
+            "enforced": self._is_live_execution() and self.settings.require_oos_gate_for_live,
+            "execution_adapter": self.settings.execution_adapter,
+            "gate_path": str(self.settings.oos_gate_path),
+            "present": report is not None,
+            "live_trading_allowed": allowed,
+            "blockers": reasons,
+            "report": report.as_dict() if report is not None else None,
+        }
+
     def start(self) -> None:
         if self.status == "killed":
             raise EngineError("Kill switch engaged; restart process or reset breaker before resuming.")
+        self._enforce_live_oos_gate()
         self.data_fault = False
         self.status = "running"
         ts = self.market_time or datetime.now(UTC)
@@ -1996,6 +2416,14 @@ class Engine:
             "error",
             f"KILL SWITCH ENGAGED: flattened {n} position(s) and LOCKED circuit breaker.",
         )
+        self._dispatch_alert(
+            kind="breaker_transition",
+            severity="critical",
+            title="KILL SWITCH ENGAGED · Breaker LOCKED",
+            message=f"Flattened {n} open position(s); engine killed and circuit breaker LOCKED.",
+            dedup_key=f"kill_switch:{ts.isoformat()}",
+            data={"flattened": n, "state": "locked"},
+        )
         self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
@@ -2013,6 +2441,14 @@ class Engine:
             f"Breaker manually reset to PROBATION by {reviewer} (anchor ${eq:,.2f}): {note or 'no note'}",
             {"reviewer": reviewer, "anchor": round(eq, 2), "note": note},
         )
+        self._dispatch_alert(
+            kind="breaker_transition",
+            severity="warn",
+            title="Circuit Breaker Reset → PROBATION",
+            message=f"Manual reset by {reviewer} (anchor ${eq:,.2f}): {note or 'no note'}",
+            dedup_key=f"breaker_reset:{ts.isoformat()}",
+            data={"reviewer": reviewer, "anchor": round(eq, 2), "state": "probation"},
+        )
         self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
@@ -2023,6 +2459,12 @@ class Engine:
             raise KeyError(hid)
         if hyp.research_only and enabled:
             raise EngineError(f"{hid} is research-only and gated in the Trials Registry.")
+        if self.live_config_locked:
+            self._shadow_draft_hyps[hid] = bool(enabled)
+            self._route_manual_to_shadow("hypothesis_toggle", {"hypothesis": hid, "enabled": bool(enabled)})
+            return
+        if enabled:
+            self._enforce_live_oos_gate(extra_hyp=hid)
         hyp.enabled = enabled
         ts = self.market_time or datetime.now(UTC)
         self._emit_event(ts, "hypothesis_toggle", "info", f"Hypothesis {hid} {'enabled' if enabled else 'disabled'}")
@@ -2079,9 +2521,355 @@ class Engine:
         self.selected_root = code
         self._broadcast_status()
 
+    # ---- Live-run parameter lock & isolated shadow / canary sleeves -------------------------
+
+    @property
+    def live_config_locked(self) -> bool:
+        """True when mid-session manual parameter edits are locked out of the live book."""
+        return self.settings.is_live_locked
+
+    def _route_manual_to_shadow(self, why: str, detail: dict[str, Any]) -> str:
+        """Route a manual parameter edit into an isolated shadow/paper sleeve (live book untouched)."""
+        cand_eff = weighted_profile(self._shadow_draft_base, self._shadow_draft_weights)
+        cand_cfg = {
+            "base": self._shadow_draft_base.as_dict(),
+            "weights": {k: round(float(v), 4) for k, v in sorted(self._shadow_draft_weights.items())},
+            "effective": cand_eff.as_dict(),
+            "hypotheses": dict(sorted(self._shadow_draft_hyps.items())),
+        }
+        shash = config_hash(cand_cfg)[:8]
+        sleeve_id = f"shadow_manual_{shash}"
+        eq_now = max(1.0, self.broker.equity())
+        ts = self.market_time or datetime.now(UTC)
+        self.ledgers.register_managed_sleeve(
+            sleeve_id=sleeve_id,
+            label=f"Manual Shadow ({cand_eff.name} #{shash})",
+            kind="manual",
+            profile=cand_eff,
+            config_hash=shash,
+            starting_equity=eq_now,
+            fear_kappa=self.fear_kappa,
+            regime_mult=dict(self.regime_mult_overrides),
+            deadband=self.direction_deadband,
+            risk_scale=1.0,
+            hypotheses_override=dict(self._shadow_draft_hyps),
+            metadata={"why": why, "detail": detail, "live_config_hash": self.config_hash},
+            created_ts=ts.isoformat(),
+        )
+        self._last_routed_sleeve_id = sleeve_id
+        self._emit_event(
+            ts,
+            "manual_routed_to_shadow",
+            "warn",
+            f"Live run locked: routed manual {why} into isolated shadow sleeve {sleeve_id} "
+            f"(live config_hash {self.config_hash} unchanged)",
+            {
+                "why": why,
+                "sleeve_id": sleeve_id,
+                "live_config_hash": self.config_hash,
+                "shadow_config_hash": shash,
+                "detail": detail,
+            },
+        )
+        self._broadcast_status()
+        return sleeve_id
+
+    def retire_shadow_sleeve(self, sleeve_id: str, reason: str = "operator_retire") -> dict[str, Any]:
+        """Retire an isolated manual shadow sleeve cleanly without touching the live book."""
+        sl = self.ledgers.managed_sleeves.get(sleeve_id)
+        if sl is None:
+            raise KeyError(sleeve_id)
+        if sl.kind == "canary":
+            raise EngineError("Canary sleeves must be retired via /api/canary/rollback or /api/canary/promote.")
+        snap = self.ledgers.retire_managed_sleeve(sleeve_id, status="retired", reason=reason)
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts,
+            "shadow_sleeve_retired",
+            "info",
+            f"Retired isolated shadow sleeve {sleeve_id} ({reason})",
+            {"sleeve_id": sleeve_id, "reason": reason},
+        )
+        self._broadcast_status()
+        assert snap is not None
+        return snap
+
+    def sleeves_state(self) -> dict[str, Any]:
+        return {
+            "live_config_locked": self.live_config_locked,
+            "live_config_hash": self.config_hash,
+            "active_sleeves": self.ledgers.sleeves_view(),
+            "archived_sleeves": list(self.ledgers.archived_sleeves[-20:]),
+        }
+
+    def canary_state(self) -> dict[str, Any]:
+        active = self.ledgers.active_canary_sleeve()
+        archived = [s for s in self.ledgers.archived_sleeves if s.get("kind") == "canary"][-20:]
+        return {
+            "live_config_locked": self.live_config_locked,
+            "live_config_hash": self.config_hash,
+            "active_canary": active.view() if active is not None else None,
+            "has_pre_promotion_snapshot": self._pre_promotion_snapshot is not None,
+            "history": archived,
+        }
+
+    def apply_canary(
+        self,
+        *,
+        canary_id: str,
+        proposal_id: str,
+        decision_id: str,
+        hyp_id: str,
+        spec_hash: str,
+        mutation: dict[str, Any],
+        risk_budget: dict[str, Any],
+        rollback_triggers: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Deploy a Sentinel-gated parameter proposal into an isolated, risk-budget-capped canary sleeve."""
+        if self.status == "killed" or self.breaker.state is BreakerState.LOCKED:
+            raise EngineError(f"Cannot deploy canary while engine={self.status} breaker={self.breaker.state.value}.")
+        if self.ledgers.active_canary_sleeve() is not None:
+            raise EngineError("Another canary sleeve is already active (single-canary-at-a-time policy).")
+
+        # Defense-in-depth hard caps on canary risk budget
+        risk_scale = float(risk_budget.get("canary_risk_scale", 0.25))
+        if not math.isfinite(risk_scale) or not (0.05 <= risk_scale <= 0.50):
+            raise EngineError(f"canary_risk_scale={risk_scale:g} outside allowed canary cap [0.05, 0.50]")
+        max_size = min(1.50, float(risk_budget.get("max_size_mult", 1.25)))
+        max_risk = min(1.50, float(risk_budget.get("max_risk_mult", 1.25)))
+        max_margin = min(0.50, float(risk_budget.get("max_margin_frac", 0.45)))
+
+        prof_updates: dict[str, Any] = {}
+        c_fear_kappa = self.fear_kappa
+        c_regime_mult = dict(self.regime_mult_overrides)
+        c_deadband = self.direction_deadband
+
+        for k, v in mutation.items():
+            if k == "fear_kappa":
+                fv = float(v)
+                if not math.isfinite(fv) or not (0.10 <= fv <= 2.0):
+                    raise EngineError(f"fear_kappa={fv:g} outside [0.10, 2.0]")
+                c_fear_kappa = fv
+            elif k == "deadband":
+                dv = float(v)
+                if not math.isfinite(dv) or not (0.0 <= dv <= 0.50):
+                    raise EngineError(f"deadband={dv:g} outside [0.0, 0.50]")
+                c_deadband = dv
+            elif k == "regime_mult":
+                if not isinstance(v, dict):
+                    raise EngineError("regime_mult must be a dict")
+                for rk, rv in v.items():
+                    if rk not in ("calm", "anxiety", "panic", "euphoria"):
+                        raise EngineError(f"unknown regime {rk!r}")
+                    rfv = float(rv)
+                    if not math.isfinite(rfv) or not (0.20 <= rfv <= 1.0):
+                        raise EngineError(f"regime_mult[{rk!r}]={rfv:g} outside [0.20, 1.0]")
+                    c_regime_mult[rk] = rfv
+            elif k in PROFILE_BOUNDS:
+                if v is None:
+                    if k not in PROFILE_NULLABLE:
+                        raise EngineError(f"{k} cannot be null")
+                    prof_updates[k] = None
+                else:
+                    lo, hi = PROFILE_BOUNDS[k]
+                    pv = float(v)
+                    if not math.isfinite(pv) or not (lo <= pv <= hi):
+                        raise EngineError(f"{k}={pv:g} outside [{lo:g}, {hi:g}]")
+                    if k == "size_mult":
+                        pv = min(pv, max_size)
+                    elif k == "risk_mult":
+                        pv = min(pv, max_risk)
+                    elif k == "max_margin_frac":
+                        pv = min(pv, max_margin)
+                    prof_updates[k] = pv
+            else:
+                raise EngineError(f"unsupported canary mutation parameter: {k!r}")
+
+        cand_prof = replace(self.profile, **prof_updates) if prof_updates else self.profile
+        raw_roots = risk_budget.get("target_roots")
+        target_roots: tuple[str, ...] | None = None
+        if raw_roots:
+            valid_roots = tuple(r.upper() for r in raw_roots if r.upper() in SPECS)
+            if not valid_roots:
+                raise EngineError("target_roots contains no valid commodity roots")
+            target_roots = valid_roots
+
+        clean_cid = "".join(ch for ch in canary_id if ch.isalnum() or ch in ("_", "-"))[:24] or "canary"
+        sleeve_id = f"canary_{clean_cid}"
+        ts = self.market_time or datetime.now(UTC)
+        chash = config_hash({"mutation": mutation, "profile": cand_prof.as_dict(), "risk_scale": risk_scale})[:8]
+        sleeve = self.ledgers.register_managed_sleeve(
+            sleeve_id=sleeve_id,
+            label=f"Canary {hyp_id} ({int(round(risk_scale * 100))}% risk)",
+            kind="canary",
+            profile=cand_prof,
+            config_hash=chash,
+            starting_equity=max(1.0, self.broker.equity()),
+            fear_kappa=c_fear_kappa,
+            regime_mult=c_regime_mult,
+            deadband=c_deadband,
+            risk_scale=risk_scale,
+            target_roots=target_roots,
+            metadata={
+                "canary_id": clean_cid,
+                "proposal_id": proposal_id,
+                "decision_id": decision_id,
+                "hyp_id": hyp_id,
+                "spec_hash": spec_hash,
+                "mutation": dict(mutation),
+                "risk_budget": dict(risk_budget),
+                "rollback_triggers": dict(rollback_triggers),
+                "live_config_hash_at_start": self.config_hash,
+            },
+            created_ts=ts.isoformat(),
+        )
+        self._emit_event(
+            ts,
+            "canary_applied",
+            "info",
+            f"Deployed Sentinel canary {sleeve_id} for {hyp_id} at {risk_scale:.2f}x risk budget "
+            f"(live config_hash {self.config_hash} locked)",
+            {
+                "canary_id": clean_cid,
+                "sleeve_id": sleeve_id,
+                "proposal_id": proposal_id,
+                "hyp_id": hyp_id,
+                "mutation": mutation,
+                "risk_scale": risk_scale,
+            },
+        )
+        self._persist_state(force=True)
+        self.store.commit()
+        self._broadcast_status()
+        return {"sleeve_id": sleeve_id, "canary": sleeve.view(), "live_config_hash": self.config_hash}
+
+    def rollback_canary(
+        self,
+        *,
+        canary_id: str | None = None,
+        reason: str = "auto_rollback",
+        trigger: str = "auto_rollback",
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Roll back the active canary sleeve (or revert a prior canary live promotion)."""
+        ts = self.market_time or datetime.now(UTC)
+        active = self.ledgers.active_canary_sleeve()
+        if active is not None:
+            active_cid = str(active.metadata.get("canary_id") or "")
+            if canary_id and canary_id != active_cid and canary_id != active.sleeve_id:
+                raise EngineError(f"active canary is {active_cid!r}, not {canary_id!r}")
+            snap = self.ledgers.retire_managed_sleeve(active.sleeve_id, status="rolled_back", reason=reason)
+            self._emit_event(
+                ts,
+                "canary_rolled_back",
+                "warn",
+                f"Canary {active.sleeve_id} rolled back ({trigger}): {reason}",
+                {
+                    "canary_id": active_cid,
+                    "sleeve_id": active.sleeve_id,
+                    "trigger": trigger,
+                    "reason": reason,
+                    "details": details or {},
+                },
+            )
+            self._persist_state(force=True)
+            self.store.commit()
+            self._broadcast_status()
+            return {"rolled_back": True, "kind": "canary_sleeve", "sleeve": snap, "live_config_hash": self.config_hash}
+
+        # No active sleeve, but if a canary was previously promoted to live, revert to pre-promotion snapshot!
+        if self._pre_promotion_snapshot is not None:
+            prev = self._pre_promotion_snapshot
+            self.base_profile = StrategyProfile(**prev["base_profile"])
+            self.profile_weights = dict(prev["profile_weights"])
+            self.fear_kappa = float(prev["fear_kappa"])
+            self.regime_mult_overrides = dict(prev["regime_mult_overrides"])
+            self.direction_deadband = float(prev["direction_deadband"])
+            self._pre_promotion_snapshot = None
+            self._install_effective_profile(why=f"canary_rollback:{trigger}")
+            self._emit_event(
+                ts,
+                "canary_rolled_back",
+                "warn",
+                f"Reverted promoted live parameters to pre-promotion snapshot ({trigger}): {reason}",
+                {"trigger": trigger, "reason": reason, "restored_config_hash": self.config_hash},
+            )
+            self._persist_state(force=True)
+            self.store.commit()
+            self._broadcast_status()
+            return {"rolled_back": True, "kind": "live_promotion_revert", "live_config_hash": self.config_hash}
+
+        raise EngineError("No active canary sleeve or promoted snapshot to roll back.")
+
+    def promote_canary(
+        self,
+        *,
+        canary_id: str,
+        decision_id: str,
+        rationale: str = "",
+        apply_to_live: bool = False,
+    ) -> dict[str, Any]:
+        """Promote a cleared canary sleeve; if ``apply_to_live``, snapshots & updates live config safely."""
+        active = self.ledgers.active_canary_sleeve()
+        if active is None:
+            raise EngineError("No active canary sleeve to promote.")
+        active_cid = str(active.metadata.get("canary_id") or "")
+        if canary_id and canary_id != active_cid and canary_id != active.sleeve_id:
+            raise EngineError(f"active canary is {active_cid!r}, not {canary_id!r}")
+
+        ts = self.market_time or datetime.now(UTC)
+        mutation = dict(active.metadata.get("mutation") or {})
+        applied_live = False
+        if apply_to_live:
+            self._pre_promotion_snapshot = {
+                "base_profile": self.base_profile.as_dict(),
+                "profile_weights": dict(self.profile_weights),
+                "fear_kappa": self.fear_kappa,
+                "regime_mult_overrides": dict(self.regime_mult_overrides),
+                "direction_deadband": self.direction_deadband,
+                "config_hash": self.config_hash,
+            }
+            prof_updates: dict[str, Any] = {}
+            for k in mutation:
+                if k == "fear_kappa":
+                    self.fear_kappa = active.fear_kappa
+                elif k == "deadband":
+                    self.direction_deadband = active.deadband
+                elif k == "regime_mult":
+                    self.regime_mult_overrides = dict(active.regime_mult)
+                elif k in PROFILE_BOUNDS:
+                    prof_updates[k] = getattr(active.profile, k)
+            if prof_updates:
+                self.base_profile = replace(self.base_profile, **prof_updates)
+            self._install_effective_profile(why=f"canary_promote:{active_cid}")
+            applied_live = True
+
+        snap = self.ledgers.retire_managed_sleeve(active.sleeve_id, status="promoted", reason=rationale or "promoted")
+        self._emit_event(
+            ts,
+            "canary_promoted",
+            "info",
+            f"Canary {active.sleeve_id} promoted (apply_to_live={applied_live}): {rationale or decision_id}",
+            {
+                "canary_id": active_cid,
+                "decision_id": decision_id,
+                "apply_to_live": applied_live,
+                "live_config_hash": self.config_hash,
+            },
+        )
+        self._persist_state(force=True)
+        self.store.commit()
+        self._broadcast_status()
+        return {
+            "promoted": True,
+            "apply_to_live": applied_live,
+            "sleeve": snap,
+            "live_config_hash": self.config_hash,
+        }
+
     # ---- Runtime strategy-profile adjustments (console sliders) ------------------------------
 
-    def _install_effective_profile(self) -> None:
+    def _install_effective_profile(self, why: str = "profile") -> None:
         """Re-blend base values + influence weights and swap the result in everywhere it is read live."""
         prof = weighted_profile(self.base_profile, self.profile_weights)
         self.profile = prof
@@ -2089,7 +2877,7 @@ class Engine:
         # bar (direction sizing) and at every daily settlement (twin ledgers), so replace it too.
         self.settings = replace(self.settings, profile=prof)
         if hasattr(self, "config_hash"):  # not yet set while __init__ is still wiring the first profile
-            self._refresh_config_hash("profile")
+            self._refresh_config_hash(why)
         # Broker-owned profile knobs (margin caps, direction disaster stop, tactical trailing stop)
         # are plain attributes re-read on each sizing / mark cycle — keep them in sync.
         self.broker.dir_k_stop = prof.dir_k_stop
@@ -2100,8 +2888,8 @@ class Engine:
     def update_profile(self, updates: dict[str, float | None]) -> StrategyProfile:
         """Adjust one or more of the profile's TECHNICAL values at runtime (value-level endpoint).
 
-        Takes effect from the next sizing / entry decision; open positions and already-pegged stops
-        are untouched. Not persisted — a restart returns to the MSA_* env configuration.
+        On locked live runs (``live_config_locked=True``), routes the change into an isolated manual
+        shadow/paper sleeve instead of mutating the live book or corrupting its track record.
         """
         if not updates:
             raise EngineError("no profile parameters given")
@@ -2116,6 +2904,10 @@ class Engine:
             lo, hi = PROFILE_BOUNDS[fld]
             if not math.isfinite(val) or not lo <= val <= hi:
                 raise EngineError(f"{fld}={val:g} outside its slider bounds [{lo:g}, {hi:g}]")
+        if self.live_config_locked:
+            self._shadow_draft_base = replace(self._shadow_draft_base, **updates)
+            self._route_manual_to_shadow("profile_update", {k: v for k, v in updates.items()})
+            return self.profile
         self.base_profile = replace(self.base_profile, **updates)
         self._install_effective_profile()
         ts = self.market_time or datetime.now(UTC)
@@ -2139,8 +2931,7 @@ class Engine:
     ) -> dict[str, float]:
         """Set the 100-point 3-slider influence budget (``margin``, ``risk``, ``tempo``).
 
-        When ``rebalance`` is True, unlocked peer sliders automatically absorb/donate points so
-        the 3 macro weights stay normalized to 100.0 pts even when only one slider is dragged.
+        On locked live runs, routes the adjusted weights into an isolated manual shadow/paper sleeve.
         """
         unknown = sorted(set(weights) - set(PROFILE_WEIGHT_GROUPS))
         if unknown:
@@ -2150,11 +2941,12 @@ class Engine:
         for grp, w in weights.items():
             if not math.isfinite(w) or not 0.0 <= w <= 100.0:
                 raise EngineError(f"{grp} weight {w:g} outside [0, 100] pts")
+        cur_w = self._shadow_draft_weights if self.live_config_locked else self.profile_weights
         if rebalance:
-            merged = rebalance_profile_weights(self.profile_weights, weights, locked=frozenset(locked))
+            merged = rebalance_profile_weights(cur_w, weights, locked=frozenset(locked))
             total = sum(merged.values())
         else:
-            merged = dict(self.profile_weights)
+            merged = dict(cur_w)
             merged.update(weights)
             total = sum(merged.values())
             if 100.0 < total <= 100.005:
@@ -2164,6 +2956,10 @@ class Engine:
                 total = sum(merged.values())
             if total > 100.0 + 1e-6:
                 raise EngineError(f"weights sum to {total:g} pts — the budget is 100; lower one to raise another")
+        if self.live_config_locked:
+            self._shadow_draft_weights = merged
+            self._route_manual_to_shadow("profile_weights", {k: round(v, 4) for k, v in merged.items()})
+            return dict(self.profile_weights)
         self.profile_weights = merged
         self._install_effective_profile()
         ts = self.market_time or datetime.now(UTC)
@@ -2181,10 +2977,17 @@ class Engine:
         return dict(self.profile_weights)
 
     def set_profile_preset(self, preset_name: str) -> StrategyProfile:
-        """Switch the active StrategyProfile preset (`balanced` / `active` / `patient`) at runtime."""
+        """Switch the active StrategyProfile preset (`balanced` / `active` / `patient`) at runtime.
+
+        On locked live runs, routes the preset switch into an isolated manual shadow/paper sleeve.
+        """
         key = preset_name.strip().lower()
         if key not in STRATEGY_PROFILES:
             raise EngineError(f"unknown strategy profile {preset_name!r}")
+        if self.live_config_locked:
+            self._shadow_draft_base = profile_from_env(key)
+            self._route_manual_to_shadow("profile_preset", {"profile": key})
+            return self.profile
         self.base_profile = profile_from_env(key)
         self._install_effective_profile()
         ts = self.market_time or datetime.now(UTC)
@@ -2199,7 +3002,11 @@ class Engine:
         return self.profile
 
     def reset_profile_weights(self) -> dict[str, float]:
-        """Return the influence budget to the uniform split (the profile exactly as configured)."""
+        """Return the influence budget to the uniform split (or route to shadow when live-locked)."""
+        if self.live_config_locked:
+            self._shadow_draft_weights = uniform_profile_weights()
+            self._route_manual_to_shadow("profile_weights_reset", {})
+            return dict(self.profile_weights)
         self.profile_weights = uniform_profile_weights()
         self._install_effective_profile()
         ts = self.market_time or datetime.now(UTC)
@@ -2208,7 +3015,11 @@ class Engine:
         return dict(self.profile_weights)
 
     def reset_profile(self) -> StrategyProfile:
-        """Restore the running profile's preset values (plus any MSA_* env overrides)."""
+        """Restore the running profile's preset values (or route to shadow when live-locked)."""
+        if self.live_config_locked:
+            self._shadow_draft_base = profile_from_env(self.base_profile.name)
+            self._route_manual_to_shadow("profile_reset", {"profile": self.base_profile.name})
+            return self.profile
         self.base_profile = profile_from_env(self.base_profile.name)
         self._install_effective_profile()
         ts = self.market_time or datetime.now(UTC)
@@ -2335,11 +3146,17 @@ class Engine:
             peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
             m_corr = sector_corr_multiplier(peers, slot.regime.state)
             pv = spec.exec_point_value(self.settings.prefer_micro)
-            mpc = stressed_margin(spec, slot.regime.state, self.settings.prefer_micro)
+            live_px = self._mark_price_for(root)
+            ref_mpc_px = live_px if live_px > 0 else (b.close if b else None)
+            mpc = stressed_margin(
+                spec,
+                slot.regime.state,
+                self.settings.prefer_micro,
+                price=ref_mpc_px,
+                margin_model=self.settings.margin_model,
+            )
             atr_val = f.atr_1d if (f and f.atr_1d) else ((b.close * 0.018) if b else 1.0)
             t_chk = check_min_account(equity=eq, point_value=pv, daily_atr=atr_val)
-
-            live_px = self._mark_price_for(root)
             has_px = b is not None or slot.live_price is not None
             pan_offset = (b.panama_close - b.close) if b else 0.0
             live_panama = live_px + pan_offset
@@ -2354,6 +3171,9 @@ class Engine:
             ep_id = slot.panic_ep.current_id
             pk = slot.panic_kind.labels.get(ep_id, PanicKind.UNCLASSIFIED)
 
+            ec_obj = slot.edge_cost or self._evaluate_direction_edge_cost(
+                slot, self.broker.direction_position(root), slot.target_contracts
+            )
             comm_snaps[root] = CommoditySnapshot(
                 root=root,
                 name=spec.name,
@@ -2388,7 +3208,7 @@ class Engine:
                 direction=round(f.direction, 4) if f else 0.0,
                 m_fear=round(m_fear(f.f_tilde), 3) if f else 1.0,
                 m_fear_ex_conflict=round(m_fear(f.f_tilde - f.conflict_f), 3) if f else 1.0,
-                m_regime=REGIME_MULTIPLIER[slot.regime.state],
+                m_regime=self._regime_mult(slot.regime.state),
                 m_corr=round(m_corr, 3),
                 m_event=ev_state.m_event,
                 target_contracts=slot.target_contracts,
@@ -2426,6 +3246,8 @@ class Engine:
                 signals=slot.signals.as_dict() if slot.signals is not None else {},
                 signals_ok=slot.signals.ok if slot.signals is not None else True,
                 signals_blocking=slot.signals.blocking if slot.signals is not None else [],
+                edge_cost=EdgeCostView(**ec_obj.as_dict()) if ec_obj is not None else None,
+                edge_suppressed_count=slot.edge_suppressed_count,
                 stretch=round(f.stretch, 3) if f else 0.0,
                 atr_1d=round(f.atr_1d, 4) if (f and f.atr_1d is not None) else None,
                 rv_ewma_ann=round(f.rv_ewma_ann, 4) if f else 0.0,
@@ -2530,6 +3352,7 @@ class Engine:
         return StateSnapshot(
             engine=EngineView(
                 status=self.status,
+                mode="live" if self._is_live_execution() else "paper",
                 selected_root=self.selected_root,
                 active_roots=active_list,
                 prefer_micro=self.settings.prefer_micro,
@@ -2550,6 +3373,14 @@ class Engine:
                 profile_schema=PROFILE_SCHEMA,
                 config_hash=self.config_hash,
                 code_version=dict(self._code_version),
+                oos_gate=self.oos_gate_status(),
+                live_config_locked=self.live_config_locked,
+                shadow_sleeves=self.ledgers.sleeves_view(),
+                active_canary=(
+                    self.ledgers.active_canary_sleeve().view()
+                    if self.ledgers.active_canary_sleeve() is not None
+                    else None
+                ),
             ),
             commodities=comm_snaps,
             world=self._world_summary(),
@@ -2581,7 +3412,7 @@ class Engine:
                 realized_pnl=round(self.broker.cash - self.broker.starting_equity, 2),
                 unrealized_pnl=round(unreal, 2),
                 gross_notional=round(self.broker.gross_notional(), 2),
-                gross_notional_cap=round(3.0 * eq, 2),
+                gross_notional_cap=round(max_gross_leverage(self.settings.margin_model) * eq, 2),
                 initial_margin_used=round(self.broker.initial_margin_used(regimes), 2),
                 tactical_reserve=round(self.broker.tactical_reserve_usd(), 2),
                 margin_free_book=round(self.broker.margin_free_for_book(regimes), 2),

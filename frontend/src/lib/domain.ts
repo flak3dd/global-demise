@@ -256,6 +256,7 @@ export function humanizeBindingCap(raw: string, activeTrading: boolean, fraction
   if (held === 0 && Math.abs(fractional) > 0 && Math.abs(fractional) < 1 && k.startsWith("lot_rounding")) {
     return "Signal < 1 whole contract (Shadow book)";
   }
+  if (k === "edge_below_cost") return "Suppressed — expected edge < execution friction";
   if (k.startsWith("lot_step")) return "Below the minimum fractional lot";
   if (k.includes("watch") || k.includes("inactive")) return "Watching only (orders off)";
   if (k.includes("round") || k.includes("zero") || k.includes("min_lot") || k.includes("floor")) {

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from macrosentiment.config import STRATEGY_PROFILES, StrategyProfile
 from macrosentiment.core.commodity import SPECS, ContractSpec, round_to_tick
@@ -39,8 +39,21 @@ def _qty(x: Any) -> float:
     return int(f) if f.is_integer() else f
 
 
-def stressed_margin(spec: ContractSpec, regime: Regime, prefer_micro: bool = True) -> float:
-    """Exchange initial margin per contract, stressed x1.5 in Anxiety/Panic (§7.1)."""
+def stressed_margin(
+    spec: ContractSpec,
+    regime: Regime,
+    prefer_micro: bool = True,
+    price: float | None = None,
+    margin_model: str = "cme",
+) -> float:
+    """Initial margin per contract.
+
+    In ``"cfd"`` mode (with a positive ``price``), applies the CFD margin schedule directly:
+    5% (20:1) for Gold and 10% (10:1) for all other commodities.
+    In ``"cme"`` mode (or without a price), uses the exchange schedule stressed x1.5 in Anxiety/Panic (§7.1).
+    """
+    if margin_model == "cfd" and price is not None and math.isfinite(price) and price > 0.0:
+        return spec.margin_for_price(price, prefer_micro, margin_model="cfd")
     base = spec.exec_margin(prefer_micro)
     mult = 1.5 if regime in (Regime.ANXIETY, Regime.PANIC) else 1.0
     return base * mult
@@ -158,11 +171,13 @@ class FuturesPaperBroker:
         lot_step: float | None = None,
         min_trade_notional: float = 0.0,
         min_commission: float = 0.0,
+        margin_model: str = "cfd",
     ) -> None:
         # Fractional-contract mode (``lot_step`` set): quantities are multiples of ``lot_step``; fills below
         # ``min_trade_notional`` USD are skipped (exits to flat always go through); commission is the per-contract
         # fee × |qty| with a ``min_commission`` floor per fill. ``lot_step=None`` ⇒ whole lots, exactly as before.
         self.lot_step = lot_step
+        self.margin_model = margin_model
         self.min_trade_notional = min_trade_notional if lot_step else 0.0
         self.min_commission = min_commission if lot_step else 0.0
         self.dir_k_stop = dir_k_stop  # strategy profile: direction-book disaster stop in daily ATRs
@@ -230,7 +245,9 @@ class FuturesPaperBroker:
         for pos in self.positions.values():
             spec = SPECS[pos.root]
             reg = regimes.get(pos.root, Regime.CALM)
-            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+            total += abs(pos.qty) * stressed_margin(
+                spec, reg, self.prefer_micro, price=pos.mark_price, margin_model=self.margin_model
+            )
         return total
 
     def direction_margin_used(self, regimes: dict[str, Regime], exclude_root: str | None = None) -> float:
@@ -240,7 +257,9 @@ class FuturesPaperBroker:
                 continue
             spec = SPECS[pos.root]
             reg = regimes.get(pos.root, Regime.CALM)
-            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+            total += abs(pos.qty) * stressed_margin(
+                spec, reg, self.prefer_micro, price=pos.mark_price, margin_model=self.margin_model
+            )
         return total
 
     def tactical_margin_used(self, regimes: dict[str, Regime]) -> float:
@@ -250,7 +269,9 @@ class FuturesPaperBroker:
                 continue
             spec = SPECS[pos.root]
             reg = regimes.get(pos.root, Regime.CALM)
-            total += abs(pos.qty) * stressed_margin(spec, reg, self.prefer_micro)
+            total += abs(pos.qty) * stressed_margin(
+                spec, reg, self.prefer_micro, price=pos.mark_price, margin_model=self.margin_model
+            )
         return total
 
     def tactical_reserve_usd(self) -> float:
@@ -784,6 +805,8 @@ class FuturesPaperBroker:
                         SPECS[self.positions[k].root],
                         regimes.get(self.positions[k].root, Regime.CALM),
                         self.prefer_micro,
+                        price=prices.get(self.positions[k].root, self.positions[k].mark_price),
+                        margin_model=self.margin_model,
                     )
                 ),
             )
@@ -848,6 +871,7 @@ class FuturesPaperBroker:
             "starting_equity": self.starting_equity,
             "cash": self.cash,
             "prefer_micro": self.prefer_micro,
+            "margin_model": self.margin_model,
             "lot_step": self.lot_step,
             "min_trade_notional": self.min_trade_notional,
             "min_commission": self.min_commission,
@@ -882,6 +906,7 @@ class FuturesPaperBroker:
         b = cls(
             starting_equity=float(snap["starting_equity"]),
             prefer_micro=bool(snap.get("prefer_micro", True)),
+            margin_model=str(snap.get("margin_model", "cfd")),
             lot_step=snap.get("lot_step"),
             min_trade_notional=float(snap.get("min_trade_notional", 0.0)),
             min_commission=float(snap.get("min_commission", 0.0)),
@@ -1034,6 +1059,58 @@ def gate_increase(cur: float, target: float, allowed: bool) -> float:
     return target if abs(target) <= abs(cur) else cur
 
 
+MAX_MANUAL_SHADOW_SLEEVES = 4
+
+
+@dataclass
+class ManagedShadowSleeve:
+    """Isolated dynamic paper sleeve for either a routed manual parameter edit or a gated Sentinel canary."""
+
+    sleeve_id: str
+    label: str
+    kind: Literal["manual", "canary"]
+    book: ShadowSleeveBook
+    profile: StrategyProfile
+    created_ts: str
+    config_hash: str
+    starting_equity: float
+    fear_kappa: float = 0.5
+    regime_mult: dict[str, float] = field(default_factory=dict)
+    deadband: float = 0.0
+    risk_scale: float = 1.0
+    target_roots: tuple[str, ...] | None = None
+    hypotheses_override: dict[str, bool] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    status: Literal["active", "promoted", "rolled_back", "retired"] = "active"
+
+    def view(self) -> dict[str, Any]:
+        eq = round(self.book.cash, 2)
+        base_eq = self.starting_equity if self.starting_equity > 0 else 1.0
+        return {
+            "sleeve_id": self.sleeve_id,
+            "label": self.label,
+            "kind": self.kind,
+            "status": self.status,
+            "created_ts": self.created_ts,
+            "config_hash": self.config_hash,
+            "starting_equity": round(self.starting_equity, 2),
+            "equity": eq,
+            "return_pct": round((self.book.cash / base_eq - 1.0) * 100.0, 3),
+            "max_dd_pct": round(self.book.max_drawdown * 100.0, 3),
+            "trades": self.book.trades,
+            "positions": {k: round(v, 4) for k, v in self.book.positions.items() if abs(v) > 1e-9},
+            "profile_name": self.profile.name,
+            "profile": self.profile.as_dict(),
+            "fear_kappa": self.fear_kappa,
+            "regime_mult": dict(self.regime_mult),
+            "deadband": self.deadband,
+            "risk_scale": self.risk_scale,
+            "target_roots": list(self.target_roots) if self.target_roots is not None else None,
+            "hypotheses_override": dict(self.hypotheses_override),
+            "metadata": dict(self.metadata),
+        }
+
+
 class ParallelLedgerSuite:
     """Maintains all 5 §11.1 pilot comparison ledgers + fractional_shadow + strategy-profile shadows."""
 
@@ -1043,9 +1120,11 @@ class ParallelLedgerSuite:
         prefer_micro: bool = True,
         tbill_rate: float = 0.0425,
         lot_step: float | None = None,
+        margin_model: str = "cfd",
     ) -> None:
         self.starting_equity = starting_equity
         self.prefer_micro = prefer_micro
+        self.margin_model = margin_model
         # Fractional-contract mode: the strategy-profile shadows size in ``lot_step`` units like the live book
         # (whole lots otherwise). ``fractional_shadow`` is unchanged — in fractional mode it largely duplicates
         # the live book (it keeps its own 0.02-contract no-trade threshold and fixed 30% margin budget).
@@ -1110,13 +1189,101 @@ class ParallelLedgerSuite:
             )
             for k, p in self.profile_specs.items()
         }
+        # Dynamic isolated paper sleeves: manual parameter changes routed off a locked live run,
+        # plus Sentinel's risk-budget-capped canary sleeve (at most one active canary at a time).
+        self.managed_sleeves: dict[str, ManagedShadowSleeve] = {}
+        self.archived_sleeves: list[dict[str, Any]] = []
+
+    def register_managed_sleeve(
+        self,
+        *,
+        sleeve_id: str,
+        label: str,
+        kind: Literal["manual", "canary"],
+        profile: StrategyProfile,
+        config_hash: str,
+        starting_equity: float | None = None,
+        fear_kappa: float = 0.5,
+        regime_mult: dict[str, float] | None = None,
+        deadband: float = 0.0,
+        risk_scale: float = 1.0,
+        target_roots: tuple[str, ...] | None = None,
+        hypotheses_override: dict[str, bool] | None = None,
+        metadata: dict[str, Any] | None = None,
+        created_ts: str | None = None,
+    ) -> ManagedShadowSleeve:
+        """Create (or reuse if identical ``sleeve_id``) an isolated shadow/canary paper sleeve."""
+        if sleeve_id in self.managed_sleeves:
+            return self.managed_sleeves[sleeve_id]
+        if kind == "manual":
+            manual_ids = [sid for sid, sl in self.managed_sleeves.items() if sl.kind == "manual"]
+            while len(manual_ids) >= MAX_MANUAL_SHADOW_SLEEVES:
+                oldest = manual_ids.pop(0)
+                self.retire_managed_sleeve(oldest, status="retired", reason="manual_sleeve_cap_eviction")
+        eq0 = self.starting_equity if starting_equity is None else max(1.0, float(starting_equity))
+        book = ShadowSleeveBook(
+            sleeve_id,
+            label,
+            eq0,
+            fractional=bool(self.lot_step),
+            min_delta=self.lot_step * 5 if self.lot_step else None,
+            lot_step=self.lot_step,
+        )
+        sleeve = ManagedShadowSleeve(
+            sleeve_id=sleeve_id,
+            label=label,
+            kind=kind,
+            book=book,
+            profile=profile,
+            created_ts=created_ts or datetime.now(UTC).isoformat(),
+            config_hash=config_hash,
+            starting_equity=eq0,
+            fear_kappa=float(fear_kappa),
+            regime_mult=dict(regime_mult or {}),
+            deadband=float(deadband),
+            risk_scale=max(0.05, min(1.0, float(risk_scale))),
+            target_roots=tuple(target_roots) if target_roots else None,
+            hypotheses_override=dict(hypotheses_override or {}),
+            metadata=dict(metadata or {}),
+            status="active",
+        )
+        self.managed_sleeves[sleeve_id] = sleeve
+        return sleeve
+
+    def retire_managed_sleeve(
+        self,
+        sleeve_id: str,
+        *,
+        status: Literal["promoted", "rolled_back", "retired"] = "retired",
+        reason: str = "",
+    ) -> dict[str, Any] | None:
+        sleeve = self.managed_sleeves.pop(sleeve_id, None)
+        if sleeve is None:
+            return None
+        sleeve.status = status
+        snap = sleeve.view()
+        snap["retired_ts"] = datetime.now(UTC).isoformat()
+        snap["retire_reason"] = reason
+        self.archived_sleeves.append(snap)
+        if len(self.archived_sleeves) > 50:
+            self.archived_sleeves = self.archived_sleeves[-50:]
+        return snap
+
+    def active_canary_sleeve(self) -> ManagedShadowSleeve | None:
+        for sl in self.managed_sleeves.values():
+            if sl.kind == "canary" and sl.status == "active":
+                return sl
+        return None
+
+    def sleeves_view(self) -> list[dict[str, Any]]:
+        return [sl.view() for sl in self.managed_sleeves.values()]
 
     def mark_bar(self, root: str, contract: str, price: float, full_equity: float) -> None:
         self.full_peak = max(self.full_peak, full_equity)
         if self.full_peak > 0:
             self.full_max_dd = max(self.full_max_dd, (self.full_peak - full_equity) / self.full_peak)
         twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow, self.whole_realistic)
-        for book in (*twins, *self.profile_books.values()):
+        for book in (*twins, *self.profile_books.values(), *(sl.book for sl in self.managed_sleeves.values())):
             book.mark(root, contract, price, self.prefer_micro)
 
     def _twin_target(self, **kw: Any) -> float:
@@ -1153,10 +1320,12 @@ class ParallelLedgerSuite:
         base_sigma_target: float | None = None,
         base_book_risk_frac: float | None = None,
         entry_ok: dict[str, bool] | None = None,
+        carry_comps: dict[str, float] | None = None,
+        trend_comps: dict[str, float] | None = None,
     ) -> None:
         """``sigma_target``/``book_risk_frac`` are the live profile's effective values (used by the original
         twins); profile shadows apply their own ``size_mult`` to ``base_*`` (defaults: the same values).
-        ``entry_ok[root] is False`` (sentiment gate) blocks new risk in the profile shadows only."""
+        ``entry_ok[root] is False`` (sentiment gate) blocks new risk in the profile & managed shadows."""
         for book in (
             self.no_fear,
             self.no_trim,
@@ -1165,6 +1334,7 @@ class ParallelLedgerSuite:
             self.fractional_shadow,
             self.whole_realistic,
             *self.profile_books.values(),
+            *(sl.book for sl in self.managed_sleeves.values()),
         ):
             book.accrue_tbill(self.tbill_rate)
         b_sigma = sigma_target if base_sigma_target is None else base_sigma_target
@@ -1179,7 +1349,7 @@ class ParallelLedgerSuite:
             pv = spec.exec_point_value(self.prefer_micro)
             reg = regimes.get(root, Regime.CALM)
             m_reg = REGIME_MULTIPLIER[reg]
-            mpc = stressed_margin(spec, reg, self.prefer_micro)
+            mpc = stressed_margin(spec, reg, self.prefer_micro, price=px, margin_model=self.margin_model)
             gap_sig = grain_gap_sigma(spec, atr)
             d_c = directions.get(root, 0.0)
             contract = contracts[root]
@@ -1359,6 +1529,73 @@ class ParallelLedgerSuite:
                 timed = apply_timing(cur_p, tgt, fear_risings.get(root, False), band=prof.rebalance_band)
                 book.set_target(root, contract, float(timed), px, reg, self.prefer_micro)
 
+            # 6. Isolated dynamic shadow & canary sleeves (routed manual edits + Sentinel canary books)
+            for sleeve in self.managed_sleeves.values():
+                if sleeve.target_roots is not None and root not in sleeve.target_roots:
+                    continue
+                sbook = sleeve.book
+                sprof = sleeve.profile
+                s_eq = max(sbook.cash, 1.0)
+                s_dir = d_c
+                if sleeve.hypotheses_override:
+                    h5_on = sleeve.hypotheses_override.get("H5", True)
+                    h6_on = sleeve.hypotheses_override.get("H6", True)
+                    if h5_on and h6_on:
+                        s_dir = d_c
+                    elif h5_on and carry_comps is not None:
+                        s_dir = max(-1.0, min(1.0, carry_comps.get(root, d_c)))
+                    elif h6_on and trend_comps is not None:
+                        s_dir = max(-1.0, min(1.0, trend_comps.get(root, d_c)))
+                    else:
+                        s_dir = 0.0
+                if sleeve.deadband > 0.0 and abs(s_dir) < sleeve.deadband:
+                    s_dir = 0.0
+                s_mf = m_fear(f_tildes.get(root, 0.0), kappa=sleeve.fear_kappa)
+                s_mreg = sleeve.regime_mult.get(reg.value, m_reg)
+                s_whole, _, _ = target_contracts_detailed(
+                    equity=s_eq,
+                    direction=s_dir,
+                    sigma_target_ann=b_sigma * sprof.size_mult * sleeve.risk_scale,
+                    sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                    price=px,
+                    point_value=pv,
+                    n_eff=n_eff,
+                    stop_atr=atr,
+                    k_stop=sprof.dir_k_stop,
+                    daily_atr=atr,
+                    risk_frac=b_risk * sprof.risk_mult * sleeve.risk_scale,
+                    margin_per_contract=mpc,
+                    margin_available=max(0.0, sprof.max_margin_frac - sprof.tactical_reserve_frac) * s_eq,
+                    m_fear_c=s_mf,
+                    m_regime=s_mreg,
+                    m_cb=m_cb,
+                    m_corr=m_corrs.get(root, 1.0),
+                    m_event=m_events.get(root, 1.0),
+                    max_gap_loss_frac=sprof.max_gap_loss_frac,
+                    gap_sigma=gap_sig,
+                    min_lot_frac=sprof.min_lot_frac,
+                    hold_qty=sbook.positions.get(root, 0.0) if self.lot_step else int(sbook.positions.get(root, 0.0)),
+                    hold_frac=sprof.hold_frac,
+                    lot_step=self.lot_step,
+                )
+                s_allowed = (entry_ok is None or entry_ok.get(root, True)) and abs(s_dir) >= sprof.entry_threshold
+                if self.lot_step:
+                    cur_sf = sbook.positions.get(root, 0.0)
+                    tgt_sf = gate_increase(cur_sf, s_whole, s_allowed)
+                    s_timed = apply_timing(
+                        cur_sf,
+                        tgt_sf,
+                        fear_risings.get(root, False),
+                        band=sprof.rebalance_band,
+                        min_change=self.lot_step,
+                    )
+                    sbook.set_target(root, contract, float(s_timed), px, reg, self.prefer_micro)
+                else:
+                    cur_sp = int(sbook.positions.get(root, 0.0))
+                    tgt_sp = int(gate_increase(float(cur_sp), float(s_whole), s_allowed))
+                    s_timed = apply_timing(cur_sp, tgt_sp, fear_risings.get(root, False), band=sprof.rebalance_band)
+                    sbook.set_target(root, contract, float(s_timed), px, reg, self.prefer_micro)
+
     def apply_fractional_trim(self, root: str, contract: str, price: float, regime: Regime, frac: float = 0.10) -> None:
         cur = self.fractional_shadow.positions.get(root, 0.0)
         if abs(cur) > 1e-4:
@@ -1392,6 +1629,18 @@ class ParallelLedgerSuite:
                     "return_pct": round((b.cash / self.starting_equity - 1.0) * 100.0, 3),
                     "max_dd_pct": round(b.max_drawdown * 100.0, 3),
                     "trades": b.trades,
+                }
+            )
+        for sl in self.managed_sleeves.values():
+            base_eq = sl.starting_equity if sl.starting_equity > 0 else self.starting_equity
+            rows.append(
+                {
+                    "id": sl.book.name,
+                    "label": sl.book.label,
+                    "equity": round(sl.book.cash, 2),
+                    "return_pct": round((sl.book.cash / base_eq - 1.0) * 100.0, 3),
+                    "max_dd_pct": round(sl.book.max_drawdown * 100.0, 3),
+                    "trades": sl.book.trades,
                 }
             )
         return rows

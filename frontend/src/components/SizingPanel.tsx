@@ -168,6 +168,78 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
         </Tip>
       </div>
 
+      {/* 3b. Pre-Trade Edge-vs-Cost Meter (expected net edge minus commission + slippage ticks) */}
+      {c.edge_cost ? (
+        (() => {
+          const ec = c.edge_cost;
+          const maxRef = Math.max(ec.expected_edge_ticks, ec.total_cost_ticks, 0.1);
+          const edgePct = clamp((ec.expected_edge_ticks / maxRef) * 100, 0, 100);
+          const costPct = clamp((ec.total_cost_ticks / maxRef) * 100, 0, 100);
+          const badgeCls = ec.suppressed
+            ? "mini-badge-bad"
+            : ec.action === "REDUCE"
+              ? "mini-badge-info"
+              : ec.clears_friction
+                ? "mini-badge-ok"
+                : "mini-badge-warn";
+          const badgeLabel = ec.suppressed
+            ? "AUTO-SUPPRESSED · EDGE < COST"
+            : ec.action === "REDUCE"
+              ? "DE-RISK EXEMPT"
+              : ec.clears_friction
+                ? "CLEARS FRICTION"
+                : "BELOW FRICTION";
+          return (
+            <div className="ec-box" data-suppressed={ec.suppressed || undefined}>
+              <div className="sig-head">
+                <span className="kicker">
+                  Pre-Trade Edge-vs-Cost Meter · <b className="mono">{ec.action}</b>
+                </span>
+                <span className={`mini-badge mono ${badgeCls}`} title={ec.reason}>
+                  {badgeLabel}
+                </span>
+              </div>
+
+              <div className="ec-bars">
+                <div className="ec-bar-row">
+                  <span className="ec-bar-lbl muted">Expected Edge</span>
+                  <div className="ec-track">
+                    <span className="ec-fill-edge" style={{ width: `${edgePct}%` }} />
+                  </div>
+                  <span className="num ec-bar-val pos">
+                    +{ec.expected_edge_ticks.toFixed(2)}t (${ec.expected_edge_usd.toFixed(2)})
+                  </span>
+                </div>
+                <div className="ec-bar-row">
+                  <span className="ec-bar-lbl muted">Comm + Slip ({ec.regime})</span>
+                  <div className="ec-track">
+                    <span className="ec-fill-cost" style={{ width: `${costPct}%` }} />
+                  </div>
+                  <span className="num ec-bar-val neg">
+                    −{ec.total_cost_ticks.toFixed(2)}t (${ec.total_cost_usd.toFixed(2)})
+                  </span>
+                </div>
+              </div>
+
+              <div className="ec-summary num">
+                <span>
+                  Net Edge:{" "}
+                  <b className={ec.net_edge_usd > 0 ? "pos" : "neg"}>
+                    {ec.net_edge_usd >= 0 ? "+" : "−"}${Math.abs(ec.net_edge_usd).toFixed(2)} (
+                    {fmtSigned(ec.net_edge_ticks, 2)} ticks · {fmtSigned(ec.net_edge_bps, 1)} bps)
+                  </b>
+                </span>
+                <span className="muted">
+                  Comm {ec.commission_ticks.toFixed(2)}t + Slip {ec.slippage_ticks.toFixed(2)}t
+                  {ec.edge_to_cost_ratio != null ? ` · ${ec.edge_to_cost_ratio.toFixed(2)}×` : ""}
+                  {(c.edge_suppressed_count ?? 0) > 0 ? ` · ${c.edge_suppressed_count} suppressed` : ""}
+                </span>
+              </div>
+            </div>
+          );
+        })()
+      ) : null}
+
       {/* 4. Spec §7.2 Minimum-Account Tradeability Diagnostics */}
       {(() => {
         const calmFloorEq = c.book_min_equity * 0.35;

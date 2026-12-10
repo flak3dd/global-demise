@@ -1,5 +1,7 @@
 import type {
   ActionResult,
+  AlertsStatusResponse,
+  AlertTestResponse,
   BarPoint,
   ConflictsResponse,
   EquityHistory,
@@ -108,6 +110,9 @@ export const api = {
   /** GROK World — CFR conflicts ⨝ live sentiment, conflict-channel ΔF and live headlines per market. */
   conflicts: () => request<ConflictsResponse>("/api/conflicts"),
   outlook: (root: string) => request<OutlookView>(`/api/outlook/${encodeURIComponent(root.toUpperCase())}`),
+  alertsStatus: () => request<AlertsStatusResponse>("/api/alerts/status"),
+  sendTestAlert: (message?: string) =>
+    post<AlertTestResponse>("/api/alerts/test", message ? { message } : {}),
 
   start: () => post("/api/engine/start"),
   pause: () => post("/api/engine/pause"),

@@ -16,8 +16,13 @@ from starlette.websockets import WebSocketDisconnect
 from macrosentiment import __version__
 from macrosentiment.api.schemas import (
     ActionResult,
+    AlertDeviceRequest,
+    AlertTestRequest,
     BarPoint,
     BreakerResetRequest,
+    CanaryApplyRequest,
+    CanaryPromoteRequest,
+    CanaryRollbackRequest,
     CommodityToggleRequest,
     ConflictsResponse,
     ConflictView,
@@ -31,6 +36,7 @@ from macrosentiment.api.schemas import (
     ProfileUpdateRequest,
     ProfileWeightsRequest,
     SelectCommodityRequest,
+    SleeveRetireRequest,
     SpeedRequest,
     StateSnapshot,
     TickPoint,
@@ -90,7 +96,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "version": __version__,
             "spec": "3.2",
             "status": eng.status,
-            "mode": "paper",
+            "mode": "live" if eng.settings.execution_adapter != "paper" else "paper",
             "feed": eng.settings.feed,
             "active_roots": sorted(eng.active_roots),
         }
@@ -162,6 +168,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             raise HTTPException(status_code=404, detail=f"No outlook for {root} yet")
         return view
 
+    @app.get("/api/oos-gate")
+    def oos_gate(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.oos_gate_status()
+
     @app.get("/api/sentinel")
     def sentinel_info() -> dict[str, object]:
         from macrosentiment.sentinel.__main__ import status as sentinel_status
@@ -169,7 +179,42 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
         return sentinel_status(SentinelSettings.from_env())
 
+    @app.get("/api/alerts/status")
+    def alerts_status(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.alerts.status()
+
+    @app.get("/api/alerts/history")
+    def alerts_history(
+        limit: int = Query(default=50, ge=1, le=200),
+        eng: Engine = Depends(get_engine),
+    ) -> list[dict[str, object]]:
+        return eng.alerts.history(limit=limit)
+
     guarded = [Depends(require_token)]
+
+    @app.post("/api/alerts/devices", dependencies=guarded)
+    def register_alert_device(req: AlertDeviceRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        try:
+            dev = eng.alerts.register_device(
+                req.device_token,
+                bundle_id=req.bundle_id,
+                sandbox=req.sandbox,
+                device_name=req.device_name,
+                enabled_kinds=req.enabled_kinds,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        return {"ok": True, "device": dev, "registered_devices": eng.alerts.device_count()}
+
+    @app.delete("/api/alerts/devices/{device_token}", dependencies=guarded)
+    def unregister_alert_device(device_token: str, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        removed = eng.alerts.unregister_device(device_token)
+        return {"ok": True, "removed": removed, "registered_devices": eng.alerts.device_count()}
+
+    @app.post("/api/alerts/test", dependencies=guarded)
+    def test_alerts(req: AlertTestRequest | None = None, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        msg = req.message if req is not None else "End-to-end alert channel test from MacroSentiment α."
+        return eng.alerts.send_test(message=msg)
 
     @app.post("/api/engine/start", response_model=ActionResult, dependencies=guarded)
     def start(eng: Engine = Depends(get_engine)) -> ActionResult:
@@ -207,6 +252,14 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             eng.set_hypothesis(hid, req.enabled)
         except KeyError:
             raise HTTPException(status_code=404, detail=f"Unknown hypothesis {hid}") from None
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed {hid} toggle into isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         return ActionResult(message=f"{hid} {'enabled' if req.enabled else 'disabled'}")
 
     @app.post("/api/commodities/select", response_model=ActionResult, dependencies=guarded)
@@ -231,21 +284,53 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         updates = req.model_dump(exclude_unset=True)
         eng.update_profile(updates)
         parts = ", ".join(f"{k}={'off' if v is None else format(v, 'g')}" for k, v in updates.items())
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed profile edit ({parts}) to isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         return ActionResult(message=f"{eng.profile.name} profile adjusted: {parts}")
 
     @app.post("/api/profile/reset", response_model=ActionResult, dependencies=guarded)
     def reset_profile(eng: Engine = Depends(get_engine)) -> ActionResult:
         name = eng.reset_profile().name
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed profile reset to isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         return ActionResult(message=f"{name} profile reset to preset values")
 
     @app.post("/api/profile/preset", response_model=ActionResult, dependencies=guarded)
     def set_profile_preset(req: ProfilePresetRequest, eng: Engine = Depends(get_engine)) -> ActionResult:
         prof = eng.set_profile_preset(req.profile)
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed preset switch ({req.profile}) to isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         return ActionResult(message=f"switched strategy profile to {prof.name}")
 
     @app.post("/api/profile/weights", response_model=ActionResult, dependencies=guarded)
     def set_profile_weights(req: ProfileWeightsRequest, eng: Engine = Depends(get_engine)) -> ActionResult:
         weights = eng.set_profile_weights(req.weights, rebalance=req.rebalance, locked=req.locked)
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed weight adjustment to isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         total = sum(weights.values())
         summary = ", ".join(f"{k}={weights[k]:.1f}" for k in ("margin", "risk", "tempo") if k in weights)
         return ActionResult(message=f"influence weights set: {total:.1f}/100 pts ({summary})")
@@ -253,7 +338,70 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.post("/api/profile/weights/reset", response_model=ActionResult, dependencies=guarded)
     def reset_profile_weights(eng: Engine = Depends(get_engine)) -> ActionResult:
         eng.reset_profile_weights()
+        if eng.live_config_locked:
+            sid = eng._last_routed_sleeve_id
+            return ActionResult(
+                message=f"live run locked: routed weight reset to isolated shadow sleeve {sid}",
+                routed_to_shadow=True,
+                sleeve_id=sid,
+                live_locked=True,
+            )
         return ActionResult(message="influence weights reset to the uniform split")
+
+    # ---- Isolated shadow sleeves & Sentinel gated canary lifecycle -------------------------
+    @app.get("/api/sleeves")
+    def get_sleeves(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.sleeves_state()
+
+    @app.post("/api/sleeves/{sleeve_id}/retire", dependencies=guarded)
+    def retire_sleeve(
+        sleeve_id: str,
+        req: SleeveRetireRequest | None = None,
+        eng: Engine = Depends(get_engine),
+    ) -> dict[str, object]:
+        try:
+            snap = eng.retire_shadow_sleeve(sleeve_id, reason=req.reason if req else "operator_retire")
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Unknown shadow sleeve {sleeve_id}") from None
+        return {"ok": True, "sleeve": snap}
+
+    @app.get("/api/canary")
+    def get_canary(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.canary_state()
+
+    @app.post("/api/canary/apply", dependencies=guarded)
+    def apply_canary(req: CanaryApplyRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        res = eng.apply_canary(
+            canary_id=req.canary_id,
+            proposal_id=req.proposal_id,
+            decision_id=req.decision_id,
+            hyp_id=req.hyp_id,
+            spec_hash=req.spec_hash,
+            mutation=req.mutation,
+            risk_budget=req.risk_budget,
+            rollback_triggers=req.rollback_triggers,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/canary/rollback", dependencies=guarded)
+    def rollback_canary(req: CanaryRollbackRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        res = eng.rollback_canary(
+            canary_id=req.canary_id,
+            reason=req.reason,
+            trigger=req.trigger,
+            details=req.details,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/canary/promote", dependencies=guarded)
+    def promote_canary(req: CanaryPromoteRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        res = eng.promote_canary(
+            canary_id=req.canary_id,
+            decision_id=req.decision_id,
+            rationale=req.rationale,
+            apply_to_live=req.apply_to_live,
+        )
+        return {"ok": True, **res}
 
     # ---- Streaming WebSocket --------------------------------------------------------------
     @app.websocket("/ws")

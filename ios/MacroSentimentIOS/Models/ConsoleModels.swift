@@ -207,6 +207,53 @@ struct SignalCheckView: Codable, Hashable, Sendable {
     }
 }
 
+struct EdgeCostView: Codable, Hashable, Sendable {
+    var sleeve: String
+    var action: String
+    var root: String
+    var regime: String
+    var deltaQty: Double
+    var notionalUsd: Double
+    var expectedEdgeUsd: Double
+    var expectedEdgeTicks: Double
+    var expectedEdgeBps: Double
+    var commissionUsd: Double
+    var commissionTicks: Double
+    var slippageUsd: Double
+    var slippageTicks: Double
+    var totalCostUsd: Double
+    var totalCostTicks: Double
+    var totalCostBps: Double
+    var netEdgeUsd: Double
+    var netEdgeTicks: Double
+    var netEdgeBps: Double
+    var edgeToCostRatio: Double?
+    var clearsFriction: Bool
+    var suppressed: Bool
+    var reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case sleeve, action, root, regime, suppressed, reason
+        case deltaQty = "delta_qty"
+        case notionalUsd = "notional_usd"
+        case expectedEdgeUsd = "expected_edge_usd"
+        case expectedEdgeTicks = "expected_edge_ticks"
+        case expectedEdgeBps = "expected_edge_bps"
+        case commissionUsd = "commission_usd"
+        case commissionTicks = "commission_ticks"
+        case slippageUsd = "slippage_usd"
+        case slippageTicks = "slippage_ticks"
+        case totalCostUsd = "total_cost_usd"
+        case totalCostTicks = "total_cost_ticks"
+        case totalCostBps = "total_cost_bps"
+        case netEdgeUsd = "net_edge_usd"
+        case netEdgeTicks = "net_edge_ticks"
+        case netEdgeBps = "net_edge_bps"
+        case edgeToCostRatio = "edge_to_cost_ratio"
+        case clearsFriction = "clears_friction"
+    }
+}
+
 struct CommoditySnapshot: Codable, Identifiable, Sendable {
     var root: String
     var name: String
@@ -254,6 +301,8 @@ struct CommoditySnapshot: Codable, Identifiable, Sendable {
     var signals: [String: SignalCheckView]?
     var signalsOk: Bool?
     var signalsBlocking: [String]?
+    var edgeCost: EdgeCostView?
+    var edgeSuppressedCount: Int?
     var bookTradeable: Bool?
     var h1Tradeable: Bool?
     var bookMinEquity: Double?
@@ -334,6 +383,8 @@ struct CommoditySnapshot: Codable, Identifiable, Sendable {
         case bindingCap = "binding_cap"
         case signalsOk = "signals_ok"
         case signalsBlocking = "signals_blocking"
+        case edgeCost = "edge_cost"
+        case edgeSuppressedCount = "edge_suppressed_count"
         case bookTradeable = "book_tradeable"
         case h1Tradeable = "h1_tradeable"
         case bookMinEquity = "book_min_equity"
@@ -988,6 +1039,51 @@ struct OutlookHorizonView: Codable, Identifiable, Sendable {
     }
 }
 
+struct ReliabilityBinView: Codable, Sendable {
+    var binLo: Double
+    var binHi: Double
+    var meanPred: Double
+    var obsFreq: Double
+    var count: Int
+
+    enum CodingKeys: String, CodingKey {
+        case count
+        case binLo = "bin_lo"
+        case binHi = "bin_hi"
+        case meanPred = "mean_pred"
+        case obsFreq = "obs_freq"
+    }
+}
+
+struct CalibrationView: Codable, Sendable {
+    var status: String
+    var method: String
+    var probabilityTrusted: Bool
+    var stripped: Bool
+    var stripReason: String
+    var nScored: Int
+    var rawBrier: Double?
+    var calibratedBrier: Double?
+    var bssVsCoin: Double?
+    var bssVsClimatology: Double?
+    var ece: Double?
+    var volScale: Double
+    var reliabilityBins: [ReliabilityBinView]?
+
+    enum CodingKeys: String, CodingKey {
+        case status, method, stripped, ece
+        case probabilityTrusted = "probability_trusted"
+        case stripReason = "strip_reason"
+        case nScored = "n_scored"
+        case rawBrier = "raw_brier"
+        case calibratedBrier = "calibrated_brier"
+        case bssVsCoin = "bss_vs_coin"
+        case bssVsClimatology = "bss_vs_climatology"
+        case volScale = "vol_scale"
+        case reliabilityBins = "reliability_bins"
+    }
+}
+
 struct OutlookView: Codable, Sendable {
     var displayOnly: Bool?
     var root: String
@@ -996,25 +1092,32 @@ struct OutlookView: Codable, Sendable {
     var price: Double
     var volAnnPct: Double
     var baseVolAnnPct: Double
+    var volScale: Double?
     var ivStandin: Bool
     var conflictPressure: Double
     var volDrivers: [DriverView]?
     var lean: Double
     var pUp: Double
+    var pUpRaw: Double?
+    var pUpCalibrated: Double?
     var directionDrivers: [DriverView]?
     var horizons: [OutlookHorizonView]
+    var calibration: CalibrationView?
 
     enum CodingKeys: String, CodingKey {
-        case root, price, lean, horizons
+        case root, price, lean, horizons, calibration
         case displayOnly = "display_only"
         case modelVersion = "model_version"
         case madeTs = "made_ts"
         case volAnnPct = "vol_ann_pct"
         case baseVolAnnPct = "base_vol_ann_pct"
+        case volScale = "vol_scale"
         case ivStandin = "iv_standin"
         case conflictPressure = "conflict_pressure"
         case volDrivers = "vol_drivers"
         case pUp = "p_up"
+        case pUpRaw = "p_up_raw"
+        case pUpCalibrated = "p_up_calibrated"
         case directionDrivers = "direction_drivers"
     }
 }

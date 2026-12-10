@@ -1,5 +1,6 @@
-import { useState } from "react";
-import type { BreakerName } from "../api/types";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import type { AlertsStatusResponse, BreakerName } from "../api/types";
 import { BREAKER_LABEL, BREAKER_TONE, NEG, POS, REGIME_COLOR } from "../lib/domain";
 import {
   clamp,
@@ -76,7 +77,40 @@ function LimitBar({ label, value, max, marks }: LimitBarProps) {
 export function RiskPanel({ view }: { view: ConsoleView }) {
   const { busy } = useActions();
   const [confirm, setConfirm] = useState(false);
+  const [alertStatus, setAlertStatus] = useState<AlertsStatusResponse | null>(null);
+  const [testNote, setTestNote] = useState<string | null>(null);
+  const [testingAlert, setTestingAlert] = useState(false);
   const snap = view.snapshot;
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .alertsStatus()
+      .then((res) => {
+        if (alive) setAlertStatus(res);
+      })
+      .catch(() => {
+        /* older server without /api/alerts/status */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleTestAlert = async () => {
+    setTestingAlert(true);
+    setTestNote(null);
+    try {
+      const res = await api.sendTestAlert();
+      setTestNote(res.note);
+      const refreshed = await api.alertsStatus();
+      setAlertStatus(refreshed);
+    } catch (err) {
+      setTestNote(err instanceof Error ? err.message : "Test alert failed");
+    } finally {
+      setTestingAlert(false);
+    }
+  };
 
   if (!snap) {
     return (
@@ -96,6 +130,8 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
     (c) => c.regime.state === "anxiety" || c.regime.state === "panic",
   );
 
+  const grossCapMult =
+    portfolio.equity > 0 ? portfolio.gross_notional_cap / portfolio.equity : 20;
   const grossRatio =
     portfolio.gross_notional_cap > 0 ? portfolio.gross_notional / portfolio.gross_notional_cap : 0;
   const tacCapUsd = portfolio.tactical_open_risk_cap * portfolio.equity;
@@ -163,7 +199,7 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
         <div className="mgn-bars">
           <div className="mgn-bar-item">
             <div className="mgn-bar-head num">
-              <span className="muted">Gross Notional / 3.0× Cap</span>
+              <span className="muted">Gross Notional / {grossCapMult.toFixed(1)}× Cap</span>
               <span>
                 <Flash value={portfolio.gross_notional} epsilon={0.5}>
                   {fmtUsd(portfolio.gross_notional, 0)}
@@ -309,6 +345,41 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
               : "Guarded RESET arms when breaker is Halted, Locked, or on Probation."}
           </span>
         </div>
+
+        {/* 3. Mobile & Push Alert Channels (Webhooks / Telegram / APNs) */}
+        {alertStatus ? (
+          <div className="alert-strip">
+            <div className="sig-head">
+              <span className="kicker">Mobile & Push Alerting</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                disabled={testingAlert}
+                onClick={() => void handleTestAlert()}
+                title="Send an end-to-end test alert across configured webhooks, Telegram, and APNs"
+              >
+                {testingAlert ? "Sending…" : "Test Push"}
+              </button>
+            </div>
+            <div className="alert-pills mono">
+              <span className={`mini-badge ${alertStatus.channels.webhooks.configured ? "mini-badge-ok" : "mini-badge-neutral"}`}>
+                Webhooks {alertStatus.channels.webhooks.configured ? `(${alertStatus.channels.webhooks.count})` : "off"}
+              </span>
+              <span className={`mini-badge ${alertStatus.channels.telegram.configured ? "mini-badge-ok" : "mini-badge-neutral"}`}>
+                Telegram {alertStatus.channels.telegram.configured ? "armed" : "off"}
+              </span>
+              <span className={`mini-badge ${alertStatus.channels.apns.configured ? "mini-badge-ok" : "mini-badge-neutral"}`}>
+                APNs {alertStatus.channels.apns.configured ? `(${alertStatus.channels.apns.registered_devices} dev)` : "off"}
+              </span>
+            </div>
+            <p className="small muted">
+              Triggers: stale feed · breaker transitions · rolls ≤{alertStatus.roll_alert_days}d · disaster stops ·
+              CUSUM drift.
+              {alertStatus.stats.sent > 0 ? ` (${alertStatus.stats.sent} delivered)` : ""}
+            </p>
+            {testNote ? <p className="small info-txt">{testNote}</p> : null}
+          </div>
+        ) : null}
       </div>
 
       <BreakerResetDialog

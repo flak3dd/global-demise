@@ -94,6 +94,14 @@ CREATE TABLE IF NOT EXISTS state (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+CREATE TABLE IF NOT EXISTS alert_devices (
+    device_token TEXT PRIMARY KEY,
+    bundle_id TEXT NOT NULL DEFAULT 'ai.macrosentiment.ios',
+    sandbox INTEGER NOT NULL DEFAULT 0,
+    device_name TEXT NOT NULL DEFAULT '',
+    enabled_kinds TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_pit_avail ON pit_records(series, available_ts);
 """
@@ -269,6 +277,63 @@ class Store:
     def get_state(self, key: str) -> dict[str, Any] | None:
         row = self._db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def upsert_alert_device(
+        self,
+        device_token: str,
+        *,
+        bundle_id: str = "ai.macrosentiment.ios",
+        sandbox: bool = False,
+        device_name: str = "",
+        enabled_kinds: list[str] | None = None,
+    ) -> None:
+        retry_locked(
+            lambda: self._db.execute(
+                "INSERT INTO alert_devices (device_token, bundle_id, sandbox, device_name, enabled_kinds) "
+                "VALUES (?,?,?,?,?) "
+                "ON CONFLICT(device_token) DO UPDATE SET bundle_id=excluded.bundle_id, sandbox=excluded.sandbox, "
+                "device_name=excluded.device_name, enabled_kinds=excluded.enabled_kinds, "
+                "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                (
+                    device_token,
+                    bundle_id,
+                    int(bool(sandbox)),
+                    device_name,
+                    json.dumps(enabled_kinds or []),
+                ),
+            )
+        )
+        self.commit()
+
+    def remove_alert_device(self, device_token: str) -> bool:
+        cur = retry_locked(
+            lambda: self._db.execute("DELETE FROM alert_devices WHERE device_token = ?", (device_token,))
+        )
+        self.commit()
+        return bool(cur.rowcount)
+
+    def list_alert_devices(self) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT device_token, bundle_id, sandbox, device_name, enabled_kinds, updated_at "
+            "FROM alert_devices ORDER BY updated_at DESC"
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                kinds = json.loads(r[4] or "[]")
+            except ValueError:
+                kinds = []
+            out.append(
+                {
+                    "device_token": str(r[0]),
+                    "bundle_id": str(r[1]),
+                    "sandbox": bool(r[2]),
+                    "device_name": str(r[3]),
+                    "enabled_kinds": kinds if isinstance(kinds, list) else [],
+                    "updated_at": str(r[5]),
+                }
+            )
+        return out
 
     def recent_events(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = self._db.execute(

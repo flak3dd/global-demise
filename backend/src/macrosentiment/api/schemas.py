@@ -20,7 +20,7 @@ SectorName = Literal["energy", "metals", "grains"]
 
 class EngineView(BaseModel):
     status: EngineStatus
-    mode: Literal["paper"] = "paper"
+    mode: Literal["paper", "live"] = "paper"
     spec_version: str = "3.2"
     selected_root: str
     active_roots: list[str]
@@ -47,6 +47,11 @@ class EngineView(BaseModel):
     # Digest of the behaviour-relevant effective config (changes on any runtime profile edit); "" on old servers
     config_hash: str = ""
     code_version: dict[str, Any] = Field(default_factory=dict)  # {git_sha, git_dirty} of the running checkout
+    oos_gate: dict[str, Any] | None = None  # OOS excess-Sharpe promotion gate verdict (enforced in live mode)
+    # Live-run parameter lock + isolated manual/canary paper sleeves
+    live_config_locked: bool = False
+    shadow_sleeves: list[dict[str, Any]] = Field(default_factory=list)
+    active_canary: dict[str, Any] | None = None
 
 
 class RegimeDetailView(BaseModel):
@@ -61,6 +66,32 @@ class RegimeDetailView(BaseModel):
     panic_conflict: bool
     h1_eligible: bool
     thresholds: dict[str, float] = Field(default_factory=dict)
+
+
+class EdgeCostView(BaseModel):
+    sleeve: str
+    action: str
+    root: str
+    regime: str
+    delta_qty: float
+    notional_usd: float
+    expected_edge_usd: float
+    expected_edge_ticks: float
+    expected_edge_bps: float
+    commission_usd: float
+    commission_ticks: float
+    slippage_usd: float
+    slippage_ticks: float
+    total_cost_usd: float
+    total_cost_ticks: float
+    total_cost_bps: float
+    net_edge_usd: float
+    net_edge_ticks: float
+    net_edge_bps: float
+    edge_to_cost_ratio: float | None = None
+    clears_friction: bool
+    suppressed: bool
+    reason: str = ""
 
 
 class CommoditySnapshot(BaseModel):
@@ -110,6 +141,9 @@ class CommoditySnapshot(BaseModel):
     signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
     signals_ok: bool = True
     signals_blocking: list[str] = Field(default_factory=list)
+    # Pre-trade edge-vs-cost meter: expected gross edge vs commission + slippage ticks before rebalance/entry
+    edge_cost: EdgeCostView | None = None
+    edge_suppressed_count: int = 0
     book_tradeable: bool
     h1_tradeable: bool
     book_min_equity: float
@@ -512,6 +546,43 @@ class OutlookHorizonView(BaseModel):
     hi95: float
 
 
+class ReliabilityBinView(BaseModel):
+    bin_lo: float
+    bin_hi: float
+    mean_pred: float
+    obs_freq: float
+    count: int
+
+
+class CalibrationView(BaseModel):
+    status: str = "insufficient_data"  # calibrated | insufficient_data | stripped_no_skill
+    method: str = "none"  # isotonic | platt | vol_scaled | none
+    probability_trusted: bool = False
+    stripped: bool = True
+    strip_reason: str = ""
+    n_scored: int = 0
+    raw_brier: float | None = None
+    calibrated_brier: float | None = None
+    brier_coin: float = 0.25
+    brier_climatology: float | None = None
+    raw_bss_vs_coin: float | None = None
+    raw_bss_vs_climatology: float | None = None
+    bss_vs_coin: float | None = None
+    bss_vs_climatology: float | None = None
+    base_rate_up: float | None = None
+    reliability: float | None = None
+    resolution: float | None = None
+    uncertainty: float | None = None
+    ece: float | None = None
+    vol_scale: float = 1.0
+    cover68_raw: float | None = None
+    cover95_raw: float | None = None
+    cover68_calibrated: float | None = None
+    cover95_calibrated: float | None = None
+    reliability_bins: list[ReliabilityBinView] = Field(default_factory=list)
+    raw_reliability_bins: list[ReliabilityBinView] = Field(default_factory=list)
+
+
 class TrackRecordHorizon(BaseModel):
     horizon: str
     n: int
@@ -520,6 +591,9 @@ class TrackRecordHorizon(BaseModel):
     cover95: float | None
     dir_n: int
     dir_hit: float | None
+    brier: float | None = None
+    bss_vs_coin: float | None = None
+    bss_vs_climatology: float | None = None
 
 
 class TrackRecordView(BaseModel):
@@ -540,15 +614,19 @@ class OutlookView(BaseModel):
     price: float
     vol_ann_pct: float
     base_vol_ann_pct: float
+    vol_scale: float = 1.0
     iv_standin: bool
     conflict_pressure: float
     vol_drivers: list[DriverView]
     lean: float
     p_up: float
+    p_up_raw: float | None = None
+    p_up_calibrated: float | None = None
     direction_drivers: list[DriverView]
     horizons: list[OutlookHorizonView]
     track_record: TrackRecordView
     track_record_all: TrackRecordView
+    calibration: CalibrationView | None = None
 
 
 class StateSnapshot(BaseModel):
@@ -655,6 +733,50 @@ class BreakerResetRequest(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class AlertDeviceRequest(BaseModel):
+    device_token: str = Field(min_length=32, max_length=256)
+    bundle_id: str | None = Field(default=None, max_length=120)
+    sandbox: bool | None = None
+    device_name: str = Field(default="", max_length=80)
+    enabled_kinds: list[str] | None = None
+
+
+class AlertTestRequest(BaseModel):
+    message: str = Field(default="End-to-end alert channel test from MacroSentiment α.", max_length=300)
+
+
+class CanaryApplyRequest(BaseModel):
+    canary_id: str = Field(min_length=1, max_length=40)
+    proposal_id: str = Field(min_length=1, max_length=80)
+    decision_id: str = Field(min_length=1, max_length=120)
+    hyp_id: str = Field(min_length=1, max_length=80)
+    spec_hash: str = Field(default="", max_length=80)
+    mutation: dict[str, Any] = Field(min_length=1)
+    risk_budget: dict[str, Any] = Field(default_factory=dict)
+    rollback_triggers: dict[str, Any] = Field(default_factory=dict)
+
+
+class CanaryRollbackRequest(BaseModel):
+    canary_id: str | None = Field(default=None, max_length=40)
+    reason: str = Field(default="auto_rollback", max_length=300)
+    trigger: str = Field(default="auto_rollback", max_length=80)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class CanaryPromoteRequest(BaseModel):
+    canary_id: str = Field(min_length=1, max_length=40)
+    decision_id: str = Field(min_length=1, max_length=120)
+    rationale: str = Field(default="", max_length=300)
+    apply_to_live: bool = False
+
+
+class SleeveRetireRequest(BaseModel):
+    reason: str = Field(default="operator_retire", max_length=200)
+
+
 class ActionResult(BaseModel):
     ok: bool = True
     message: str = ""
+    routed_to_shadow: bool = False
+    sleeve_id: str | None = None
+    live_locked: bool = False

@@ -1,9 +1,10 @@
-"""MSA-Sentinel (design v0.1, phases P0-P2): a strictly read-only supervisor for the live paper engine.
+"""MSA-Sentinel (v0.2-p3): closed-loop research-to-canary pipeline for the live paper engine.
 
-Observer -> Archivist -> Referencer -> Analyst -> Conceptualiser -> Challenger -> Reviewer.
-There is deliberately NO Applier: Sentinel never POSTs to the engine, never writes the engine's
-databases, and never touches its config, process or circuit breaker. A promotion only marks a
-hypothesis ``recommended`` in Sentinel's own store for a human to act on.
+Observer -> Archivist -> Referencer -> Analyst -> Conceptualiser -> Challenger (real stitched bars)
+-> Reviewer (Walk-Forward PSR/DSR) -> Applier (capped risk budgets, canary sleeves & auto-rollback).
+
+Read-only stages (Observer, Referencer, Lenses) only ever GET and open engine DBs ``mode=ro``.
+All engine mutations flow exclusively through the narrow ``sentinel/applier.py`` canary gate.
 """
 
-SENTINEL_VERSION = "sentinel.v0.1-p2"
+SENTINEL_VERSION = "sentinel.v0.2-p3"

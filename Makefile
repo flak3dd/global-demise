@@ -1,4 +1,4 @@
-.PHONY: run run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-baseline backtest-status backtest-stop test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
+.PHONY: run run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-baseline backtest-status backtest-stop test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
 
 # Plain `make` = `make run` = build the UI and start LIVE paper trading (real CME/CFTC/Cboe data + live
 # news wires, CFR conflicts feeding the capped conflict channel). `make synthetic` = offline replay.
@@ -89,6 +89,10 @@ backtest-stop:
 	@for p in 8001 8002; do pid=`lsof -ti tcp:$$p 2>/dev/null`; \
 		if [ -n "$$pid" ]; then kill $$pid && echo "stopped pid $$pid (port $$p)"; else echo "port $$p: not running"; fi; done
 
+# True multi-year roll-adjusted stitched CME backtest + PIT CFTC COT / Cboe IV + OOS live promotion gate
+backtest-stitched:
+	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --sweep-anxiety --write-gate
+
 test:
 	cd backend && uv run pytest -q
 	cd frontend && npm run typecheck
@@ -113,6 +117,12 @@ sentinel-stop:
 
 sentinel-status:
 	@cd backend && uv run --no-sync python -m macrosentiment.sentinel status
+
+sentinel-gate:
+	@cd backend && uv run --no-sync python -m macrosentiment.sentinel gate
+
+sentinel-rollback:
+	@cd backend && uv run --no-sync python -m macrosentiment.sentinel rollback
 
 # ---- Native iOS App (SwiftUI + Swift Charts, ios/) ---------------------------------------------------
 IOS_SIM_DEVICE ?= iPhone 17 Pro

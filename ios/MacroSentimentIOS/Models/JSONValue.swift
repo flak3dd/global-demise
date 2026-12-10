@@ -42,6 +42,15 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
+    var stringValue: String? {
+        switch self {
+        case .string(let s): return s
+        case .number(let d): return String(d)
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
+    }
+
     var doubleValue: Double? {
         switch self {
         case .number(let d): return d

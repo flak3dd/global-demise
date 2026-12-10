@@ -12,7 +12,7 @@ from macrosentiment.core.regime import Regime
 
 REGIME_MULTIPLIER: dict[Regime, float] = {
     Regime.PANIC: 0.35,
-    Regime.ANXIETY: 0.65,
+    Regime.ANXIETY: 0.90,
     Regime.CALM: 1.0,
     Regime.EUPHORIA: 0.50,
 }

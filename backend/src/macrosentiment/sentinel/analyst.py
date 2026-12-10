@@ -277,6 +277,193 @@ def walk_forward_passes(diffs: Sequence[float], windows: int = 4) -> int:
     return out
 
 
+def paired_psr(diffs: Sequence[float]) -> float:
+    """Probabilistic Sharpe ratio of a paired challenger-minus-champion return/loss series vs 0."""
+    n = len(diffs)
+    if n < 3:
+        return 0.0
+    m = _mean(diffs)
+    s = _sd(diffs)
+    if s <= 1e-15:
+        return 1.0 if m > 0 else 0.0
+    sk, ku = skew_kurt(diffs)
+    return psr(m / s, n, sk, ku, 0.0)
+
+
+@dataclass(frozen=True)
+class WalkForwardFold:
+    fold: int
+    n_obs: int
+    start_key: str | None
+    end_key: str | None
+    paired_mean: float
+    paired_psr: float
+    challenger_sharpe: float | None
+    champion_sharpe: float | None
+    challenger_excess: float
+    champion_excess: float
+    challenger_max_dd: float
+    champion_max_dd: float
+    passed: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class WalkForwardReport:
+    n_folds: int
+    embargo: int
+    windows_passed: int
+    psr_windows_passed: int
+    oos_n: int
+    oos_paired_psr: float
+    oos_dsr: float
+    oos_sr: float
+    oos_sr0: float
+    max_fold_share: float
+    challenger_max_dd: float
+    champion_max_dd: float
+    marginal_dd: float
+    passed: bool
+    folds: list[dict[str, Any]]
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _equity_from_log_or_simple(rets: Sequence[float]) -> list[float]:
+    eq = [1.0]
+    for r in rets:
+        eq.append(eq[-1] * max(1e-9, 1.0 + r))
+    return eq
+
+
+def walk_forward_psr_dsr(
+    challenger: Sequence[float],
+    champion: Sequence[float],
+    *,
+    keys: Sequence[str] | None = None,
+    n_trials: int = 1,
+    n_folds: int = 4,
+    embargo: int = 1,
+    psr_threshold: float = 0.95,
+    dsr_min: float = 0.95,
+    min_folds_passed: int = 3,
+    max_marginal_dd: float | None = None,
+    use_diffs_for_dsr: bool = False,
+) -> WalkForwardReport:
+    """Purged walk-forward out-of-sample PSR + DSR evaluation across ``n_folds`` contiguous folds.
+
+    Drops ``embargo`` observations between adjacent folds to suppress serial-correlation leakage,
+    scores each fold independently (mean, PSR, Sharpe, max DD), then computes pooled OOS paired PSR
+    and OOS Deflated Sharpe Ratio against the global trial counter ``n_trials``.
+    """
+    n = min(len(challenger), len(champion))
+    if n < max(n_folds * 3, 6):
+        return WalkForwardReport(
+            n_folds=n_folds,
+            embargo=embargo,
+            windows_passed=0,
+            psr_windows_passed=0,
+            oos_n=0,
+            oos_paired_psr=0.0,
+            oos_dsr=0.0,
+            oos_sr=0.0,
+            oos_sr0=0.0,
+            max_fold_share=1.0,
+            challenger_max_dd=0.0,
+            champion_max_dd=0.0,
+            marginal_dd=0.0,
+            passed=False,
+            folds=[],
+        )
+
+    eff_embargo = max(0, min(embargo, (n // n_folds) // 4))
+    size = n // n_folds
+    folds: list[WalkForwardFold] = []
+    oos_diffs: list[float] = []
+    oos_ch: list[float] = []
+    oos_cp: list[float] = []
+    pos_fold_gains: list[float] = []
+
+    for f in range(n_folds):
+        lo = f * size + (eff_embargo if f > 0 else 0)
+        hi = (f + 1) * size if f < n_folds - 1 else n
+        if hi <= lo:
+            continue
+        seg_ch = list(challenger[lo:hi])
+        seg_cp = list(champion[lo:hi])
+        seg_df = [a - b for a, b in zip(seg_ch, seg_cp, strict=True)]
+        m_df = _mean(seg_df)
+        p_psr = paired_psr(seg_df)
+        ch_mdd = max_drawdown(_equity_from_log_or_simple(seg_ch))
+        cp_mdd = max_drawdown(_equity_from_log_or_simple(seg_cp))
+        passed_fold = m_df > 0.0
+        if m_df > 0.0:
+            pos_fold_gains.append(sum(seg_df))
+        folds.append(
+            WalkForwardFold(
+                fold=f + 1,
+                n_obs=len(seg_df),
+                start_key=str(keys[lo]) if keys is not None and lo < len(keys) else None,
+                end_key=str(keys[hi - 1]) if keys is not None and hi - 1 < len(keys) else None,
+                paired_mean=m_df,
+                paired_psr=p_psr,
+                challenger_sharpe=sharpe(seg_ch),
+                champion_sharpe=sharpe(seg_cp),
+                challenger_excess=sum(seg_ch),
+                champion_excess=sum(seg_cp),
+                challenger_max_dd=ch_mdd,
+                champion_max_dd=cp_mdd,
+                passed=passed_fold,
+            )
+        )
+        oos_diffs.extend(seg_df)
+        oos_ch.extend(seg_ch)
+        oos_cp.extend(seg_cp)
+
+    windows_passed = sum(1 for fld in folds if fld.passed)
+    psr_windows_passed = sum(1 for fld in folds if fld.paired_psr >= 0.50 and fld.passed)
+    oos_p_psr = paired_psr(oos_diffs)
+    dsr_series = oos_diffs if use_diffs_for_dsr else oos_ch
+    d_res = deflated_sharpe(dsr_series, n_trials)
+    tot_pos = sum(pos_fold_gains)
+    max_share = (max(pos_fold_gains) / tot_pos) if tot_pos > 1e-15 else 1.0
+    full_ch_mdd = max_drawdown(_equity_from_log_or_simple(oos_ch)) if oos_ch else 0.0
+    full_cp_mdd = max_drawdown(_equity_from_log_or_simple(oos_cp)) if oos_cp else 0.0
+    marg_dd = full_ch_mdd - full_cp_mdd
+    dd_ok = True if max_marginal_dd is None else (marg_dd <= max_marginal_dd + 1e-12)
+    # Anti-outlier balance: when >=2 folds contribute positively, no single fold may supply >85% of total gain
+    balance_ok = max_share <= 0.85 if len(pos_fold_gains) >= 2 else False
+
+    ok = (
+        windows_passed >= min_folds_passed
+        and psr_windows_passed >= min_folds_passed
+        and oos_p_psr >= psr_threshold
+        and d_res["dsr"] >= dsr_min
+        and dd_ok
+        and balance_ok
+    )
+    return WalkForwardReport(
+        n_folds=len(folds),
+        embargo=eff_embargo,
+        windows_passed=windows_passed,
+        psr_windows_passed=psr_windows_passed,
+        oos_n=len(oos_diffs),
+        oos_paired_psr=oos_p_psr,
+        oos_dsr=d_res["dsr"],
+        oos_sr=d_res["sr"],
+        oos_sr0=d_res["sr0"],
+        max_fold_share=max_share,
+        challenger_max_dd=full_ch_mdd,
+        champion_max_dd=full_cp_mdd,
+        marginal_dd=marg_dd,
+        passed=ok,
+        folds=[fld.as_dict() for fld in folds],
+    )
+
+
 # ---- attribution -------------------------------------------------------------------------------
 def regime_attribution(bars: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, float]]:
     """Signal hit-rate of sign(direction) vs next-bar panama return, grouped by regime."""

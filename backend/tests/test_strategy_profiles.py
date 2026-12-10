@@ -48,33 +48,36 @@ def clean_env(monkeypatch):
     return monkeypatch
 
 
-def test_balanced_is_default_and_pins_loosened_execution_values(clean_env):
+def test_balanced_is_default_and_pins_rebalanced_execution_values(clean_env):
     s = Settings.from_env()
     assert s.strategy_profile == "balanced" and s.profile == BAL
     assert Settings().profile == BAL
     assert s.eff_sigma_target == s.sigma_target_ann and s.eff_book_risk_frac == s.book_risk_frac
-    # Loosened execution levels (band 0.25→0.15, H3 0.70→0.60, hold 1 micro from fractional ≥ 0.6) ...
-    assert (BAL.rebalance_band, BAL.h3_min_urgency, BAL.entry_threshold) == (0.15, 0.60, 0.0)
-    assert (BAL.min_lot_frac, BAL.hold_frac) == (0.6, None)
-    # ... while every risk cap keeps its pre-profile value: k_stop 3.0, trims 10%/30%, margin 40%/10%, gap 2%
+    # Rebalanced default: patient-style turnover bands, entry filter, and wider stops at ×1.0 size
+    assert (BAL.rebalance_band, BAL.h3_min_urgency, BAL.entry_threshold) == (0.25, 0.65, 0.06)
+    assert (BAL.min_lot_frac, BAL.hold_frac) == (0.6, 0.50)
+    # Core risk caps unchanged: size/risk ×1.0, margin 40%/10%, gap 2%; wider stops (4.0 ATR) & softer trims (8%/25%)
     assert (BAL.size_mult, BAL.risk_mult, BAL.tactical_risk_cap_mult) == (1.0, 1.0, 1.0)
-    assert (BAL.dir_k_stop, BAL.trim_frac, BAL.trim_max_cum) == (3.0, 0.10, 0.30)
+    assert (BAL.dir_k_stop, BAL.trim_frac, BAL.trim_max_cum) == (4.0, 0.08, 0.25)
     assert (BAL.max_margin_frac, BAL.tactical_reserve_frac, BAL.max_gap_loss_frac) == (0.40, 0.10, 0.02)
     assert (BAL.tactical_horizon_mult, BAL.tactical_k_stop_mult, BAL.tactical_target_r, BAL.trail_atr_mult) == (
-        1.0,
-        1.0,
+        1.25,
+        1.20,
+        2.5,
         2.0,
-        1.5,
     )
     # Execution triggers stay ordered active looser than balanced looser than patient
     assert ACT.rebalance_band < BAL.rebalance_band < PAT.rebalance_band
     assert ACT.h3_min_urgency < BAL.h3_min_urgency < PAT.h3_min_urgency
-    assert ACT.entry_threshold <= BAL.entry_threshold < PAT.entry_threshold == 0.12
+    assert ACT.entry_threshold < BAL.entry_threshold < PAT.entry_threshold == 0.12
     assert (ACT.min_lot_frac, PAT.min_lot_frac) == (0.6, 0.4)
-    # Tactical candidates pass through unchanged under balanced
+    # Tactical candidates scale cleanly under balanced (wider stops/targets/horizon)
     for hyp in ("H1", "H3"):
-        c = Candidate(hyp, Action.LONG, "CL", "CLF27", "k", "r", "tactical", 1.0, 2.0, 2.0, timedelta(days=3))
-        assert _apply_profile(c, BAL) == c
+        c = Candidate(hyp, Action.LONG, "CL", "CLF27", "k", "r", "tactical", 1.0, 2.0, 2.0, timedelta(days=4))
+        b = _apply_profile(c, BAL)
+        assert b.k_stop == pytest.approx(c.k_stop * BAL.tactical_k_stop_mult)
+        assert b.target_r == pytest.approx(BAL.tactical_target_r)
+        assert b.horizon == c.horizon * BAL.tactical_horizon_mult
 
 
 def test_env_overrides_beat_profile_values(clean_env):
@@ -101,7 +104,7 @@ def test_profile_ordering_size_frequency_and_holding_time():
     assert ACT.trim_frac > BAL.trim_frac > PAT.trim_frac  # faster / slower trims
     for hyp, days in (("H1", 10), ("H3", 3)):
         c = Candidate(hyp, Action.LONG, "CL", "CLF27", "k", "r", "tactical", 1.0, 2.0, 2.0, timedelta(days=days))
-        a, b, p = (_apply_profile(c, x) if x is not BAL else c for x in (ACT, BAL, PAT))
+        a, b, p = (_apply_profile(c, x) for x in (ACT, BAL, PAT))
         assert a.horizon < b.horizon < p.horizon
         assert a.k_stop < b.k_stop < p.k_stop and a.target_r < b.target_r < p.target_r
         assert a.risk_frac > b.risk_frac >= p.risk_frac
@@ -218,8 +221,8 @@ def test_h3_geopolitical_guard_holds_for_every_profile(monkeypatch):
         assert h3.evaluate(ctx("GEOPOLITICAL", 0.99, p.h3_min_urgency)) is None  # conflicts never set direction
     assert h3.evaluate(ctx("POLICY_OPEC", 0.55, ACT.h3_min_urgency)) is not None
     assert h3.evaluate(ctx("POLICY_OPEC", 0.55, BAL.h3_min_urgency)) is None
-    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, BAL.h3_min_urgency)) is not None
-    assert h3.evaluate(ctx("POLICY_OPEC", 0.65, PAT.h3_min_urgency)) is None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.70, BAL.h3_min_urgency)) is not None
+    assert h3.evaluate(ctx("POLICY_OPEC", 0.70, PAT.h3_min_urgency)) is None
 
 
 def test_profiles_are_frozen_and_complete():

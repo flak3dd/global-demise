@@ -75,11 +75,34 @@ struct SentinelStatusResponse: Codable, Sendable {
     var lastAnalysis: JSONValue?
     var hypotheses: [String: String]?
     var recentInterrupts: [[String: JSONValue]]?
+    var cusumAlarms: [[String: JSONValue]]?
 
     enum CodingKeys: String, CodingKey {
         case pid, running, db, counts, hypotheses
         case lastObservation = "last_observation"
         case lastAnalysis = "last_analysis"
         case recentInterrupts = "recent_interrupts"
+        case cusumAlarms = "cusum_alarms"
+    }
+}
+
+struct AlertTestResponse: Codable, Sendable {
+    var ok: Bool
+    var channelsAttempted: Int
+    var note: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, note
+        case channelsAttempted = "channels_attempted"
+    }
+}
+
+struct AlertDeviceRegisterResponse: Codable, Sendable {
+    var ok: Bool
+    var registeredDevices: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case registeredDevices = "registered_devices"
     }
 }

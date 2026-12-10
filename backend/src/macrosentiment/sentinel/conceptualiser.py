@@ -81,10 +81,10 @@ TEMPLATES: tuple[HypothesisSpec, ...] = (
         "paired Gaussian NLL improvement PSR < 0.95",
     ),
     HypothesisSpec(
-        "H-anxiety-mult-080",
-        "anxiety regime multiplier 0.65 may starve exposure",
+        "H-anxiety-mult-100",
+        "anxiety regime multiplier 0.90 may still trim healthy trend exposure vs 1.00",
         "replay",
-        {"regime_mult": {"anxiety": 0.80}},
+        {"regime_mult": {"anxiety": 1.00}},
         0.2,
         "excess_paired_psr",
         PRIMARY_PSR,
@@ -110,7 +110,53 @@ TEMPLATES: tuple[HypothesisSpec, ...] = (
         PRIMARY_PSR,
         "paired excess-return PSR < 0.95 or challenger fails to beat tbill_cash",
     ),
+    HypothesisSpec(
+        "H-rebalance-band-035",
+        "patient-style 35% rebalance no-trade band may cut turnover drag further vs 25% default",
+        "replay",
+        {"rebalance_band": 0.35},
+        0.25,
+        "excess_paired_psr",
+        PRIMARY_PSR,
+        "paired excess-return PSR < 0.95 or challenger fails to beat tbill_cash",
+    ),
 )
+
+
+def default_canary_risk_budget(spec: HypothesisSpec) -> dict[str, Any]:
+    """Capped risk budget attached to any parameter proposal originating from ``spec``."""
+    rb = dict(spec.risk_budget or {})
+    return {
+        "mode": "canary_sleeve" if spec.target == "replay" else "outlook_advisory",
+        "canary_risk_scale": min(0.50, max(0.05, float(rb.get("canary_risk_scale", 0.25)))),
+        "max_size_mult": min(1.50, float(rb.get("max_size_mult", 1.25))),
+        "max_risk_mult": min(1.50, float(rb.get("max_risk_mult", 1.25))),
+        "max_margin_frac": min(0.50, float(rb.get("max_margin_frac", 0.45))),
+        "max_canary_dd": min(0.05, float(rb.get("max_canary_dd", 0.03))),
+        "max_marginal_dd": min(0.02, float(rb.get("max_marginal_dd", 0.015))),
+        "max_turnover_mult": min(2.0, float(rb.get("max_turnover_mult", 1.50))),
+        "canary_window_days": max(1, int(rb.get("canary_window_days", 14))),
+        "canary_max_days": max(7, int(rb.get("canary_max_days", 30))),
+        "target_roots": rb.get("target_roots"),
+    }
+
+
+def default_rollback_triggers(spec: HypothesisSpec) -> dict[str, Any]:
+    """Concrete, machine-evaluable auto-rollback triggers attached to every proposal."""
+    rb = default_canary_risk_budget(spec)
+    return {
+        "max_canary_dd": rb["max_canary_dd"],
+        "max_marginal_dd": rb["max_marginal_dd"],
+        "max_underperformance_vs_champion": 0.015,
+        "max_sharpe_deficit": 0.75,
+        "min_obs_for_sharpe": 20,
+        "rollback_on_breaker": ["risk_halved", "halted", "locked"],
+        "rollback_on_cusum": True,
+        "cusum_k": 0.5,
+        "cusum_h": 5.0,
+        "rollback_on_data_fault": True,
+        "max_duration_days": rb["canary_max_days"],
+    }
 
 
 def latest_status(arch: Archivist) -> dict[str, dict[str, Any]]:

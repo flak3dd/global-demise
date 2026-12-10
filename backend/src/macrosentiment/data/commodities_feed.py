@@ -287,12 +287,14 @@ class LiveCommodityFeed:
             macro_syms = {".VIX": ".VIX", ".DXY": ".DXY", "RB": "@RB.1", "HO": "@HO.1"}
             fut_macro = {k: pool.submit(_fetch_cnbc_bars, sym, "1D", start_1d, now) for k, sym in macro_syms.items()}
 
-            # 3. Per-commodity curve 1D bars (F1, F2, F3) + held contract 5M & 1M Globex bars
+            # 3. Per-commodity continuous front-month + curve 1D bars (F1, F2, F3) + held 5M & 1M Globex bars
+            fut_cont_1d: dict[str, object] = {}
             fut_curve_1d: dict[tuple[str, int], object] = {}
             fut_root_5m: dict[str, object] = {}
             fut_root_1m: dict[str, object] = {}
             for root in UNIVERSE_ORDER:
                 spec = SPECS[root]
+                fut_cont_1d[root] = pool.submit(_fetch_cnbc_bars, spec.provider_symbol, "1D", start_1d, now)
                 for idx, (cy, cm) in enumerate(curve_specs[root]):
                     psym = provider_contract_code(spec, cy, cm)
                     fut_curve_1d[(root, idx)] = pool.submit(_fetch_cnbc_bars, psym, "1D", start_1d, now)
@@ -352,6 +354,12 @@ class LiveCommodityFeed:
                 except Exception:
                     daily_maps[k] = {}
 
+            for root, fut_cont in fut_cont_1d.items():
+                try:
+                    daily_maps[f"{root}_cont"] = _parse_daily_map(fut_cont.result())  # type: ignore[arg-type]
+                except Exception:
+                    daily_maps[f"{root}_cont"] = {}
+
             for (root, idx), fut_c in fut_curve_1d.items():
                 try:
                     daily_maps[f"{root}_{idx}"] = _parse_daily_map(fut_c.result())  # type: ignore[arg-type]
@@ -401,10 +409,17 @@ class LiveCommodityFeed:
         if dxy_dates and dxy_dates[-1] in dxy_chg20_by_date:
             self.latest_dxy_chg20 = dxy_chg20_by_date[dxy_dates[-1]]
 
+        from macrosentiment.backtest.stitched_data import stitch_continuous_roll_adjusted
+
+        vix_close_map = {d: v[3] for d, v in vix_map.items()}
+        rb_close_map = {d: v[3] for d, v in rb_map.items()}
+        ho_close_map = {d: v[3] for d, v in ho_map.items()}
+
         bars_by_root: dict[str, list[CommodityBar]] = {}
         ticks_by_root: dict[str, list[RawPriceTick]] = {}
         for root in UNIVERSE_ORDER:
             spec = SPECS[root]
+            cont_map = daily_maps.get(f"{root}_cont", {})
             m0 = daily_maps.get(f"{root}_0", {})
             m1 = daily_maps.get(f"{root}_1", {})
             m2 = daily_maps.get(f"{root}_2", {})
@@ -413,98 +428,176 @@ class LiveCommodityFeed:
             c2_code = contract_code(spec, *c2)
             c3_code = contract_code(spec, *c3)
 
-            common_days = sorted(m0.keys())[-warmup_days:]
+            common_days = sorted((cont_map or m0).keys())[-warmup_days:]
             if not common_days:
                 self.provider_health[f"cnbc_{root}"] = "error: empty 1D bars"
                 bars_by_root[root] = []
                 continue
             self.provider_health[f"cnbc_{root}"] = (
-                f"ok ({len(common_days)}d + {len(intra_5m.get(root, []))}x5m, held={c1_code})"
+                f"ok ({len(common_days)}d stitched + {len(intra_5m.get(root, []))}x5m, held={c1_code})"
+                if cont_map
+                else f"ok ({len(common_days)}d + {len(intra_5m.get(root, []))}x5m, held={c1_code})"
             )
 
             surf = self.option_surfaces.get(spec.etf_proxy or "")
             root_bars: list[CommodityBar] = []
             prev_close: float | None = None
 
-            # Stage A: Historical daily settlement bars (single-contract F1 returns -> zero roll splice!)
-            for d in common_days[:-1]:
-                o, h, lo, c, vol = m0[d]
-                f2_px = m1.get(d, (o, h, lo, c, vol))[3]
-                f3_px = m2.get(d, (o, h, lo, f2_px, vol))[3]
-                ret_1d = (c / prev_close - 1.0) if (prev_close and prev_close > 0) else None
-                pnl_1d = (c - prev_close) if prev_close is not None else 0.0
-                prev_close = c
-
-                ts_settle = datetime(d.year, d.month, d.day, 19, 30, tzinfo=UTC)
-                # Point-in-time: today's option surface / inventory z must not be attached to bars that precede it.
-                surf_d = pit_surface(surf, ts_settle)
-                iv_d: float | None = None
-                iv_d_asof: datetime | None = surf_d.as_of if surf_d is not None else None
-                if root == "CL":
-                    iv_d = ovx_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
-                    if ovx_hist.get(d):
-                        iv_d_asof = ts_settle
-                elif root == "GC":
-                    iv_d = gvz_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
-                    if gvz_hist.get(d):
-                        iv_d_asof = ts_settle
-                elif surf_d is not None:
-                    iv_d = surf_d.iv30_pct
-
-                cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_settle)
-                oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_settle)
-
-                root_bars.append(
-                    CommodityBar(
-                        ts=ts_settle,
-                        root=root,
-                        held_contract=c1_code,
-                        second_contract=c2_code,
-                        third_contract=c3_code,
-                        open=o,
-                        high=h,
-                        low=lo,
-                        close=c,
-                        volume=vol,
-                        panama_open=o,
-                        panama_high=h,
-                        panama_low=lo,
-                        panama_close=c,
-                        f1=c,
-                        f2=f2_px,
-                        f3=f3_px,
-                        tau1=time_to_expiry_years(spec, *c1, d, self.hol),
-                        tau2=time_to_expiry_years(spec, *c2, d, self.hol),
-                        tau3=time_to_expiry_years(spec, *c3, d, self.hol),
-                        front_month=c1[1],
-                        held_ret_1d=ret_1d,
-                        pnl_pts_1d=pnl_1d,
-                        iv30_pct=iv_d,
-                        iv_term_ratio=surf_d.iv_term_ratio if surf_d else None,
-                        rr25=surf_d.rr25 if surf_d else None,
-                        iv_live=False,
-                        cot_mm_net_pct_oi=cot_rec.value if cot_rec else None,
-                        open_interest=oi_rec.value if oi_rec else None,
-                        etf_flow_20d=surf_d.opt_flow_imbalance if surf_d else None,
-                        inventory_z=None,  # today's inventory z is not point-in-time for a past settlement
-                        rb_price=rb_map[d][3] if (root == "CL" and d in rb_map) else None,
-                        ho_price=ho_map[d][3] if (root == "CL" and d in ho_map) else None,
-                        r_usd=self.tbill_rate,
-                        vix=vix_map[d][3] if d in vix_map else self.latest_vix,
-                        dxy_change_20d=dxy_chg20_by_date.get(d),
-                        iv_asof=iv_d_asof,
-                        options_asof=surf_d.as_of if surf_d is not None else None,
-                        cot_asof=cot_rec.event_ts if cot_rec else None,
-                        bar_of_day=77,
-                        session_close=True,
-                        active_session=True,
-                    )
+            # Stage A: Roll-adjusted continuous daily settlement bars (replaces single-contract deferred lookback)
+            if cont_map:
+                listed: dict[tuple[int, int], dict[date, tuple[float, float, float, float, float]]] = {}
+                if m0:
+                    listed[c1] = m0
+                if m1:
+                    listed[c2] = m1
+                if m2:
+                    listed[c3] = m2
+                stitched, _ = stitch_continuous_roll_adjusted(
+                    spec,
+                    cont_map,
+                    listed_contracts=listed,
+                    pit_records=self.pit_records,
+                    iv_by_date=ovx_hist if root == "CL" else gvz_hist if root == "GC" else None,
+                    vix_by_date=vix_close_map,
+                    dxy_chg20_by_date=dxy_chg20_by_date,
+                    rb_by_date=rb_close_map if root == "CL" else None,
+                    ho_by_date=ho_close_map if root == "CL" else None,
+                    tbill_rate=self.tbill_rate,
+                    hol=self.hol,
                 )
+                for sb in stitched[-warmup_days:-1]:
+                    surf_d = pit_surface(surf, sb.ts)
+                    iv_d = sb.iv30_pct if sb.iv30_pct is not None else (surf_d.iv30_pct if surf_d else None)
+                    iv_d_asof = sb.iv_asof if sb.iv30_pct is not None else (surf_d.as_of if surf_d else None)
+                    root_bars.append(
+                        CommodityBar(
+                            ts=sb.ts,
+                            root=sb.root,
+                            held_contract=sb.held_contract,
+                            second_contract=sb.second_contract,
+                            third_contract=sb.third_contract,
+                            open=sb.open,
+                            high=sb.high,
+                            low=sb.low,
+                            close=sb.close,
+                            volume=sb.volume,
+                            panama_open=sb.panama_open,
+                            panama_high=sb.panama_high,
+                            panama_low=sb.panama_low,
+                            panama_close=sb.panama_close,
+                            f1=sb.f1,
+                            f2=sb.f2,
+                            f3=sb.f3,
+                            tau1=sb.tau1,
+                            tau2=sb.tau2,
+                            tau3=sb.tau3,
+                            front_month=sb.front_month,
+                            held_ret_1d=sb.held_ret_1d,
+                            pnl_pts_1d=sb.pnl_pts_1d,
+                            iv30_pct=iv_d,
+                            iv_term_ratio=surf_d.iv_term_ratio if surf_d else None,
+                            rr25=surf_d.rr25 if surf_d else None,
+                            iv_live=False,
+                            cot_mm_net_pct_oi=sb.cot_mm_net_pct_oi,
+                            open_interest=sb.open_interest,
+                            etf_flow_20d=surf_d.opt_flow_imbalance if surf_d else None,
+                            inventory_z=None,
+                            rb_price=sb.rb_price,
+                            ho_price=sb.ho_price,
+                            r_usd=sb.r_usd,
+                            vix=sb.vix if sb.vix is not None else self.latest_vix,
+                            dxy_change_20d=sb.dxy_change_20d,
+                            iv_asof=iv_d_asof,
+                            options_asof=surf_d.as_of if surf_d is not None else None,
+                            cot_asof=sb.cot_asof,
+                            bar_of_day=77,
+                            session_close=True,
+                            active_session=True,
+                            rolled_today=sb.rolled_today,
+                        )
+                    )
+                if root_bars:
+                    prev_close = root_bars[-1].close
+            else:
+                for d in common_days[:-1]:
+                    o, h, lo, c, vol = m0[d]
+                    f2_px = m1.get(d, (o, h, lo, c, vol))[3]
+                    f3_px = m2.get(d, (o, h, lo, f2_px, vol))[3]
+                    ret_1d = (c / prev_close - 1.0) if (prev_close and prev_close > 0) else None
+                    pnl_1d = (c - prev_close) if prev_close is not None else 0.0
+                    prev_close = c
+
+                    ts_settle = datetime(d.year, d.month, d.day, 19, 30, tzinfo=UTC)
+                    # Point-in-time: today's option surface / inventory z must not be attached to bars that precede it.
+                    surf_d = pit_surface(surf, ts_settle)
+                    iv_d: float | None = None
+                    iv_d_asof: datetime | None = surf_d.as_of if surf_d is not None else None
+                    if root == "CL":
+                        iv_d = ovx_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
+                        if ovx_hist.get(d):
+                            iv_d_asof = ts_settle
+                    elif root == "GC":
+                        iv_d = gvz_hist.get(d) or (surf_d.iv30_pct if surf_d else None)
+                        if gvz_hist.get(d):
+                            iv_d_asof = ts_settle
+                    elif surf_d is not None:
+                        iv_d = surf_d.iv30_pct
+
+                    cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_settle)
+                    oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_settle)
+
+                    root_bars.append(
+                        CommodityBar(
+                            ts=ts_settle,
+                            root=root,
+                            held_contract=c1_code,
+                            second_contract=c2_code,
+                            third_contract=c3_code,
+                            open=o,
+                            high=h,
+                            low=lo,
+                            close=c,
+                            volume=vol,
+                            panama_open=o,
+                            panama_high=h,
+                            panama_low=lo,
+                            panama_close=c,
+                            f1=c,
+                            f2=f2_px,
+                            f3=f3_px,
+                            tau1=time_to_expiry_years(spec, *c1, d, self.hol),
+                            tau2=time_to_expiry_years(spec, *c2, d, self.hol),
+                            tau3=time_to_expiry_years(spec, *c3, d, self.hol),
+                            front_month=c1[1],
+                            held_ret_1d=ret_1d,
+                            pnl_pts_1d=pnl_1d,
+                            iv30_pct=iv_d,
+                            iv_term_ratio=surf_d.iv_term_ratio if surf_d else None,
+                            rr25=surf_d.rr25 if surf_d else None,
+                            iv_live=False,
+                            cot_mm_net_pct_oi=cot_rec.value if cot_rec else None,
+                            open_interest=oi_rec.value if oi_rec else None,
+                            etf_flow_20d=surf_d.opt_flow_imbalance if surf_d else None,
+                            inventory_z=None,  # today's inventory z is not point-in-time for a past settlement
+                            rb_price=rb_map[d][3] if (root == "CL" and d in rb_map) else None,
+                            ho_price=ho_map[d][3] if (root == "CL" and d in ho_map) else None,
+                            r_usd=self.tbill_rate,
+                            vix=vix_map[d][3] if d in vix_map else self.latest_vix,
+                            dxy_change_20d=dxy_chg20_by_date.get(d),
+                            iv_asof=iv_d_asof,
+                            options_asof=surf_d.as_of if surf_d is not None else None,
+                            cot_asof=cot_rec.event_ts if cot_rec else None,
+                            bar_of_day=77,
+                            session_close=True,
+                            active_session=True,
+                        )
+                    )
 
             # Latest curve snapshot ratios for intraday scaling of F2, F3 relative to F1
             last_d = common_days[-1]
-            last_f1 = m0[last_d][3]
-            last_f2 = m1.get(last_d, m0[last_d])[3]
+            last_f1_bar = m0.get(last_d) or cont_map.get(last_d) or m0[max(m0)]
+            last_f1 = last_f1_bar[3]
+            last_f2 = m1.get(last_d, last_f1_bar)[3]
             last_f3 = m2.get(last_d, (0, 0, 0, last_f2, 0))[3]
             spread2 = last_f2 - last_f1
             spread3 = last_f3 - last_f1
@@ -963,8 +1056,8 @@ class SyntheticCommodityFeed:
                 self.panama_offsets[root] -= gap
             self._prev_held[root] = c1_code
 
-            # Mean-reverting carry + vol + price step
-            self.carry_state[root] += 0.02 * (0.02 - self.carry_state[root]) + self.rng.gauss(0.0, 0.008)
+            # Mean-reverting symmetric carry + vol + drift-free price step (zero artificial upward bias)
+            self.carry_state[root] += 0.02 * (0.0 - self.carry_state[root]) + self.rng.gauss(0.0, 0.008)
             self.iv_state[root] = max(
                 10.0,
                 min(
@@ -977,8 +1070,7 @@ class SyntheticCommodityFeed:
 
             ann_vol = self.iv_state[root] / 100.0
             bar_sigma = ann_vol / math.sqrt(252.0 * (1.0 if session_close and dt >= timedelta(hours=12) else 78.0))
-            drift = 0.00015 * (1.0 if self.carry_state[root] > 0 else -0.5)
-            ret = drift + self.rng.gauss(0.0, bar_sigma)
+            ret = self.rng.gauss(0.0, bar_sigma)
             prev_px = self.prices[root]
             close_px = max(spec.tick * 20, round_to_tick(prev_px * (1.0 + ret), spec.tick))
             self.prices[root] = close_px

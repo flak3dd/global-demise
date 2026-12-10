@@ -214,6 +214,39 @@ struct APIClient: Sendable {
         try await post("/api/profile/weights/reset")
     }
 
+    // MARK: - Push Alerting (APNs Device Registration & Server Test)
+
+    func registerAlertDevice(
+        deviceToken: String,
+        bundleId: String,
+        sandbox: Bool,
+        deviceName: String,
+        enabledKinds: [String]
+    ) async throws -> AlertDeviceRegisterResponse {
+        struct Payload: Encodable {
+            let device_token: String
+            let bundle_id: String
+            let sandbox: Bool
+            let device_name: String
+            let enabled_kinds: [String]
+        }
+        return try await post(
+            "/api/alerts/devices",
+            payload: Payload(
+                device_token: deviceToken,
+                bundle_id: bundleId,
+                sandbox: sandbox,
+                device_name: deviceName,
+                enabled_kinds: enabledKinds
+            )
+        )
+    }
+
+    func sendServerTestAlert(message: String = "Test push triggered from MacroSentiment iOS.") async throws -> AlertTestResponse {
+        struct Payload: Encodable { let message: String }
+        return try await post("/api/alerts/test", payload: Payload(message: message))
+    }
+
     // MARK: - Request Builders
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {

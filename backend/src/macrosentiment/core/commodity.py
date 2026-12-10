@@ -34,6 +34,7 @@ class ContractSpec:
     seasonal_iv: bool = False  # §3.1: NG and grains adjust log(IV30) by PIT month norm
     initial_margin: float = 5_000.0  # USD per full contract (illustrative CME schedule)
     micro_margin: float | None = None
+    cfd_margin_rate: float = 0.10  # CFD initial margin fraction (0.05 = 20:1 Gold; 0.10 = 10:1 others)
     daily_limit: float | None = None  # CBOT daily price limit in quote units (grains)
 
     @property
@@ -52,6 +53,18 @@ class ContractSpec:
         if prefer_micro and self.micro and self.micro_margin is not None:
             return self.micro_margin
         return self.initial_margin
+
+    @property
+    def cfd_max_leverage(self) -> float:
+        return 1.0 / self.cfd_margin_rate if self.cfd_margin_rate > 0.0 else 1.0
+
+    def margin_for_price(
+        self, price: float, prefer_micro: bool = True, margin_model: str = "cfd"
+    ) -> float:
+        """Initial margin per exec contract under CFD percentage margin (5% Gold / 10% others) or CME schedule."""
+        if margin_model == "cfd" and math.isfinite(price) and price > 0.0:
+            return self.cfd_margin_rate * price * self.exec_point_value(prefer_micro)
+        return self.exec_margin(prefer_micro)
 
     def exec_tick_value(self, prefer_micro: bool = True) -> float:
         return self.tick * self.exec_point_value(prefer_micro)
@@ -130,6 +143,7 @@ SPECS: dict[str, ContractSpec] = {
         seasonal_iv=False,
         initial_margin=11_500.0,
         micro_margin=1_150.0,
+        cfd_margin_rate=0.05,  # Gold (CFDs): 20:1 (20x) -> 5% margin
     ),
     "SI": ContractSpec(
         "SI",

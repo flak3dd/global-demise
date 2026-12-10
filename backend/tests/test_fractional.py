@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite, fee_per_contract
-from macrosentiment.config import Settings
+from macrosentiment.config import STRATEGY_PROFILES, Settings
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import floor_to_step, position_size
@@ -89,11 +90,21 @@ def test_fractional_pnl_matches_notional_move_and_commission_scales():
     assert b.cash - cash0 == pytest.approx(gross - 0.10)
     # A large fractional fill pays the proportional fee, not the floor
     assert b.commission(spec, 2.5) == pytest.approx(2.5 * fee_per_contract(spec, True))
-    # Margin scales with quantity
+    # Margin scales with quantity (CFD 5% for Gold; legacy CME keeps fixed exec_margin)
     b.rebalance_direction_book(
         ts=T0, root="GC", contract="GCZ26", target_qty=0.05, ref_price=3_900.0, atr_1d=40.0, regime=Regime.CALM
     )
-    assert b.direction_margin_used({"GC": Regime.CALM}) == pytest.approx(0.05 * SPECS["GC"].exec_margin(True))
+    gc_pos = b.positions["direction:GC"]
+    assert b.direction_margin_used({"GC": Regime.CALM}) == pytest.approx(0.05 * gc_pos.notional_usd)
+
+    b_cme = FuturesPaperBroker(
+        starting_equity=10_000.0, prefer_micro=True, lot_step=0.001, min_trade_notional=100.0, min_commission=0.10,
+        margin_model="cme",
+    )
+    b_cme.rebalance_direction_book(
+        ts=T0, root="GC", contract="GCZ26", target_qty=0.05, ref_price=3_900.0, atr_1d=40.0, regime=Regime.CALM
+    )
+    assert b_cme.direction_margin_used({"GC": Regime.CALM}) == pytest.approx(0.05 * SPECS["GC"].exec_margin(True))
 
 
 def test_minimum_trade_size_skips_dust_but_never_blocks_exits():
@@ -221,7 +232,8 @@ def _engine(tmp_path: Path, fractional: bool) -> Engine:
     s = Settings(
         db_path=tmp_path / f"f{int(fractional)}.sqlite3", world_db_path=tmp_path / "w.sqlite3", feed="synthetic",
         starting_equity=10_000.0, active_roots=UNIVERSE_ORDER, warmup_days=120, sigma_target_ann=0.30,
-        book_risk_frac=0.015, conflicts_enabled=False, fractional=fractional,
+        book_risk_frac=0.015, seed=7, conflicts_enabled=False, fractional=fractional,
+        profile=replace(STRATEGY_PROFILES["balanced"], entry_threshold=0.0, rebalance_band=0.15),
     )  # fmt: skip
     e = Engine(s, Store(s.db_path), hub=Hub())
     e.warmup()

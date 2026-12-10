@@ -10,7 +10,7 @@ export type SectorName = "energy" | "metals" | "grains";
 
 export interface EngineView {
   status: EngineStatus;
-  mode: "paper";
+  mode: "paper" | "live";
   spec_version: string;
   selected_root: string;
   active_roots: string[];
@@ -36,6 +36,14 @@ export interface EngineView {
   /** Weight-engine schema. "groups-v1" ⇒ profile_weights = {margin, risk, tempo} (budget 100) and
    *  POST /api/profile/preset exists. Absent on older servers (18 per-parameter keys or no weights). */
   profile_schema?: string;
+  /** Out-of-sample excess-Sharpe promotion gate verdict (enforced in live mode, read-only in paper). */
+  oos_gate?: Record<string, unknown> | null;
+  /** True when live runs lock out mid-session manual parameter churn (routing edits to shadow sleeves). */
+  live_config_locked?: boolean;
+  /** Isolated manual & canary shadow paper sleeves running alongside the live book. */
+  shadow_sleeves?: Record<string, unknown>[];
+  /** Currently active Sentinel canary sleeve (if any). */
+  active_canary?: Record<string, unknown> | null;
 }
 
 export interface RegimeDetailView {
@@ -61,11 +69,41 @@ export interface SignalCheckView {
   required: boolean;
 }
 
+/** Pre-trade expected edge vs execution friction (commission + regime slippage ticks). */
+export interface EdgeCostView {
+  sleeve: string;
+  action: "OPEN" | "ADD" | "FLIP" | "REDUCE" | "HOLD" | string;
+  root: string;
+  regime: string;
+  delta_qty: number;
+  notional_usd: number;
+  expected_edge_usd: number;
+  expected_edge_ticks: number;
+  expected_edge_bps: number;
+  commission_usd: number;
+  commission_ticks: number;
+  slippage_usd: number;
+  slippage_ticks: number;
+  total_cost_usd: number;
+  total_cost_ticks: number;
+  total_cost_bps: number;
+  net_edge_usd: number;
+  net_edge_ticks: number;
+  net_edge_bps: number;
+  edge_to_cost_ratio: number | null;
+  clears_friction: boolean;
+  suppressed: boolean;
+  reason: string;
+}
+
 export interface CommoditySnapshot {
   /** Pre-trade sentiment gate: per-input status; new entries need every required input fresh. */
   signals?: Record<string, SignalCheckView>;
   signals_ok?: boolean;
   signals_blocking?: string[];
+  /** Pre-trade edge-vs-cost meter (expected net edge minus commission + slippage ticks). */
+  edge_cost?: EdgeCostView | null;
+  edge_suppressed_count?: number;
   root: string;
   name: string;
   sector: SectorName;
@@ -530,6 +568,43 @@ export interface OutlookHorizonView {
   hi95: number;
 }
 
+export interface ReliabilityBinView {
+  bin_lo: number;
+  bin_hi: number;
+  mean_pred: number;
+  obs_freq: number;
+  count: number;
+}
+
+export interface CalibrationView {
+  status: "calibrated" | "insufficient_data" | "stripped_no_skill" | string;
+  method: "isotonic" | "platt" | "vol_scaled" | "none" | string;
+  probability_trusted: boolean;
+  stripped: boolean;
+  strip_reason: string;
+  n_scored: number;
+  raw_brier: number | null;
+  calibrated_brier: number | null;
+  brier_coin: number;
+  brier_climatology: number | null;
+  raw_bss_vs_coin: number | null;
+  raw_bss_vs_climatology: number | null;
+  bss_vs_coin: number | null;
+  bss_vs_climatology: number | null;
+  base_rate_up: number | null;
+  reliability: number | null;
+  resolution: number | null;
+  uncertainty: number | null;
+  ece: number | null;
+  vol_scale: number;
+  cover68_raw: number | null;
+  cover95_raw: number | null;
+  cover68_calibrated: number | null;
+  cover95_calibrated: number | null;
+  reliability_bins: ReliabilityBinView[];
+  raw_reliability_bins: ReliabilityBinView[];
+}
+
 export interface TrackRecordHorizon {
   horizon: string;
   n: number;
@@ -538,6 +613,9 @@ export interface TrackRecordHorizon {
   cover95: number | null;
   dir_n: number;
   dir_hit: number | null;
+  brier?: number | null;
+  bss_vs_coin?: number | null;
+  bss_vs_climatology?: number | null;
 }
 
 export interface TrackRecordView {
@@ -558,15 +636,46 @@ export interface OutlookView {
   price: number;
   vol_ann_pct: number;
   base_vol_ann_pct: number;
+  vol_scale?: number;
   iv_standin: boolean;
   conflict_pressure: number;
   vol_drivers: DriverView[];
   lean: number;
   p_up: number;
+  p_up_raw?: number | null;
+  p_up_calibrated?: number | null;
   direction_drivers: DriverView[];
   horizons: OutlookHorizonView[];
   track_record: TrackRecordView;
   track_record_all: TrackRecordView;
+  calibration?: CalibrationView | null;
+}
+
+export interface AlertsStatusResponse {
+  enabled: boolean;
+  source: string;
+  cooldown_s: number;
+  roll_alert_days: number;
+  enabled_kinds: string[];
+  channels: {
+    webhooks: { configured: boolean; count: number; targets: string[]; signed: boolean };
+    telegram: { configured: boolean; chat: string | null };
+    apns: {
+      configured: boolean;
+      mode: string;
+      bundle_id: string;
+      sandbox: boolean;
+      registered_devices: number;
+    };
+  };
+  stats: { sent: number; failed: number; deduped: number; recent_count: number };
+}
+
+export interface AlertTestResponse {
+  ok: boolean;
+  channels_attempted: number;
+  deliveries: { channel: string; target: string; ok: boolean; status_code: number | null; error: string | null }[];
+  note: string;
 }
 
 export type ServerMessage =
@@ -601,6 +710,9 @@ export interface HealthResponse {
 export interface ActionResult {
   ok: boolean;
   message: string;
+  routed_to_shadow?: boolean;
+  sleeve_id?: string | null;
+  live_locked?: boolean;
 }
 
 /** Partial runtime StrategyProfile adjustment (POST /api/profile): only set fields are applied;

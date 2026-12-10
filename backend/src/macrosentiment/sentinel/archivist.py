@@ -72,6 +72,21 @@ TABLES: dict[str, str] = {
     "mutations": f"""id INTEGER PRIMARY KEY AUTOINCREMENT, {TS}, mutation_id TEXT, decision_id TEXT, ts TEXT,
         api_call_json TEXT, snapshot_before_json TEXT, snapshot_after_json TEXT, canary INTEGER,
         rollback_state TEXT, {TS_CHECK}""",
+    "proposals": f"""id INTEGER PRIMARY KEY AUTOINCREMENT, {TS}, proposal_id TEXT NOT NULL, decision_id TEXT NOT NULL,
+        hyp_id TEXT NOT NULL, spec_hash TEXT NOT NULL, target TEXT NOT NULL, mutation_json TEXT NOT NULL,
+        risk_budget_json TEXT NOT NULL, rollback_triggers_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (
+            status IN ('proposed','veto_pending','canary_active','promoted','rolled_back','vetoed','rejected')
+        ),
+        veto_deadline_ts TEXT, gate_report_json TEXT NOT NULL DEFAULT '{{}}',
+        stitch_report_json TEXT NOT NULL DEFAULT '{{}}', {TS_CHECK}""",
+    "canary_runs": f"""id INTEGER PRIMARY KEY AUTOINCREMENT, {TS}, canary_id TEXT NOT NULL, proposal_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL, hyp_id TEXT NOT NULL, sleeve_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active','promoted','rolled_back','aborted')),
+        api_call_json TEXT NOT NULL DEFAULT '{{}}', snapshot_before_json TEXT NOT NULL DEFAULT '{{}}',
+        snapshot_after_json TEXT NOT NULL DEFAULT '{{}}', risk_budget_json TEXT NOT NULL DEFAULT '{{}}',
+        rollback_triggers_json TEXT NOT NULL DEFAULT '{{}}', metrics_json TEXT NOT NULL DEFAULT '{{}}',
+        rollback_reason TEXT, {TS_CHECK}""",
     "pivots": f"""id INTEGER PRIMARY KEY AUTOINCREMENT, {TS}, pivot_id TEXT NOT NULL, ts TEXT NOT NULL,
         trigger TEXT NOT NULL, belief_before TEXT, belief_after TEXT, evidence_json TEXT NOT NULL,
         world_model_version_from INTEGER, world_model_version_to INTEGER, action TEXT NOT NULL,
@@ -90,15 +105,19 @@ EXTRA_SQL = [
     """CREATE TRIGGER IF NOT EXISTS hyp_spec_locked BEFORE INSERT ON hypotheses
        WHEN EXISTS (SELECT 1 FROM hypotheses h WHERE h.hyp_id = NEW.hyp_id AND h.spec_hash != NEW.spec_hash)
        BEGIN SELECT RAISE(ABORT, 'pre-registered spec is locked'); END""",
-    # no Applier: the mutations table can never receive a row
-    """CREATE TRIGGER IF NOT EXISTS mutations_no_applier BEFORE INSERT ON mutations
-       BEGIN SELECT RAISE(ABORT, 'read-only sentinel: no Applier'); END""",
     "CREATE INDEX IF NOT EXISTS ix_tel_avail ON telemetry(available_ts)",
     "CREATE INDEX IF NOT EXISTS ix_eff_batch ON effectiveness_snapshots(batch)",
     "CREATE INDEX IF NOT EXISTS ix_bars_root ON market_bars(root, event_ts)",
     "CREATE INDEX IF NOT EXISTS ix_hyp ON hypotheses(hyp_id, version)",
     "CREATE INDEX IF NOT EXISTS ix_exp ON experiments(exp_id)",
+    "CREATE INDEX IF NOT EXISTS ix_prop ON proposals(proposal_id, id)",
+    "CREATE INDEX IF NOT EXISTS ix_canary ON canary_runs(canary_id, id)",
 ]
+
+_NO_APPLIER_TRIGGER = (
+    "CREATE TRIGGER IF NOT EXISTS mutations_no_applier BEFORE INSERT ON mutations "
+    "BEGIN SELECT RAISE(ABORT, 'read-only sentinel: no Applier'); END"
+)
 
 
 def utcnow() -> datetime:
@@ -129,8 +148,9 @@ class AppendOnlyViolation(RuntimeError):
 
 
 class Archivist:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, allow_mutations: bool = False) -> None:
         self.path = Path(path) if str(path) != ":memory:" else path
+        self.allow_mutations = bool(allow_mutations)
         self._db = connect(path)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -147,6 +167,11 @@ class Archivist:
                     )
             for sql in EXTRA_SQL:
                 self._db.execute(sql)
+            if self.allow_mutations:
+                # P3 closed-loop mode: allow append-only rows in `mutations` (UPDATE/DELETE still refused)
+                self._db.execute("DROP TRIGGER IF EXISTS mutations_no_applier")
+            else:
+                self._db.execute(_NO_APPLIER_TRIGGER)
             self._db.commit()
 
     # ---- writes (INSERT only) ---------------------------------------------------------
