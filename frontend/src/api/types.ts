@@ -44,6 +44,8 @@ export interface EngineView {
   shadow_sleeves?: Record<string, unknown>[];
   /** Currently active Sentinel canary sleeve (if any). */
   active_canary?: Record<string, unknown> | null;
+  /** Active margin/leverage schedule ("cfd" = 20:1 Gold / 10:1 others, "cme" = legacy fixed USD). */
+  margin_model?: "cfd" | "cme" | string;
 }
 
 export interface RegimeDetailView {
@@ -124,6 +126,8 @@ export interface CommoditySnapshot {
   point_value: number;
   tick: number;
   margin_per_contract: number;
+  margin_rate?: number;
+  max_leverage?: number;
 
   close: number;
   panama_close: number;

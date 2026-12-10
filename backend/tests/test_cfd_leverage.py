@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite, stressed_margin
-from macrosentiment.config import Settings, max_gross_leverage
+from macrosentiment.config import DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP, Settings, max_gross_leverage
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.regime import Regime
 from macrosentiment.engine import Engine, Hub
@@ -27,7 +27,8 @@ def test_cfd_margin_rates_and_max_leverage():
         pv = spec.exec_point_value(True)
         assert spec.margin_for_price(100.0, prefer_micro=True, margin_model="cfd") == pytest.approx(0.10 * 100.0 * pv)
 
-    assert max_gross_leverage("cfd") == pytest.approx(20.0)
+    assert max_gross_leverage("cfd") == pytest.approx(DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP)
+    assert max_gross_leverage("cfd", cfd_portfolio_cap=20.0) == pytest.approx(20.0)
     assert max_gross_leverage("cme") == pytest.approx(3.0)
 
 
@@ -69,7 +70,7 @@ def test_broker_and_engine_report_cfd_margins_and_20x_cap(tmp_path):
     cl_notional = broker.positions["direction:CL"].notional_usd
     assert used == pytest.approx(0.05 * gc_notional + 0.10 * cl_notional, rel=1e-6)
 
-    # Engine snapshot reports 20x gross_notional_cap in CFD mode (and 3x in CME mode)
+    # Engine snapshot reports 5.0x default CFD portfolio gross_notional_cap while preserving 20:1 GC / 10:1 other specs
     s_cfd = Settings(
         db_path=tmp_path / "cfd.sqlite3",
         feed="synthetic",
@@ -83,10 +84,16 @@ def test_broker_and_engine_report_cfd_margins_and_20x_cap(tmp_path):
     eng = Engine(s_cfd, Store(s_cfd.db_path), hub=Hub())
     eng.warmup()
     snap = eng.snapshot()
-    assert snap.portfolio.gross_notional_cap == pytest.approx(20.0 * snap.portfolio.equity, abs=1.0)
+    assert snap.engine.margin_model == "cfd"
+    assert snap.portfolio.gross_notional_cap == pytest.approx(
+        DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP * snap.portfolio.equity, abs=1.0
+    )
     for root in UNIVERSE_ORDER:
         cs = snap.commodities[root]
         expected_rate = 0.05 if root == "GC" else 0.10
+        expected_lev = 20.0 if root == "GC" else 10.0
+        assert cs.margin_rate == pytest.approx(expected_rate)
+        assert cs.max_leverage == pytest.approx(expected_lev)
         assert cs.margin_per_contract == pytest.approx(expected_rate * cs.close * cs.point_value, abs=0.02)
     eng.close()
     eng.store.close()

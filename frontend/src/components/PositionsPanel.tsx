@@ -735,7 +735,8 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
             Gross exposure{" "}
             <Flash value={portfolio.gross_notional} epsilon={0.5}>
               {fmtUsd(portfolio.gross_notional, 0)}
-            </Flash>
+            </Flash>{" "}
+            ({portfolio.equity > 0 ? (portfolio.gross_notional / portfolio.equity).toFixed(2) : "0.00"}×)
           </span>
         </div>
 

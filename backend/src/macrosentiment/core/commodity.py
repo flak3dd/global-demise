@@ -35,6 +35,9 @@ class ContractSpec:
     initial_margin: float = 5_000.0  # USD per full contract (illustrative CME schedule)
     micro_margin: float | None = None
     cfd_margin_rate: float = 0.10  # CFD initial margin fraction (0.05 = 20:1 Gold; 0.10 = 10:1 others)
+    cfd_spread_bps_calm: float = 8.0  # Full OTC bid-ask spread in bps during Calm regime
+    cfd_financing_markup_ann: float = 0.030  # Annualised dealer overnight funding markup (3.0% p.a. undated CFDs)
+    cfd_min_lot: float = 0.001  # Minimum fractional CFD step (exec-contract units)
     daily_limit: float | None = None  # CBOT daily price limit in quote units (grains)
 
     @property
@@ -100,6 +103,7 @@ SPECS: dict[str, ContractSpec] = {
         seasonal_iv=False,
         initial_margin=6_600.0,
         micro_margin=660.0,
+        cfd_spread_bps_calm=4.5,
     ),
     "NG": ContractSpec(
         "NG",
@@ -121,6 +125,7 @@ SPECS: dict[str, ContractSpec] = {
         impulse_dn=0.5,
         seasonal_iv=True,
         initial_margin=4_500.0,
+        cfd_spread_bps_calm=18.0,
     ),
     "GC": ContractSpec(
         "GC",
@@ -144,6 +149,7 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=11_500.0,
         micro_margin=1_150.0,
         cfd_margin_rate=0.05,  # Gold (CFDs): 20:1 (20x) -> 5% margin
+        cfd_spread_bps_calm=2.0,
     ),
     "SI": ContractSpec(
         "SI",
@@ -166,6 +172,7 @@ SPECS: dict[str, ContractSpec] = {
         seasonal_iv=False,
         initial_margin=14_500.0,
         micro_margin=2_900.0,
+        cfd_spread_bps_calm=8.0,
     ),
     "HG": ContractSpec(
         "HG",
@@ -188,6 +195,7 @@ SPECS: dict[str, ContractSpec] = {
         seasonal_iv=False,
         initial_margin=7_500.0,
         micro_margin=750.0,
+        cfd_spread_bps_calm=7.5,
     ),
     "ZC": ContractSpec(
         "ZC",
@@ -209,6 +217,7 @@ SPECS: dict[str, ContractSpec] = {
         impulse_dn=0.5,
         seasonal_iv=True,
         initial_margin=1_650.0,
+        cfd_spread_bps_calm=15.0,
         daily_limit=35.0,
     ),
     "ZS": ContractSpec(
@@ -231,6 +240,7 @@ SPECS: dict[str, ContractSpec] = {
         impulse_dn=0.5,
         seasonal_iv=True,
         initial_margin=2_850.0,
+        cfd_spread_bps_calm=14.0,
         daily_limit=85.0,
     ),
     "ZW": ContractSpec(
@@ -253,6 +263,7 @@ SPECS: dict[str, ContractSpec] = {
         impulse_dn=0.5,
         seasonal_iv=True,
         initial_margin=2_250.0,
+        cfd_spread_bps_calm=16.0,
         daily_limit=45.0,
     ),
 }

@@ -281,7 +281,9 @@ export function CurveAndSentimentPanel({ view }: { view: ConsoleView }) {
                 <span className="kicker">Exec Contract Spec ({c.exec_symbol})</span>
                 <span className="num phys-val">${fmtInt(c.point_value)}/pt</span>
                 <span className="muted phys-sub mono">
-                  tick {c.tick} · init mgn ${fmtInt(c.margin_per_contract)}
+                  tick {c.tick} · init mgn ${fmtInt(c.margin_per_contract)} (
+                  {Math.round((c.margin_rate ?? (c.root === "GC" ? 0.05 : 0.1)) * 100)}% ·{" "}
+                  {Math.round(c.max_leverage ?? (c.root === "GC" ? 20 : 10))}:1)
                 </span>
               </>
             )}

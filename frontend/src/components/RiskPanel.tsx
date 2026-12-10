@@ -130,8 +130,10 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
     (c) => c.regime.state === "anxiety" || c.regime.state === "panic",
   );
 
+  const marginModel = engine.margin_model ?? "cfd";
+  const grossLev = portfolio.equity > 0 ? portfolio.gross_notional / portfolio.equity : 0;
   const grossCapMult =
-    portfolio.equity > 0 ? portfolio.gross_notional_cap / portfolio.equity : 20;
+    portfolio.equity > 0 ? portfolio.gross_notional_cap / portfolio.equity : marginModel === "cfd" ? 20 : 3;
   const grossRatio =
     portfolio.gross_notional_cap > 0 ? portfolio.gross_notional / portfolio.gross_notional_cap : 0;
   const tacCapUsd = portfolio.tactical_open_risk_cap * portfolio.equity;
@@ -171,7 +173,14 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
           </div>
           <div className="mgn-cell">
             <span className="mgn-lbl">
-              Init Margin {anyStressed ? <em className="mgn-stress">1.5×</em> : null}
+              Init Margin{" "}
+              {marginModel === "cfd" ? (
+                <em className="mgn-stress" title="Gold 20:1 (5%) · Other Commodities 10:1 (10%)">
+                  CFD
+                </em>
+              ) : anyStressed ? (
+                <em className="mgn-stress">1.5×</em>
+              ) : null}
             </span>
             <span className="num mgn-val">{fmtUsd(portfolio.initial_margin_used, 0)}</span>
             <span className="mgn-sub num muted">
@@ -199,7 +208,16 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
         <div className="mgn-bars">
           <div className="mgn-bar-item">
             <div className="mgn-bar-head num">
-              <span className="muted">Gross Notional / {grossCapMult.toFixed(1)}× Cap</span>
+              <span
+                className="muted"
+                title={
+                  marginModel === "cfd"
+                    ? "CFD leverage schedule: Gold 20:1 (5% margin) · Other Commodities 10:1 (10% margin)"
+                    : "Portfolio gross notional limit"
+                }
+              >
+                Gross Notional / {grossCapMult.toFixed(1)}× Cap ({grossLev.toFixed(2)}× live)
+              </span>
               <span>
                 <Flash value={portfolio.gross_notional} epsilon={0.5}>
                   {fmtUsd(portfolio.gross_notional, 0)}

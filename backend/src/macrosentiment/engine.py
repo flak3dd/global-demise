@@ -557,6 +557,8 @@ class Engine:
             min_commission=self.settings.min_commission,
             min_edge_ratio=self.settings.edge_cost_min_ratio,
             gate_enabled=self.settings.edge_cost_gate_enabled,
+            margin_model=self.settings.margin_model,
+            cfd_dated=self.settings.cfd_dated,
         )
 
     def _check_upcoming_roll_alert(self, slot: _CommoditySlot, ts: datetime) -> None:
@@ -1127,13 +1129,14 @@ class Engine:
             lot_step=self.lot_step,
         )
 
-        # Enforce gross notional leverage cap: CFD tier caps (20x Gold / 10x others) or §7.2 3x CME cap
+        # Enforce gross notional leverage cap: risk-driven CFD portfolio cap (default 5x, decoupled from 20:1
+        # broker margin floor) or §7.2 3x CME cap, plus an internal CFD MCO buffer (equity / margin >= 2.0x).
         other_notional = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
         if self.settings.margin_model == "cfd":
-            port_cap_x = max_gross_leverage("cfd")
-            root_cap_x = spec.cfd_max_leverage
+            port_cap_x = max_gross_leverage("cfd", self.settings.cfd_max_portfolio_leverage)
+            root_cap_x = min(spec.cfd_max_leverage, port_cap_x)
             max_notional_rem = max(0.0, min(port_cap_x * equity - other_notional, root_cap_x * equity))
-            cap_label = f"{int(root_cap_x)}x"
+            cap_label = f"{port_cap_x:g}x"
         else:
             max_notional_rem = max(0.0, 3.0 * equity - other_notional)
             cap_label = "3x"
@@ -1141,6 +1144,26 @@ class Engine:
             cap_n = self.broker.quantize(max_notional_rem / (px * pv))
             whole = cap_n if whole > 0 else -cap_n
             binding = f"gross_notional_{cap_label}_cap"
+
+        if self.settings.margin_model == "cfd" and whole != 0 and mpc > 0.0 and self.settings.cfd_min_mco_buffer > 1.0:
+            max_port_margin = equity / self.settings.cfd_min_mco_buffer
+            other_margin = sum(
+                abs(p.qty)
+                * stressed_margin(
+                    SPECS[p.root],
+                    regimes.get(p.root, Regime.CALM),
+                    self.settings.prefer_micro,
+                    price=p.mark_price,
+                    margin_model="cfd",
+                )
+                for p in self.broker.positions.values()
+                if p.root != root
+            )
+            rem_mco_margin = max(0.0, max_port_margin - other_margin)
+            if abs(whole) * mpc > rem_mco_margin:
+                cap_n = self.broker.quantize(rem_mco_margin / mpc)
+                whole = cap_n if whole > 0 else -cap_n
+                binding = "cfd_mco_buffer_cap"
 
         # Enforce §7.2 sector (<=40%) and single-commodity (<=20%) caps on book risk. A position's risk is its
         # dollar loss to the disaster stop (|qty| x k_stop x ATR_1d x PV); the caps are shares of the book's risk
@@ -2047,6 +2070,9 @@ class Engine:
                     min_commission=self.settings.min_commission,
                     min_edge_ratio=self.settings.edge_cost_min_ratio,
                     gate_enabled=self.settings.edge_cost_gate_enabled,
+                    margin_model=self.settings.margin_model,
+                    cfd_dated=self.settings.cfd_dated,
+                    horizon_days=max(1.0, cand.horizon.total_seconds() / 86_400.0),
                 )
                 if tac_ec.suppressed:
                     slot.edge_suppressed_count += 1
@@ -3194,6 +3220,16 @@ class Engine:
                 point_value=pv,
                 tick=spec.tick,
                 margin_per_contract=round(mpc, 2),
+                margin_rate=(
+                    spec.cfd_margin_rate
+                    if self.settings.margin_model == "cfd"
+                    else (round(mpc / (ref_mpc_px * pv), 4) if ref_mpc_px and pv else 0.10)
+                ),
+                max_leverage=(
+                    spec.cfd_max_leverage
+                    if self.settings.margin_model == "cfd"
+                    else (round((ref_mpc_px * pv) / mpc, 2) if ref_mpc_px and pv and mpc > 0 else 3.0)
+                ),
                 close=round(live_px, 4) if has_px else 0.0,
                 panama_close=round(live_panama, 4) if has_px else 0.0,
                 change_pct=round(chg_pct, 3),
@@ -3381,6 +3417,7 @@ class Engine:
                     if self.ledgers.active_canary_sleeve() is not None
                     else None
                 ),
+                margin_model=self.settings.margin_model,
             ),
             commodities=comm_snaps,
             world=self._world_summary(),
@@ -3412,7 +3449,9 @@ class Engine:
                 realized_pnl=round(self.broker.cash - self.broker.starting_equity, 2),
                 unrealized_pnl=round(unreal, 2),
                 gross_notional=round(self.broker.gross_notional(), 2),
-                gross_notional_cap=round(max_gross_leverage(self.settings.margin_model) * eq, 2),
+                gross_notional_cap=round(
+                    max_gross_leverage(self.settings.margin_model, self.settings.cfd_max_portfolio_leverage) * eq, 2
+                ),
                 initial_margin_used=round(self.broker.initial_margin_used(regimes), 2),
                 tactical_reserve=round(self.broker.tactical_reserve_usd(), 2),
                 margin_free_book=round(self.broker.margin_free_for_book(regimes), 2),

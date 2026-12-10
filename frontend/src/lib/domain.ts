@@ -35,7 +35,7 @@ export const REGIME_COLOR: Record<RegimeName, string> = {
 /** Operator meaning of each per-commodity regime (Spec v3.2 §4–§5). */
 export const REGIME_BLURB: Record<RegimeName, string> = {
   calm: "Normal volatility and curve structure — trading at 100% target position size.",
-  anxiety: "Volatility or option skew is elevated — position size scaled to 65% with 1.5× margin buffer.",
+  anxiety: "Volatility or option skew is elevated — position size scaled down (Anxiety regime).",
   panic: "Sharp market stress — new entries restricted unless rebound rules confirm.",
   euphoria: "Crowded positioning and stretched price — open longs trimmed in 10% steps.",
 };
@@ -264,6 +264,8 @@ export function humanizeBindingCap(raw: string, activeTrading: boolean, fraction
   }
   if (k.includes("stop") || k.includes("risk")) return "Sized by stop-loss risk budget";
   if (k.includes("margin")) return "Capped by available margin";
+  if (k.includes("20x")) return "Capped by 20× Gold leverage limit";
+  if (k.includes("10x")) return "Capped by 10× commodity leverage limit";
   if (k.includes("notional")) return "Capped by portfolio exposure limit";
   if (k.includes("vol")) return "Scaled by market volatility";
   if (k.includes("breaker") || k.includes("halt") || k.includes("lock")) return "Paused by circuit breaker";

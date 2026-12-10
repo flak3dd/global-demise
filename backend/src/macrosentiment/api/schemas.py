@@ -52,6 +52,7 @@ class EngineView(BaseModel):
     live_config_locked: bool = False
     shadow_sleeves: list[dict[str, Any]] = Field(default_factory=list)
     active_canary: dict[str, Any] | None = None
+    margin_model: str = "cfd"
 
 
 class RegimeDetailView(BaseModel):
@@ -92,6 +93,11 @@ class EdgeCostView(BaseModel):
     clears_friction: bool
     suppressed: bool
     reason: str = ""
+    margin_model: str = "cme"
+    spread_usd: float = 0.0
+    spread_ticks: float = 0.0
+    financing_usd: float = 0.0
+    financing_ticks: float = 0.0
 
 
 class CommoditySnapshot(BaseModel):
@@ -115,6 +121,8 @@ class CommoditySnapshot(BaseModel):
     point_value: float
     tick: float
     margin_per_contract: float
+    margin_rate: float = 0.10
+    max_leverage: float = 10.0
 
     close: float
     panama_close: float

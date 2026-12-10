@@ -277,7 +277,11 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
                 </div>
                 <div className="min-eq-detail num">
                   Panic 0.35× Floor: <b>{fmtUsd(c.book_min_equity, 0)}</b> · Calm 1.0×:{" "}
-                  <b>{fmtUsd(calmFloorEq, 0)}</b> · Mgn <b>${fmtInt(c.margin_per_contract)}</b>
+                  <b>{fmtUsd(calmFloorEq, 0)}</b> · Mgn <b>${fmtInt(c.margin_per_contract)}</b>{" "}
+                  <span className="muted">
+                    ({Math.round((c.margin_rate ?? (c.root === "GC" ? 0.05 : 0.1)) * 100)}% ·{" "}
+                    {Math.round(c.max_leverage ?? (c.root === "GC" ? 20 : 10))}:1)
+                  </span>
                 </div>
               </div>
 

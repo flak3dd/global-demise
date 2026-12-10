@@ -22,10 +22,24 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def max_gross_leverage(margin_model: str = "cfd") -> float:
-    """Portfolio gross-notional leverage ceiling (20x in CFD mode matching Gold 20:1, else 3x CME)."""
+# Hard risk-driven portfolio gross-notional ceiling in CFD mode (decoupled from Gold's 20:1 broker margin floor).
+DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP: float = 5.0
+# Internal Margin Close-Out (MCO) buffer: keep equity / initial_margin >= 2.0x (4x above the 50% statutory stop-out).
+DEFAULT_CFD_MIN_MCO_BUFFER: float = 2.0
+
+
+def max_gross_leverage(
+    margin_model: str = "cfd", cfd_portfolio_cap: float = DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP
+) -> float:
+    """Portfolio gross-notional leverage ceiling.
+
+    Decouples broker regulatory margin floors (20:1 Gold / 10:1 others) from the portfolio leverage limit:
+    ``"cfd"`` caps portfolio gross notional at ``cfd_portfolio_cap`` (default 5.0x, never above broker max),
+    while ``"cme"`` retains the §7.2 3.0x CME ceiling.
+    """
     if margin_model == "cfd":
-        return max(s.cfd_max_leverage for s in SPECS.values())
+        broker_max = max(s.cfd_max_leverage for s in SPECS.values())
+        return min(broker_max, max(1.0, float(cfd_portfolio_cap)))
     return 3.0
 
 
@@ -357,9 +371,13 @@ class Settings:
     profile: StrategyProfile = field(default_factory=lambda: STRATEGY_PROFILES["balanced"])
 
     # Margin / leverage model:
-    # - "cfd": Gold (GC) 20:1 / 5% initial margin; all other commodities 10:1 / 10% initial margin.
+    # - "cfd": Gold (GC) 5% initial margin, others 10%, with portfolio leverage decoupled to
+    #   ``cfd_max_portfolio_leverage`` (default 5.0x) and an internal ``cfd_min_mco_buffer`` (default 2.0x).
     # - "cme": fixed-USD CME schedule with 1.5x Anxiety/Panic stress and 3.0x gross notional cap.
     margin_model: str = "cfd"
+    cfd_max_portfolio_leverage: float = DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP
+    cfd_min_mco_buffer: float = DEFAULT_CFD_MIN_MCO_BUFFER
+    cfd_dated: bool = False  # True = dated futures CFDs (no daily swap markup); False = undated rolling CFDs
 
     # Pluggable execution adapter: "paper" | "ibkr" | "tradovate" | "rithmic"
     execution_adapter: str = "paper"
@@ -462,6 +480,11 @@ class Settings:
             margin_model=(
                 os.environ.get("MSA_MARGIN_MODEL", d.margin_model).strip().lower() or d.margin_model
             ),
+            cfd_max_portfolio_leverage=max(
+                1.0, float(os.environ.get("MSA_CFD_MAX_PORTFOLIO_LEVERAGE", d.cfd_max_portfolio_leverage))
+            ),
+            cfd_min_mco_buffer=max(1.0, float(os.environ.get("MSA_CFD_MIN_MCO_BUFFER", d.cfd_min_mco_buffer))),
+            cfd_dated=_env_bool("MSA_CFD_DATED", d.cfd_dated),
             fractional=False if exec_adapter != "paper" else _env_bool("MSA_FRACTIONAL", True),
             lot_step=float(os.environ.get("MSA_LOT_STEP", d.lot_step)),
             min_trade_notional=float(os.environ.get("MSA_MIN_TRADE_NOTIONAL", d.min_trade_notional)),
@@ -550,6 +573,9 @@ def effective_config(
         "edge_cost_min_ratio": settings.edge_cost_min_ratio,
         "anxiety_mult": settings.anxiety_mult,
         "margin_model": settings.margin_model,
+        "cfd_max_portfolio_leverage": settings.cfd_max_portfolio_leverage,
+        "cfd_min_mco_buffer": settings.cfd_min_mco_buffer,
+        "cfd_dated": settings.cfd_dated,
         "require_oos_gate_for_live": settings.require_oos_gate_for_live,
         "warmup_days": settings.warmup_days,
         "seed": settings.seed,

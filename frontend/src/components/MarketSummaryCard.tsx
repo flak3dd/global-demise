@@ -240,7 +240,9 @@ export function MarketSummaryCard({ view }: { view: ConsoleView }) {
             <div>
               <dt>Contract Spec</dt>
               <dd className="num">
-                ${fmtInt(c.point_value)}/pt · ${fmtInt(c.margin_per_contract)} mgn
+                ${fmtInt(c.point_value)}/pt · ${fmtInt(c.margin_per_contract)} mgn (
+                {Math.round((c.margin_rate ?? (c.root === "GC" ? 0.05 : 0.1)) * 100)}% ·{" "}
+                {Math.round(c.max_leverage ?? (c.root === "GC" ? 20 : 10))}:1)
               </dd>
             </div>
             <div>
