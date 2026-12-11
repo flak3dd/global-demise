@@ -222,6 +222,10 @@ class ExecutionAdapter(ABC):
     name: str = "base"
     is_live: bool = False
 
+    def check_realtime_data(self) -> tuple[bool, str]:
+        """Verify whether the broker session provides live real-time (not 15-min delayed) exchange data."""
+        return False, "realtime_data_unverified"
+
     @abstractmethod
     def connect(self) -> None:
         """Establish session / authenticate with the broker."""
@@ -453,6 +457,37 @@ class IBKRAdapter(ExecutionAdapter):
         self.port = port
         self._transport = transport or _default_transport("IBKRAdapter")
         self._connected = False
+
+    def check_realtime_data(self) -> tuple[bool, str]:
+        """Verify IBKR session delivers live real-time CME data (marketDataType == 1, not 15-min delayed)."""
+        if not self._connected:
+            return False, "ibkr_not_connected"
+        try:
+            res = self._transport(
+                "GET",
+                "/iserver/marketdata/snapshot",
+                {"account_id": self.account_id, "fields": "marketDataType,realtime,delayed"},
+            )
+        except Exception as exc:  # noqa: BLE001
+            return False, f"ibkr_marketdata_check_failed({exc.__class__.__name__})"
+        if isinstance(res, list):
+            res = res[0] if res and isinstance(res[0], dict) else {}
+        if not isinstance(res, dict):
+            return False, "ibkr_marketdata_invalid_response"
+        if res.get("delayed") is True:
+            return False, "ibkr_delayed_15m_data_subscription_missing"
+        mdt = res.get("marketDataType", res.get("market_data_type"))
+        if mdt is not None:
+            try:
+                code = int(mdt)
+            except (TypeError, ValueError):
+                return False, f"ibkr_unknown_market_data_type({mdt!r})"
+            if code == 1:
+                return True, "ibkr_realtime_live_type_1"
+            return False, f"ibkr_non_realtime_market_data_type({code})"
+        if res.get("realtime") is True:
+            return True, "ibkr_realtime_live"
+        return False, "ibkr_realtime_unconfirmed"
 
     def connect(self) -> None:
         self._transport("POST", "/iserver/auth/status", {"account_id": self.account_id, "mode": self.mode})
@@ -937,6 +972,9 @@ class PaperExecutionAdapter(ExecutionAdapter):
     def __init__(self, broker: Any) -> None:
         self.broker = broker
         self._connected = True
+
+    def check_realtime_data(self) -> tuple[bool, str]:
+        return bool(self._connected), "internal_paper_broker"
 
     def connect(self) -> None:
         self._connected = True

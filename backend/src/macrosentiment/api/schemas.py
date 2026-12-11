@@ -788,6 +788,49 @@ class SleeveRetireRequest(BaseModel):
     reason: str = Field(default="operator_retire", max_length=200)
 
 
+class BurnInStartRequest(BaseModel):
+    operator: str = Field(min_length=1, max_length=80)
+    sandbox: str = Field(default="ibkr_paper", max_length=60)
+    target_sessions: int = Field(default=20, ge=1, le=100)
+    min_passed_sessions: int = Field(default=18, ge=1, le=100)
+    max_excused_sessions: int = Field(default=2, ge=0, le=20)
+    max_halts: int = Field(default=3, ge=1, le=10)
+    slippage_tolerance_mult: float = Field(default=1.5, ge=1.0, le=5.0)
+    kill_switch_max_ms: float = Field(default=2_000.0, ge=100.0, le=30_000.0)
+    kill_drill_every_n_sessions: int = Field(default=5, ge=1, le=20)
+    ack_latency_p95_max_ms: float = Field(default=500.0, ge=50.0, le=10_000.0)
+    require_realtime_data: bool = True
+
+
+class BurnInPreMarketRequest(BaseModel):
+    session_date: str = Field(min_length=10, max_length=10)
+    broker_connected: bool | None = None
+    data_realtime: bool | None = None
+    feed_age_min: float | None = Field(default=None, ge=0.0)
+    clock_skew_ms: float | None = None
+
+
+class BurnInCloseSessionRequest(BaseModel):
+    session_date: str = Field(min_length=10, max_length=10)
+    since_iso: str | None = None
+    kill_drill_latency_ms: float | None = Field(default=None, ge=0.0)
+    kill_drill_flat_verified: bool = True
+    excused_reason: str | None = Field(default=None, max_length=200)
+    reconciliation_runs: int | None = Field(default=None, ge=0)
+    reconciliation_hard_breaches: int | None = Field(default=None, ge=0)
+    restart_order_state_losses: int = Field(default=0, ge=0)
+
+
+class BurnInResolveHaltRequest(BaseModel):
+    root_cause: str = Field(min_length=20, max_length=1000)
+    fixed_by: str = Field(min_length=1, max_length=80)
+
+
+class BurnInReportRequest(BaseModel):
+    signer: str = Field(min_length=1, max_length=80)
+    out_path: str | None = Field(default=None, max_length=260)
+
+
 class ActionResult(BaseModel):
     ok: bool = True
     message: str = ""

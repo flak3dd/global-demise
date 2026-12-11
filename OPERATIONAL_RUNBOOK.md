@@ -150,9 +150,59 @@ Implemented in [staged_pilot.py](file:///Users/adminuser/global-demise/backend/s
 | **2** | `STAGE_2_LIMITED_LIVE` | `\$100,000` | `2` | `6` | `CL`, `GC`, `SI`, `HG` | `2.0x` | `1.5%` | `6.0%` | `18%` / `35%` | **Signed `StageReviewApproval` JSON** |
 | **3** | `STAGE_3_PRODUCTION` | Uncapped | Uncapped | Uncapped | All 8 roots | `3.0x` | `2.0%` | `10.0%` | `20%` / `40%` | **Signed `StageReviewApproval` JSON** |
 
+- **Stage 1 Explicit Purpose (`INFRASTRUCTURE_ONLY`):** Stage 0 and Stage 1 (`CL`/`GC`, `1` lot/root, `2` total lots) are **strictly broker-infrastructure and control-plane validation stages** — NOT strategy-performance or diversification tests. Because a 2-lot total cap cannot simultaneously hold `CL`, `GC`, and `HG` (`MHG`) at `1` lot/root, adding `MHG` is explicitly deferred until Stage 2 or a reviewed revision of the lot cap and risk budget via signed `StageReviewApproval`.
 - **Fail-Safe Enforcement:** Requesting `MSA_LIVE_PILOT_STAGE=2` or `3` without a valid `MSA_STAGE_APPROVAL_PATH` (`data/stage_approval.json` containing `max_stage_approved`, `reviewer`, `review_date`, `evidence_hash`) is **automatically clamped down to Stage 1**.
 - **Stage 1 Minimum Lot Note:** Because Stage 1 enforces strict `15%` single-name risk on `\$25,000` effective equity (`0.5%` per-trade risk × 4-ATR stops), elevated-volatility regimes will intentionally round `MCL`/`MGC` to `0` contracts rather than violating the hard risk ceiling. Never override `min_lot_frac` to force a trade past hard stop-risk or concentration caps.
 - **Shadow-to-Live Parity Review (`GET /api/parity`):** Before promoting Stage 0 -> Stage 1 or Stage 1 -> Stage 2, every order with `divergence_tags != []` (`qty_divergence`, `slippage_divergence`, `fee_divergence`, `partial_fill`, `broker_rejected`, `uncertain_disconnect`) must be investigated and documented in the promotion review packet.
+
+### 7.1 20-Session IBKR Paper Shadow Burn-In Protocol (`core/burnin.py`)
+
+Primary sandbox: **IBKR Paper Trading** (fallback for Stage 2+: **Rithmic Paper via FCM**). **Non-negotiable prerequisite:** Active paid non-professional CME/CBOT/COMEX/NYMEX Level 1 market-data subscription (`IBKRAdapter.check_realtime_data()` verifies `marketDataType == 1`; delayed 15-minute data automatically fails the pre-market gate).
+
+#### Frozen Pre-Run Acceptance Thresholds (Hashed Before Session 1)
+
+| Metric | Acceptance Threshold | Breach Consequence |
+| :--- | :--- | :--- |
+| **Sessions Completed** | `20` passed (or `>= 18` passed + `<= 2` excused) | Extend or re-run |
+| **Reconciliation Hard Breaches** | `0` per session across all 20 sessions | Hard breach -> halt engine + RCA; session does not count |
+| **Slippage Divergence** | Broker adverse slippage `<= 1.5x` modelled (floored at `1.0` tick) | Log + investigate; `3` consecutive orders = hard breach + halt |
+| **Weekly Kill-Switch Drill** | Total cancel-to-flatten latency `< 2,000 ms` + verified flat (every `5` sessions) | Hard breach -> halt + fix + re-run drill |
+| **Ack Latency p95** | `< 500 ms` | Soft warning (logged & trended) |
+| **Fill-Quantity Divergence** | `0` per order | Hard breach + halt |
+| **Drop-Copy Audit Chain** | `100%` SHA-256 chain verified | Hard breach + halt |
+| **Crash-Restart Order Loss** | `0` order-state losses | Hard breach + halt |
+| **Max Halts per Run** | `< 3` halts (`3` halts = **burn-in FAIL**) | Must restart from Session 1 with a new `run_id` |
+
+#### Operational Commands (API & CLI)
+```bash
+# 1. Freeze acceptance thresholds before Session 1 (API or CLI)
+curl -sf -X POST -H "X-API-Key: $(cat /etc/macrosentiment/api.token)" \
+  -H "Content-Type: application/json" \
+  -d '{"operator":"ops_lead","sandbox":"ibkr_paper"}' \
+  http://127.0.0.1:8000/api/burnin/start
+
+# 2. Daily pre-market check (auto-verifies IBKR realtime data, feed age, clock skew, audit chain & security)
+curl -sf -X POST -H "X-API-Key: $(cat /etc/macrosentiment/api.token)" \
+  -H "Content-Type: application/json" \
+  -d '{"session_date":"2026-12-14"}' \
+  http://127.0.0.1:8000/api/burnin/premarket
+
+# 3. Post-session scoring (auto-extracts parity & reconciliation evidence from running engine)
+curl -sf -X POST -H "X-API-Key: $(cat /etc/macrosentiment/api.token)" \
+  -H "Content-Type: application/json" \
+  -d '{"session_date":"2026-12-14","kill_drill_latency_ms":640.0,"kill_drill_flat_verified":true}' \
+  http://127.0.0.1:8000/api/burnin/close-session
+
+# 4. Generate canonical SHA-256 / HMAC-signed final report (appended to immutable audit_log)
+MSA_BURNIN_SIGNING_KEY="$(cat /etc/macrosentiment/burnin.key)" \
+  curl -sf -X POST -H "X-API-Key: $(cat /etc/macrosentiment/api.token)" \
+  -H "Content-Type: application/json" \
+  -d '{"signer":"risk_officer","out_path":"data/burnin_final_report.json"}' \
+  http://127.0.0.1:8000/api/burnin/report
+
+# Offline / standalone CLI equivalent:
+cd backend && uv run python -m macrosentiment.core.burnin status
+```
 
 ---
 

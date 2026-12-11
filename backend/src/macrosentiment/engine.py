@@ -86,6 +86,13 @@ from macrosentiment.config import (
     uniform_profile_weights,
     weighted_profile,
 )
+from macrosentiment.core.burnin import (
+    BurnInLedger,
+    BurnInThresholds,
+    PreMarketCheck,
+    SessionEvidence,
+    evidence_from_engine,
+)
 from macrosentiment.core.capital_tier import CapitalTierPlan, RootCandidate, optimize_capital_tiers
 from macrosentiment.core.commodity import (
     SPECS,
@@ -384,6 +391,7 @@ class Engine:
             max_orders_per_min=settings.max_orders_per_min,
         )
         self.parity = ParityTracker()
+        self.burnin = BurnInLedger(self.store)
         self.last_clock_sync: ClockSyncStatus | None = None
         self.security_findings: list[str] = audit_runtime_security(
             host=settings.host,
@@ -2892,7 +2900,199 @@ class Engine:
                 if self.order_router.last_kill_report is not None
                 else None
             ),
+            "burnin": self.burnin.summary(),
         }
+
+    def burnin_status(self) -> dict[str, Any]:
+        """Current 20-session broker-sandbox shadow burn-in status and frozen thresholds."""
+        out = self.burnin.summary()
+        out["pilot_stage"] = self.pilot_limits.stage
+        out["pilot_name"] = self.pilot_limits.name
+        out["pilot_purpose"] = self.pilot_limits.purpose
+        if self.burnin.status != "NOT_STARTED":
+            out["thresholds"] = self.burnin.state.get("thresholds")
+            out["sessions"] = list(self.burnin.state.get("sessions", []))
+            out["halts"] = list(self.burnin.state.get("halts", []))
+        return out
+
+    def burnin_start(self, *, operator: str, thresholds: BurnInThresholds | None = None) -> dict[str, Any]:
+        """Freeze acceptance thresholds before session 1 and open a new burn-in run."""
+        try:
+            res = self.burnin.start(
+                operator=operator,
+                thresholds=thresholds,
+                stage_purpose=self.pilot_limits.purpose,
+            )
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+        ts = self.market_time or datetime.now(UTC)
+        self._emit_event(
+            ts,
+            "burnin_start",
+            "info",
+            f"Burn-in run {res['run_id']} started by {operator} ({res['sandbox']}, target={res['sessions_target']})",
+            res,
+        )
+        return res
+
+    def burnin_premarket(
+        self,
+        *,
+        session_date: str,
+        broker_connected: bool | None = None,
+        data_realtime: bool | None = None,
+        feed_age_min: float | None = None,
+        clock_skew_ms: float | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate & persist the pre-market checklist before a burn-in session starts."""
+        adapter_conn = getattr(self.execution_adapter, "_connected", False)
+        connected = bool(adapter_conn) if broker_connected is None else bool(broker_connected)
+        rt_detail = "operator_override"
+        if data_realtime is None:
+            rt_ok, rt_detail = self.execution_adapter.check_realtime_data()
+        else:
+            rt_ok = bool(data_realtime)
+
+        age_min = feed_age_min
+        if age_min is None:
+            now_utc = datetime.now(UTC)
+            ages = [
+                max(0.0, (now_utc - s.last_bar.ts).total_seconds() / 60.0)
+                for s in self.slots.values()
+                if s.spec.root in self.active_roots and s.last_bar is not None
+            ]
+            age_min = max(ages) if ages else None
+
+        skew_ms = clock_skew_ms
+        if skew_ms is None and self.last_clock_sync is not None:
+            skew_ms = self.last_clock_sync.skew_ms
+
+        chain_ok, _, _ = self.store.verify_audit_chain()
+        chk = PreMarketCheck(
+            broker_connected=connected,
+            data_realtime=rt_ok,
+            feed_age_min=age_min,
+            clock_skew_ms=skew_ms,
+            audit_chain_ok=chain_ok,
+            uncertain_orders=self.order_router.has_uncertain_orders,
+            security_findings=tuple(self.security_findings),
+        )
+        try:
+            fails = self.burnin.record_premarket(session_date, chk)
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+        return {
+            "ok": not fails,
+            "session_date": session_date,
+            "realtime_detail": rt_detail,
+            "fails": fails,
+            "check": asdict(chk),
+        }
+
+    def burnin_close_session(
+        self,
+        *,
+        session_date: str,
+        since_iso: str | None = None,
+        kill_drill_latency_ms: float | None = None,
+        kill_drill_flat_verified: bool = True,
+        excused_reason: str | None = None,
+        reconciliation_runs: int | None = None,
+        reconciliation_hard_breaches: int | None = None,
+        restart_order_state_losses: int = 0,
+    ) -> dict[str, Any]:
+        """Score a burn-in session from live engine evidence; hard breaches halt the engine."""
+        if reconciliation_runs is not None or reconciliation_hard_breaches is not None:
+            chain_ok, _, _ = self.store.verify_audit_chain()
+            base_ev = evidence_from_engine(
+                self,
+                session_date=session_date,
+                since_iso=since_iso or f"{session_date}T00:00:00+00:00",
+                kill_drill_latency_ms=kill_drill_latency_ms,
+                kill_drill_flat_verified=kill_drill_flat_verified,
+                excused_reason=excused_reason,
+            )
+            ev = SessionEvidence(
+                session_date=session_date,
+                reconciliation_runs=(
+                    reconciliation_runs if reconciliation_runs is not None else base_ev.reconciliation_runs
+                ),
+                reconciliation_hard_breaches=(
+                    reconciliation_hard_breaches
+                    if reconciliation_hard_breaches is not None
+                    else base_ev.reconciliation_hard_breaches
+                ),
+                orders=base_ev.orders,
+                kill_drill_latency_ms=kill_drill_latency_ms,
+                kill_drill_flat_verified=kill_drill_flat_verified,
+                audit_chain_ok=chain_ok,
+                restart_order_state_losses=restart_order_state_losses,
+                excused_reason=excused_reason,
+            )
+        else:
+            ev = evidence_from_engine(
+                self,
+                session_date=session_date,
+                since_iso=since_iso or f"{session_date}T00:00:00+00:00",
+                kill_drill_latency_ms=kill_drill_latency_ms,
+                kill_drill_flat_verified=kill_drill_flat_verified,
+                excused_reason=excused_reason,
+            )
+            if restart_order_state_losses > 0:
+                ev = SessionEvidence(
+                    session_date=ev.session_date,
+                    reconciliation_runs=ev.reconciliation_runs,
+                    reconciliation_hard_breaches=ev.reconciliation_hard_breaches,
+                    orders=ev.orders,
+                    kill_drill_latency_ms=ev.kill_drill_latency_ms,
+                    kill_drill_flat_verified=ev.kill_drill_flat_verified,
+                    audit_chain_ok=ev.audit_chain_ok,
+                    restart_order_state_losses=restart_order_state_losses,
+                    excused_reason=ev.excused_reason,
+                )
+        try:
+            verdict = self.burnin.close_session(ev)
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+        if verdict.status == "HARD_BREACH":
+            ts = self.market_time or datetime.now(UTC)
+            self.breaker.state = BreakerState.HALTED
+            if self.status == "running":
+                self.status = "paused"
+            self._emit_event(
+                ts,
+                "burnin_hard_breach",
+                "error",
+                f"Burn-in session {session_date} HARD BREACH ({', '.join(verdict.hard_breaches)}); engine halted.",
+                asdict(verdict),
+            )
+        return {"verdict": asdict(verdict), "summary": self.burnin.summary()}
+
+    def burnin_resolve_halt(self, *, root_cause: str, fixed_by: str) -> dict[str, Any]:
+        """Record written root-cause analysis (>= 20 chars) to resume after a non-terminal burn-in halt."""
+        try:
+            return self.burnin.resolve_halt(root_cause=root_cause, fixed_by=fixed_by)
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+
+    def burnin_final_report(
+        self,
+        *,
+        signer: str,
+        signing_key: bytes | None = None,
+        out_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """Generate canonical SHA-256 / HMAC-signed final burn-in report and append to immutable audit_log."""
+        try:
+            rep = self.burnin.final_report(signer=signer, signing_key=signing_key)
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+        if out_path is not None:
+            import json as _json
+
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(_json.dumps(rep, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return rep
 
     def kill(self) -> KillSwitchLatencyReport:
         ts = self.market_time or datetime.now(UTC)

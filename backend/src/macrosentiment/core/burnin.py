@@ -272,7 +272,10 @@ class BurnInLedger:
             "sessions_since_kill_drill": 0,
         }
         self._save()
-        self._audit("burnin_start", {k: self.state[k] for k in ("run_id", "operator", "thresholds", "thresholds_digest")})
+        self._audit(
+            "burnin_start",
+            {k: self.state[k] for k in ("run_id", "operator", "thresholds", "thresholds_digest")},
+        )
         return self.summary()
 
     def record_premarket(self, session_date: str, check: PreMarketCheck) -> list[str]:
@@ -460,3 +463,146 @@ def evidence_from_engine(
         audit_chain_ok=chain_ok,
         excused_reason=excused_reason,
     )
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    """Operator CLI for the 20-session IBKR Paper shadow burn-in protocol."""
+    import argparse
+    import os
+    from pathlib import Path
+
+    from macrosentiment.core.staged_pilot import PILOT_STAGES
+    from macrosentiment.store import Store
+
+    repo_root = Path(__file__).resolve().parents[4]
+    ap = argparse.ArgumentParser(description="MacroSentiment α v3.2 — 20-session IBKR Paper shadow burn-in CLI")
+    ap.add_argument(
+        "--db",
+        type=Path,
+        default=repo_root / "data" / "macrosentiment_v32.sqlite3",
+        help="Engine SQLite database path (persists burn-in state & immutable audit_log)",
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show current burn-in run status and frozen thresholds")
+
+    p_start = sub.add_parser("start", help="Freeze acceptance thresholds and start a new 20-session burn-in run")
+    p_start.add_argument("--operator", required=True, help="Operator / reviewer identifier")
+    p_start.add_argument("--sandbox", default="ibkr_paper", help="Sandbox label (default: ibkr_paper)")
+    p_start.add_argument("--target-sessions", type=int, default=20)
+    p_start.add_argument("--min-passed", type=int, default=18)
+    p_start.add_argument("--max-excused", type=int, default=2)
+    p_start.add_argument("--max-halts", type=int, default=3)
+    p_start.add_argument("--slippage-mult", type=float, default=1.5)
+    p_start.add_argument("--kill-max-ms", type=float, default=2_000.0)
+    p_start.add_argument("--kill-every", type=int, default=5)
+    p_start.add_argument("--ack-p95-ms", type=float, default=500.0)
+    p_start.add_argument("--stage", type=int, default=1, choices=(0, 1))
+
+    p_pre = sub.add_parser("premarket", help="Record pre-market connectivity, realtime data & audit checklist")
+    p_pre.add_argument("--session-date", required=True, help="Trading session date (YYYY-MM-DD)")
+    p_pre.add_argument("--broker-connected", action="store_true")
+    p_pre.add_argument("--data-realtime", action="store_true", help="Confirm paid CME L1 real-time data (not delayed)")
+    p_pre.add_argument("--feed-age-min", type=float, default=0.5)
+    p_pre.add_argument("--clock-skew-ms", type=float, default=25.0)
+    p_pre.add_argument("--uncertain-orders", action="store_true")
+    p_pre.add_argument("--security-finding", action="append", default=[])
+
+    p_close = sub.add_parser("close-session", help="Evaluate and record one burn-in session")
+    p_close.add_argument("--session-date", required=True, help="Trading session date (YYYY-MM-DD)")
+    p_close.add_argument("--recon-runs", type=int, default=1)
+    p_close.add_argument("--recon-breaches", type=int, default=0)
+    p_close.add_argument("--kill-drill-ms", type=float, default=None)
+    p_close.add_argument("--kill-flat-failed", action="store_true")
+    p_close.add_argument("--restart-losses", type=int, default=0)
+    p_close.add_argument("--excused-reason", default=None)
+    p_close.add_argument("--orders-json", type=Path, default=None, help="Optional JSON list of OrderParitySample dicts")
+
+    p_rca = sub.add_parser("resolve-halt", help="Record root-cause analysis (>=20 chars) to resume after a halt")
+    p_rca.add_argument("--root-cause", required=True)
+    p_rca.add_argument("--fixed-by", required=True)
+
+    p_rep = sub.add_parser("report", help="Generate SHA-256 / HMAC-signed final report and write to audit_log")
+    p_rep.add_argument("--signer", required=True)
+    p_rep.add_argument("--signing-key-env", default="MSA_BURNIN_SIGNING_KEY")
+    p_rep.add_argument("--out", type=Path, default=None, help="Optional path to write canonical JSON report")
+
+    args = ap.parse_args(argv)
+    store = Store(args.db)
+    try:
+        ledger = BurnInLedger(store)
+        if args.cmd == "status":
+            out = ledger.summary()
+            if ledger.status != "NOT_STARTED":
+                out["thresholds"] = ledger.state.get("thresholds")
+            print(json.dumps(out, indent=2))
+            return 0
+        if args.cmd == "start":
+            th = BurnInThresholds(
+                target_sessions=args.target_sessions,
+                min_passed_sessions=args.min_passed,
+                max_excused_sessions=args.max_excused,
+                max_halts=args.max_halts,
+                slippage_tolerance_mult=args.slippage_mult,
+                kill_switch_max_ms=args.kill_max_ms,
+                kill_drill_every_n_sessions=args.kill_every,
+                ack_latency_p95_max_ms=args.ack_p95_ms,
+                sandbox=args.sandbox,
+            )
+            res = ledger.start(operator=args.operator, thresholds=th, stage_purpose=PILOT_STAGES[args.stage].purpose)
+            print(json.dumps(res, indent=2))
+            return 0
+        if args.cmd == "premarket":
+            chain_ok, _, _ = store.verify_audit_chain()
+            chk = PreMarketCheck(
+                broker_connected=args.broker_connected,
+                data_realtime=args.data_realtime,
+                feed_age_min=args.feed_age_min,
+                clock_skew_ms=args.clock_skew_ms,
+                audit_chain_ok=chain_ok,
+                uncertain_orders=args.uncertain_orders,
+                security_findings=tuple(args.security_finding),
+            )
+            fails = ledger.record_premarket(args.session_date, chk)
+            print(json.dumps({"session_date": args.session_date, "ok": not fails, "fails": fails}, indent=2))
+            return 0 if not fails else 2
+        if args.cmd == "close-session":
+            chain_ok, _, _ = store.verify_audit_chain()
+            orders: list[OrderParitySample] = []
+            if args.orders_json is not None:
+                raw_orders = json.loads(args.orders_json.read_text(encoding="utf-8"))
+                orders = [OrderParitySample(**row) for row in raw_orders]
+            ev = SessionEvidence(
+                session_date=args.session_date,
+                reconciliation_runs=args.recon_runs,
+                reconciliation_hard_breaches=args.recon_breaches,
+                orders=tuple(orders),
+                kill_drill_latency_ms=args.kill_drill_ms,
+                kill_drill_flat_verified=not args.kill_flat_failed,
+                audit_chain_ok=chain_ok,
+                restart_order_state_losses=args.restart_losses,
+                excused_reason=args.excused_reason,
+            )
+            verdict = ledger.close_session(ev)
+            print(json.dumps({"verdict": asdict(verdict), "summary": ledger.summary()}, indent=2))
+            return 0 if verdict.status != "HARD_BREACH" else 3
+        if args.cmd == "resolve-halt":
+            res = ledger.resolve_halt(root_cause=args.root_cause, fixed_by=args.fixed_by)
+            print(json.dumps(res, indent=2))
+            return 0
+        if args.cmd == "report":
+            key_raw = os.environ.get(args.signing_key_env)
+            key = key_raw.encode("utf-8") if key_raw else None
+            rep = ledger.final_report(signer=args.signer, signing_key=key)
+            if args.out is not None:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps(rep, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(json.dumps(rep, indent=2))
+            return 0
+        return 1
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

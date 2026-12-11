@@ -23,6 +23,11 @@ from macrosentiment.api.schemas import (
     AlertTestRequest,
     BarPoint,
     BreakerResetRequest,
+    BurnInCloseSessionRequest,
+    BurnInPreMarketRequest,
+    BurnInReportRequest,
+    BurnInResolveHaltRequest,
+    BurnInStartRequest,
     CanaryApplyRequest,
     CanaryPromoteRequest,
     CanaryRollbackRequest,
@@ -201,6 +206,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     def pilot_info(eng: Engine = Depends(get_engine)) -> dict[str, object]:
         return eng.pilot_status()
 
+    @app.get("/api/burnin")
+    def burnin_info(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.burnin_status()
+
     @app.get("/api/reconcile")
     def get_reconciliation(eng: Engine = Depends(get_engine)) -> dict[str, object]:
         rep = eng.order_router.last_reconciliation
@@ -262,6 +271,75 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         return eng.alerts.history(limit=limit)
 
     guarded = [Depends(require_token), Depends(enforce_rate_limit)]
+
+    @app.post("/api/burnin/start", dependencies=guarded)
+    def burnin_start(req: BurnInStartRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        from macrosentiment.core.burnin import BurnInThresholds
+
+        th = BurnInThresholds(
+            target_sessions=req.target_sessions,
+            min_passed_sessions=req.min_passed_sessions,
+            max_excused_sessions=req.max_excused_sessions,
+            max_halts=req.max_halts,
+            slippage_tolerance_mult=req.slippage_tolerance_mult,
+            kill_switch_max_ms=req.kill_switch_max_ms,
+            kill_drill_every_n_sessions=req.kill_drill_every_n_sessions,
+            ack_latency_p95_max_ms=req.ack_latency_p95_max_ms,
+            require_realtime_data=req.require_realtime_data,
+            sandbox=req.sandbox,
+        )
+        try:
+            return {"ok": True, **eng.burnin_start(operator=req.operator, thresholds=th)}
+        except EngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/burnin/premarket", dependencies=guarded)
+    def burnin_premarket(req: BurnInPreMarketRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        try:
+            return eng.burnin_premarket(
+                session_date=req.session_date,
+                broker_connected=req.broker_connected,
+                data_realtime=req.data_realtime,
+                feed_age_min=req.feed_age_min,
+                clock_skew_ms=req.clock_skew_ms,
+            )
+        except EngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/burnin/close-session", dependencies=guarded)
+    def burnin_close_session(req: BurnInCloseSessionRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        try:
+            return eng.burnin_close_session(
+                session_date=req.session_date,
+                since_iso=req.since_iso,
+                kill_drill_latency_ms=req.kill_drill_latency_ms,
+                kill_drill_flat_verified=req.kill_drill_flat_verified,
+                excused_reason=req.excused_reason,
+                reconciliation_runs=req.reconciliation_runs,
+                reconciliation_hard_breaches=req.reconciliation_hard_breaches,
+                restart_order_state_losses=req.restart_order_state_losses,
+            )
+        except EngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/burnin/resolve-halt", dependencies=guarded)
+    def burnin_resolve_halt(req: BurnInResolveHaltRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        try:
+            return {"ok": True, **eng.burnin_resolve_halt(root_cause=req.root_cause, fixed_by=req.fixed_by)}
+        except EngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/burnin/report", dependencies=guarded)
+    def burnin_report(req: BurnInReportRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        import os
+
+        key_raw = os.environ.get("MSA_BURNIN_SIGNING_KEY")
+        key = key_raw.encode("utf-8") if key_raw else None
+        out_p = Path(req.out_path) if req.out_path else None
+        try:
+            return eng.burnin_final_report(signer=req.signer, signing_key=key, out_path=out_p)
+        except EngineError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
 
     @app.post("/api/reconcile", dependencies=guarded)
     def run_reconciliation(eng: Engine = Depends(get_engine)) -> dict[str, object]:

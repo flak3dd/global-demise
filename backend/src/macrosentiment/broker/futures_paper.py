@@ -191,12 +191,14 @@ class FuturesPaperBroker:
         min_trade_notional: float = 0.0,
         min_commission: float = 0.0,
         margin_model: str = "cfd",
+        roll_cost_mult: float = 1.0,
     ) -> None:
         # Fractional-contract mode (``lot_step`` set): quantities are multiples of ``lot_step``; fills below
         # ``min_trade_notional`` USD are skipped (exits to flat always go through); commission is the per-contract
         # fee × |qty| with a ``min_commission`` floor per fill. ``lot_step=None`` ⇒ whole lots, exactly as before.
         self.lot_step = lot_step
         self.margin_model = margin_model
+        self.roll_cost_mult = max(0.0, float(roll_cost_mult))
         self.min_trade_notional = min_trade_notional if lot_step else 0.0
         self.min_commission = min_commission if lot_step else 0.0
         self.dir_k_stop = dir_k_stop  # strategy profile: direction-book disaster stop in daily ATRs
@@ -507,12 +509,13 @@ class FuturesPaperBroker:
         from_contract = pos.contract
         qty = pos.qty
 
-        # Half-spread roll cost of 0.5 tick per leg + fees on both legs
-        leg_slip = 0.5 * spec.tick * (1.0 if qty < 0 else -1.0)
+        # Half-spread roll cost of 0.5 tick per leg + fees on both legs (scaled by roll_cost_mult for stress tests)
+        rc_mult = self.roll_cost_mult
+        leg_slip = 0.5 * spec.tick * rc_mult * (1.0 if qty < 0 else -1.0)
         near_exit = round_to_tick(near_price + leg_slip, spec.tick)
         far_entry = round_to_tick(far_price - leg_slip, spec.tick)
-        comm = 2.0 * self.commission(spec, qty)
-        spread_slip_usd = abs(qty) * spec.tick * pos.point_value
+        comm = 2.0 * self.commission(spec, qty) * rc_mult
+        spread_slip_usd = abs(qty) * spec.tick * rc_mult * pos.point_value
         gross_near = (near_exit - pos.entry_price) * qty * pos.point_value
         net_near = gross_near - comm
         self.cash += net_near

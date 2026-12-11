@@ -12,7 +12,14 @@ import argparse
 import json
 from pathlib import Path
 
-from macrosentiment.backtest.runner import BacktestConfig, run_sentinel_replay, run_stitched_backtest
+from macrosentiment.backtest.runner import (
+    BacktestConfig,
+    run_anxiety_decoupling_ablation,
+    run_sentinel_replay,
+    run_stitched_backtest,
+    run_stress_suite,
+    run_walk_forward_backtest,
+)
 from macrosentiment.backtest.stitched_data import (
     fetch_historical_stitched_universe,
     fetch_pit_cot_history,
@@ -47,6 +54,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--anxiety-mult", type=float, default=None, help="Override ANXIETY regime multiplier")
     ap.add_argument("--disable-h5", action="store_true", help="Disable H5 Carry (evaluate H6 Trend-Only)")
     ap.add_argument("--sweep-anxiety", action="store_true", help="Sweep ANXIETY cut (0.65, 0.85, 0.90, 0.95, 1.00)")
+    ap.add_argument("--walk-forward", action="store_true", help="Run >=5-fold purged walk-forward CV")
+    ap.add_argument("--folds", type=int, default=5, help="Number of purged walk-forward OOS folds (default: 5)")
+    ap.add_argument("--purge-days", type=int, default=5, help="Purge gap sessions before each test fold (default: 5)")
+    ap.add_argument(
+        "--ablate-anxiety",
+        action="store_true",
+        help="Research-only ablation: ANXIETY M_regime=1.0 (M_fear-only) vs 0.90 baseline (full + 5-fold CV)",
+    )
+    ap.add_argument(
+        "--stress-test",
+        action="store_true",
+        help="Run doubled (2x) roll-cost shock + 2020-style repeated negative-price bar stress suite",
+    )
+    ap.add_argument("--roll-cost-mult", type=float, default=1.0, help="Roll-cost multiplier (default: 1.0)")
     ap.add_argument("--sentinel-db", type=Path, default=_REPO_ROOT / "data" / "sentinel.sqlite3", help="Sentinel DB")
     ap.add_argument("--write-gate", action="store_true", help="Write OOS promotion gate verdict to data/oos_gate.json")
     ap.add_argument("--gate-path", type=Path, default=_REPO_ROOT / "data" / "oos_gate.json", help="OOS gate JSON path")
@@ -89,20 +110,96 @@ def main(argv: list[str] | None = None) -> int:
             cal_days=args.cal_days,
             anxiety_mult=anx,
             disable_hyps=disable,
+            roll_cost_mult=args.roll_cost_mult,
         )
         res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
         results.append(res)
-        g = res.oos_gate
-        gate_txt = "APPROVED" if (g and g.approved_for_live) else "BLOCKED"
+        gate_txt = res.gate_label or ("APPROVED" if (res.oos_gate and res.oos_gate.approved_for_live) else "BLOCKED")
         print(
             f"  {res.label:34s} | {res.oos_window} ({res.oos_days}d) "
             f"| Ret={res.total_ret_pct:+6.2f}% "
             f"(vsTB={res.vs_tbill_pct:+6.2f}%, FearAbl={res.fear_ablation_pct:+6.2f}%) "
             f"| ExSharpe={res.excess_sharpe_vs_tbill:+5.2f} (PSR={res.psr_gt_zero:.2f}) "
             f"| MaxDD={res.max_dd_pct:+6.2f}% "
-            f"| H5+H6={res.h56_excess_sharpe:+5.2f} H3={res.h3_excess_sharpe:+5.2f} ({res.h3_trades}t) "
+            f"| Gross={res.avg_gross_x:.2f}x/{res.max_gross_x:.2f}x "
+            f"| Cost=${res.total_cost_usd:.1f} ({res.total_cost_bps:.1f}bp) "
             f"| LiveGate={gate_txt}"
         )
+
+    base_cfg = BacktestConfig(
+        label=args.profile,
+        preset=args.profile,
+        sigma_target=args.sigma_target,
+        book_risk_frac=args.risk_frac,
+        starting_equity=args.equity,
+        fractional=not args.whole_lots,
+        margin_model=args.margin_model,
+        cal_days=args.cal_days,
+        anxiety_mult=args.anxiety_mult,
+        disable_hyps=disable,
+        roll_cost_mult=args.roll_cost_mult,
+    )
+
+    wf_result = None
+    if args.walk_forward:
+        wf_result = run_walk_forward_backtest(
+            bundle, base_cfg, n_folds=args.folds, purge_days=args.purge_days, dataset_label=meta.source
+        )
+        print(
+            f"\nPurged Walk-Forward CV ({wf_result.n_folds} folds, purge={wf_result.purge_days}d, "
+            f"total_oos={wf_result.total_oos_days}d):"
+        )
+        for f in wf_result.folds:
+            print(
+                f"  Fold {f.fold} | {f.oos_window} ({f.oos_days}d) "
+                f"| ExSharpe={f.excess_sharpe:+5.2f} (PSR={f.psr_gt_zero:.2f}) "
+                f"| vsTB={f.vs_tbill_pct:+5.2f}% | MaxDD={f.max_dd_pct:+5.2f}% "
+                f"| Exp={f.avg_gross_x:.2f}x/{f.max_gross_x:.2f}x "
+                f"| Cost=${f.total_cost_usd:.1f} ({f.total_cost_bps:.1f}bp, "
+                f"fees=${f.fees:.1f}, roll=${f.roll_costs:.1f}) "
+                f"| Fills={f.fills}"
+            )
+        print(
+            f"  Summary | Mean={wf_result.mean_excess_sharpe:+.3f} Median={wf_result.median_excess_sharpe:+.3f} "
+            f"Std={wf_result.std_excess_sharpe:.3f} "
+            f"Range=[{wf_result.min_excess_sharpe:+.2f}, {wf_result.max_excess_sharpe:+.2f}] "
+            f"| PosFolds={wf_result.positive_folds}/{wf_result.n_folds} "
+            f"| PooledExSh={wf_result.pooled_excess_sharpe:+.3f} (PSR={wf_result.pooled_psr_gt_zero:.3f}) "
+            f"| WorstDD={wf_result.worst_max_dd_pct:+.2f}%"
+        )
+
+    ablation_result = None
+    if args.ablate_anxiety:
+        ablation_result = run_anxiety_decoupling_ablation(
+            bundle, base_cfg, n_folds=args.folds, purge_days=args.purge_days, dataset_label=meta.source
+        )
+        print("\nANXIETY Decoupling Ablation (RESEARCH ONLY — M_regime=1.0 vs 0.90 baseline):")
+        for tag, r, wf in (
+            ("Baseline (0.90)", ablation_result.baseline_full, ablation_result.baseline_wf),
+            ("Decoupled (1.00)", ablation_result.decoupled_full, ablation_result.decoupled_wf),
+        ):
+            print(
+                f"  {tag:18s} | Full ExSh={r.excess_sharpe_vs_tbill:+.3f} (PSR={r.psr_gt_zero:.2f}) "
+                f"vsTB={r.vs_tbill_pct:+.2f}% MaxDD={r.max_dd_pct:+.2f}% "
+                f"Exp={r.avg_gross_x:.3f}x/{r.max_gross_x:.2f}x Fills={r.fills} Fees=${r.fees:.1f} "
+                f"| WF Mean={wf.mean_excess_sharpe:+.3f} Pooled={wf.pooled_excess_sharpe:+.3f} "
+                f"Pos={wf.positive_folds}/{wf.n_folds} WorstDD={wf.worst_max_dd_pct:+.2f}%"
+            )
+        print(f"  Deltas (1.00 - 0.90): {ablation_result.deltas}")
+
+    stress_result = None
+    if args.stress_test:
+        stress_result = run_stress_suite(bundle, base_cfg, roll_cost_mult=2.0, dataset_label=meta.source)
+        print("\nStress Suite (Doubled 2x Roll Costs + 2020-Style Repeated Negative-Price Bars):")
+        for sc in stress_result.scenarios:
+            print(
+                f"  {sc.name:30s} | Ret={sc.total_ret_pct:+6.2f}% (dPnL=${sc.pnl_delta_vs_baseline_usd:+9.2f}) "
+                f"| MaxDD={sc.max_dd_pct:+6.2f}% | Stops={sc.stop_exits} "
+                f"| Roll=${sc.roll_costs:.1f} | Brk={sc.final_breaker_state} "
+                f"(trips={sc.breaker_trips}, dStop={sc.daily_stops_triggered}) "
+                f"| NegBars={sc.negative_bars_processed} (nonzeroTgt={sc.nonzero_targets_during_negative}) "
+                f"| Finite={sc.all_outputs_finite}"
+            )
 
     sentinel_rows = []
     if args.sweep_anxiety and args.sentinel_db.is_file():
@@ -133,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "metadata": meta.__dict__,
             "results": [r.as_dict() for r in results],
+            "walk_forward": wf_result.as_dict() if wf_result is not None else None,
+            "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
+            "stress_suite": stress_result.as_dict() if stress_result is not None else None,
             "sentinel_replay": sentinel_rows,
         }
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
