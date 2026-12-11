@@ -2877,6 +2877,7 @@ class Engine:
             "execution_adapter": self.settings.execution_adapter,
             "is_live": self.execution_adapter.is_live,
             "requested_stage": self.settings.live_pilot_stage,
+            "stage_purpose": self.pilot_limits.purpose,
             "active_limits": self.pilot_limits.as_dict(),
             "stage_notes": list(self.pilot_notes),
             "approval": asdict(self.pilot_approval) if self.pilot_approval is not None else None,

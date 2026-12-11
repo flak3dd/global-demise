@@ -28,9 +28,33 @@ class PilotStageLimits:
     name_cap_frac: float  # Stricter than §7.2 20%
     sector_cap_frac: float  # Stricter than §7.2 40%
     allow_live_orders: bool
+    # What this stage is (and is NOT) designed to validate. Surfaced in /api/pilot, burn-in reports and docs so
+    # nobody can mistake an infrastructure test for evidence about strategy performance.
+    purpose: str = ""
+    validates: tuple[str, ...] = ()
+    does_not_validate: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+_INFRA_VALIDATES: tuple[str, ...] = (
+    "order_routing_and_order_states",
+    "partial_fill_reject_cancel_handling",
+    "crash_restart_recovery",
+    "position_cash_margin_fee_reconciliation",
+    "drop_copy_and_audit_integrity",
+    "kill_switch_latency_under_live_network",
+    "shadow_to_broker_parity",
+    "clock_feed_and_rate_limit_controls",
+)
+_INFRA_DOES_NOT_VALIDATE: tuple[str, ...] = (
+    "strategy_alpha_or_excess_sharpe",
+    "eight_commodity_diversification",
+    "H5_carry_vs_H6_trend_blend",
+    "copper_HG_edge_from_whole_lot_backtest",
+    "live_slippage_realism (paper fills are optimistic)",
+)
 
 
 PILOT_STAGES: dict[int, PilotStageLimits] = {
@@ -47,6 +71,9 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
         name_cap_frac=0.15,
         sector_cap_frac=0.30,
         allow_live_orders=False,  # Shadow parity only — zero live routing
+        purpose="INFRASTRUCTURE_ONLY: shadow parity against a broker paper account; no live orders",
+        validates=_INFRA_VALIDATES,
+        does_not_validate=_INFRA_DOES_NOT_VALIDATE,
     ),
     1: PilotStageLimits(
         stage=1,
@@ -61,6 +88,13 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
         name_cap_frac=0.15,  # 15% single-name risk (vs 20% research)
         sector_cap_frac=0.30,  # 30% sector risk (vs 40% research)
         allow_live_orders=True,
+        # CL/GC with a 2-lot total cap cannot also hold HG at 1 lot/root, and HG is the only root with positive
+        # whole-lot backtest P&L. Stage 1 is therefore deliberately an infrastructure test, NOT an alpha test.
+        # Adding MHG requires a reviewed change to the lot cap and risk limits (signed StageReviewApproval).
+        purpose="INFRASTRUCTURE_ONLY: validates the live order path and control plane on CL/GC micros; "
+        "not a strategy-performance or diversification test",
+        validates=_INFRA_VALIDATES,
+        does_not_validate=_INFRA_DOES_NOT_VALIDATE,
     ),
     2: PilotStageLimits(
         stage=2,
@@ -75,6 +109,7 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
         name_cap_frac=0.18,
         sector_cap_frac=0.35,
         allow_live_orders=True,
+        purpose="LIMITED_LIVE: first stage able to hold the metals/copper exposure; requires signed review",
     ),
     3: PilotStageLimits(
         stage=3,
@@ -89,6 +124,7 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
         name_cap_frac=0.20,
         sector_cap_frac=0.40,
         allow_live_orders=True,
+        purpose="PRODUCTION: full research limits; requires signed review",
     ),
 }
 
