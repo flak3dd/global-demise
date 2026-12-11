@@ -13,13 +13,15 @@ Replays stitched continuous roll-adjusted futures + PIT IV/COT through the exact
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import sqlite3
 import statistics
 import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
@@ -95,6 +97,7 @@ class BacktestResult:
     locked: bool
     regime_pct: dict[str, float] = field(default_factory=dict)
     pnl_by_root: dict[str, float] = field(default_factory=dict)
+    fills_by_root: dict[str, int] = field(default_factory=dict)
     pnl_by_sleeve: dict[str, float] = field(default_factory=dict)
     h56_excess_sharpe: float = 0.0
     h56_excess_return_pct: float = 0.0
@@ -149,6 +152,7 @@ class FoldResult:
     breaker_trips: int
     locked: bool
     pnl_by_root: dict[str, float] = field(default_factory=dict)
+    fills_by_root: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -184,6 +188,7 @@ class WalkForwardResult:
     total_cost_usd: float
     total_fills: int
     h5_carry_active: bool
+    h5_carry_active_pct: float = 0.0
     folds: list[FoldResult] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -501,6 +506,13 @@ def _run_window(
                     oos_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b
 
             sorted_days = sorted(oos_by_day)
+            archived_news = sorted(getattr(bundle, "archived_news", None) or (), key=lambda it: it.available_ts)
+            news_idx = 0
+            if sorted_days and archived_news:
+                first_oos_ts = min(b.ts for b in oos_by_day[sorted_days[0]].values())
+                pre_cutoff = first_oos_ts - timedelta(hours=18)
+                while news_idx < len(archived_news) and archived_news[news_idx].available_ts < pre_cutoff:
+                    news_idx += 1
             daily_eq: list[tuple[datetime, float]] = []
             h56_daily_ex: list[float] = []
             h3_daily_ex: list[float] = []
@@ -529,7 +541,29 @@ def _run_window(
                 day_slice = {r: [b] for r, b in oos_by_day[d_key].items()}
                 neg_roots_today = [r for r, bl in day_slice.items() if bl[0].close <= 0.0]
                 negative_bars_processed += len(neg_roots_today)
-                eng.step_bars(day_slice, broadcast=False, commit=False)
+                day_news = []
+                if news_idx < len(archived_news):
+                    min_bar_ts = min(b.ts for bl in day_slice.values() for b in bl)
+                    panama_px = {
+                        r: eng.slots[r].last_bar.panama_close
+                        for r in UNIVERSE_ORDER
+                        if eng.slots[r].last_bar is not None
+                    }
+                    while news_idx < len(archived_news) and archived_news[news_idx].available_ts <= min_bar_ts:
+                        it = archived_news[news_idx]
+                        news_idx += 1
+                        s_item, _ = eng.news_tracker.ingest(
+                            headline=it.headline,
+                            source=it.source,
+                            tier1=it.tier1,
+                            publish_ts=it.publish_ts,
+                            available_ts=it.available_ts,
+                            panama_prices=panama_px,
+                            url=it.url,
+                        )
+                        if s_item is not None and s_item.commodities:
+                            day_news.append(s_item)
+                eng.step_bars(day_slice, new_news=day_news, broadcast=False, commit=False)
 
                 for nr in neg_roots_today:
                     if abs(eng.slots[nr].target_contracts) > 1e-9:
@@ -602,8 +636,10 @@ def _run_window(
                 prev_brk = eng.breaker.state.value
 
             pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+            fills_by_root: dict[str, int] = {r: 0 for r in UNIVERSE_ORDER}
             for fl in eng.broker.fills:
                 pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl - fl.commission
+                fills_by_root[fl.root] = fills_by_root.get(fl.root, 0) + 1
             for pos in eng.broker.positions.values():
                 pnl_by_root[pos.root] = pnl_by_root.get(pos.root, 0.0) + pos.unrealized_pnl
             pnl_by_root = {r: round(v, 2) for r, v in sorted(pnl_by_root.items(), key=lambda kv: -kv[1])}
@@ -732,6 +768,7 @@ def _run_window(
                 locked=locked_final,
                 regime_pct=reg_pct,
                 pnl_by_root=pnl_by_root,
+                fills_by_root=fills_by_root,
                 pnl_by_sleeve=pnl_by_sleeve,
                 h56_excess_sharpe=round(h56_sharpe, 3),
                 h56_excess_return_pct=round(h56_ex_ret_pct, 2),
@@ -807,7 +844,7 @@ def run_walk_forward_backtest(
     fold_len = len(oos_dates) // n_folds
     folds: list[FoldResult] = []
     pooled_ex: list[float] = []
-    any_carry_active = False
+    carry_pcts: list[float] = []
 
     for k in range(n_folds):
         s_off = k * fold_len
@@ -828,7 +865,7 @@ def run_walk_forward_backtest(
             oos_start_date=oos_s_date,
             oos_end_date=oos_e_date,
         )
-        any_carry_active = any_carry_active or res.h5_carry_active
+        carry_pcts.append(res.h5_carry_active_pct)
         pooled_ex.extend(daily_ex)
         folds.append(
             FoldResult(
@@ -859,11 +896,13 @@ def run_walk_forward_backtest(
                 breaker_trips=res.breaker_trips,
                 locked=res.locked,
                 pnl_by_root=res.pnl_by_root,
+                fills_by_root=res.fills_by_root,
             )
         )
 
     sharpes = [f.excess_sharpe for f in folds]
     pooled_sr, pooled_psr = _sharpe_and_psr(pooled_ex)
+    avg_carry_pct = round(statistics.fmean(carry_pcts), 1) if carry_pcts else 0.0
     eff_anx = REGIME_MULTIPLIER[Regime.ANXIETY] if cfg.anxiety_mult is None else float(cfg.anxiety_mult)
     return WalkForwardResult(
         label=cfg.label,
@@ -893,7 +932,8 @@ def run_walk_forward_backtest(
         total_roll_costs=round(sum(f.roll_costs for f in folds), 2),
         total_cost_usd=round(sum(f.total_cost_usd for f in folds), 2),
         total_fills=sum(f.fills for f in folds),
-        h5_carry_active=any_carry_active,
+        h5_carry_active=avg_carry_pct >= 80.0,
+        h5_carry_active_pct=avg_carry_pct,
         folds=folds,
     )
 
@@ -1371,3 +1411,462 @@ def run_sentinel_replay(
             }
         )
     return out
+
+
+# ---- Frozen Pre-Agreed Validation Criteria, Concentration & Leave-One-Market-Out (LOMO) ----
+
+
+@dataclass(frozen=True)
+class ValidationCriteria:
+    """Pre-agreed statistical, data-coverage, risk, and concentration criteria (frozen before run).
+
+    ``digest()`` returns a canonical SHA-256 fingerprint so reviewers can verify the bar was fixed
+    prior to inspecting licensed ``F1/F2/F3`` walk-forward results.
+    """
+
+    min_folds: int = 5
+    min_purge_days: int = 5
+    min_oos_days: int = 1000  # hard floor (~4y+ OOS); <2000d emits a warning for 10y target
+    recommended_oos_days: int = 2000
+    require_licensed_carry: bool = True
+    min_h5_carry_active_pct: float = 80.0
+    min_pooled_excess_sharpe: float = 0.50
+    min_pooled_psr: float = 0.95
+    min_mean_fold_excess_sharpe: float = 0.35
+    min_positive_fold_frac: float = 0.60  # >= 3/5 positive folds
+    max_worst_fold_dd_pct: float = -8.0
+    max_full_dd_pct: float = -10.0
+    forbid_breaker_lock: bool = True
+    min_active_roots: int = 4
+    max_top1_positive_pnl_share: float = 0.55
+    min_lomo_worst_pooled_sharpe: float = 0.0
+    min_lomo_drop_top1_sharpe: float = 0.25
+    require_h5_and_h6_positive: bool = True
+    max_combined_sharpe_drag_vs_best_arm: float = 0.10
+    require_realistic_costs: bool = True
+
+    def digest(self) -> str:
+        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ConcentrationMetrics:
+    active_roots_traded: list[str]
+    inactive_roots: list[str]
+    n_active_roots: int
+    pnl_by_root: dict[str, float]
+    fills_by_root: dict[str, int]
+    top1_root: str | None
+    top1_pnl_usd: float
+    top1_positive_pnl_share: float
+    top2_positive_pnl_share: float
+    positive_pnl_hhi: float
+    realized_ann_vol_pct: float
+    vol_utilization_ratio: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class LeaveOneMarketOutEntry:
+    dropped_root: str
+    remaining_roots: list[str]
+    pooled_excess_sharpe: float
+    pooled_psr_gt_zero: float
+    mean_fold_excess_sharpe: float
+    positive_folds: int
+    n_folds: int
+    worst_max_dd_pct: float
+    total_cost_usd: float
+    total_fills: int
+    delta_pooled_sharpe_vs_full: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class SignalArmResult:
+    arm: str
+    disable_hyps: tuple[str, ...]
+    h5_carry_active_pct: float
+    h5_carry_active: bool
+    full: BacktestResult
+    walk_forward: WalkForwardResult
+    concentration: ConcentrationMetrics
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "arm": self.arm,
+            "disable_hyps": list(self.disable_hyps),
+            "h5_carry_active_pct": self.h5_carry_active_pct,
+            "h5_carry_active": self.h5_carry_active,
+            "full": self.full.as_dict(),
+            "walk_forward": self.walk_forward.as_dict(),
+            "concentration": self.concentration.as_dict(),
+        }
+
+
+@dataclass
+class SignalValidationSuiteResult:
+    dataset: str
+    preset: str
+    margin_model: str
+    starting_equity: float
+    fractional: bool
+    n_folds: int
+    purge_days: int
+    criteria: ValidationCriteria
+    criteria_digest: str
+    arms: dict[str, SignalArmResult]
+    lomo: list[LeaveOneMarketOutEntry]
+    passed: bool
+    checks: list[dict[str, Any]]
+    blockers: list[str]
+    warnings: list[str]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "dataset": self.dataset,
+            "preset": self.preset,
+            "margin_model": self.margin_model,
+            "starting_equity": self.starting_equity,
+            "fractional": self.fractional,
+            "n_folds": self.n_folds,
+            "purge_days": self.purge_days,
+            "criteria": asdict(self.criteria),
+            "criteria_digest": self.criteria_digest,
+            "arms": {k: v.as_dict() for k, v in self.arms.items()},
+            "lomo": [e.as_dict() for e in self.lomo],
+            "passed": self.passed,
+            "checks": list(self.checks),
+            "blockers": list(self.blockers),
+            "warnings": list(self.warnings),
+        }
+
+
+def compute_concentration_metrics(
+    full_res: BacktestResult,
+    wf_res: WalkForwardResult,
+    *,
+    universe: Sequence[str] = UNIVERSE_ORDER,
+    sigma_target: float = 0.10,
+) -> ConcentrationMetrics:
+    """Compute cross-market concentration & realized-vol utilization across purged walk-forward folds."""
+    pnl_agg: dict[str, float] = {r: 0.0 for r in universe}
+    fills_agg: dict[str, int] = {r: 0 for r in universe}
+    for fold in wf_res.folds:
+        for r in universe:
+            pnl_agg[r] += float(fold.pnl_by_root.get(r, 0.0))
+            fills_agg[r] += int(fold.fills_by_root.get(r, 0))
+    pnl_sorted = {r: round(v, 2) for r, v in sorted(pnl_agg.items(), key=lambda kv: -kv[1])}
+    active = [r for r in universe if fills_agg.get(r, 0) > 0 or abs(pnl_agg.get(r, 0.0)) > 1e-6]
+    inactive = [r for r in universe if r not in active]
+
+    pos_items = sorted(((r, v) for r, v in pnl_agg.items() if v > 0.0), key=lambda kv: -kv[1])
+    pos_total = sum(v for _, v in pos_items)
+    if pos_items and pos_total > 1e-9:
+        top1_root, top1_pnl = pos_items[0]
+        shares = [v / pos_total for _, v in pos_items]
+        top1_share = shares[0]
+        top2_share = sum(shares[:2])
+        hhi = sum(s * s for s in shares)
+    else:
+        top1_root = next(iter(pnl_sorted), None)
+        top1_pnl = pnl_sorted[top1_root] if top1_root else 0.0
+        top1_share = 1.0 if active else 0.0
+        top2_share = 1.0 if active else 0.0
+        hhi = 1.0 if active else 0.0
+
+    vol_util = (full_res.ann_vol_pct / (sigma_target * 100.0)) if sigma_target > 0 else 0.0
+    return ConcentrationMetrics(
+        active_roots_traded=active,
+        inactive_roots=inactive,
+        n_active_roots=len(active),
+        pnl_by_root=pnl_sorted,
+        fills_by_root=fills_agg,
+        top1_root=top1_root,
+        top1_pnl_usd=round(top1_pnl, 2),
+        top1_positive_pnl_share=round(top1_share, 4),
+        top2_positive_pnl_share=round(top2_share, 4),
+        positive_pnl_hhi=round(hhi, 4),
+        realized_ann_vol_pct=full_res.ann_vol_pct,
+        vol_utilization_ratio=round(vol_util, 4),
+    )
+
+
+def run_signal_validation_suite(
+    bundle: UniverseWarmupBundle,
+    base_cfg: BacktestConfig,
+    *,
+    n_folds: int = 5,
+    purge_days: int = 5,
+    criteria: ValidationCriteria | None = None,
+    lomo_all_roots: bool = False,
+    dataset_label: str = "stitched_cme_historical",
+) -> SignalValidationSuiteResult:
+    """Evaluate H5-only, H6-only, and H5+H6 across >=5 purged folds + LOMO against frozen criteria."""
+    crit = criteria or ValidationCriteria()
+    crit_digest = crit.digest()
+
+    # Isolate direction-book arms cleanly (disable tactical H1/H3/H2b so H3 news trades never
+    # masquerade as H5 carry or H6 trend performance).
+    tactical_off = ("H1", "H3", "H2b")
+    arm_specs: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("H5-only", ("H6", *tactical_off)),
+        ("H6-only", ("H5", *tactical_off)),
+        ("H5+H6", tactical_off),
+    )
+    arms: dict[str, SignalArmResult] = {}
+    for arm_name, disable_hyps in arm_specs:
+        arm_cfg = replace(
+            base_cfg,
+            label=f"{base_cfg.preset} [{arm_name}]",
+            disable_hyps=tuple(dict.fromkeys((*base_cfg.disable_hyps, *disable_hyps))),
+        )
+        full_res = run_stitched_backtest(bundle, arm_cfg, dataset_label=dataset_label)
+        wf_res = run_walk_forward_backtest(
+            bundle, arm_cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+        )
+        conc = compute_concentration_metrics(
+            full_res, wf_res, universe=base_cfg.active_roots, sigma_target=base_cfg.sigma_target
+        )
+        arms[arm_name] = SignalArmResult(
+            arm=arm_name,
+            disable_hyps=disable_hyps,
+            h5_carry_active_pct=wf_res.h5_carry_active_pct,
+            h5_carry_active=wf_res.h5_carry_active,
+            full=full_res,
+            walk_forward=wf_res,
+            concentration=conc,
+        )
+
+    comb = arms["H5+H6"]
+    h5_arm = arms["H5-only"]
+    h6_arm = arms["H6-only"]
+
+    # Leave-One-Market-Out (LOMO) on H5+H6 across every root that traded (or full universe if requested)
+    lomo_targets = list(base_cfg.active_roots) if lomo_all_roots else list(comb.concentration.active_roots_traded)
+    lomo_entries: list[LeaveOneMarketOutEntry] = []
+    for drop_r in lomo_targets:
+        rem_roots = tuple(r for r in base_cfg.active_roots if r != drop_r)
+        if not rem_roots:
+            continue
+        lomo_cfg = replace(
+            base_cfg,
+            label=f"{base_cfg.preset} [H5+H6 LOMO -{drop_r}]",
+            active_roots=rem_roots,
+            disable_hyps=tuple(dict.fromkeys((*base_cfg.disable_hyps, *tactical_off))),
+        )
+        lomo_wf = run_walk_forward_backtest(
+            bundle, lomo_cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+        )
+        lomo_entries.append(
+            LeaveOneMarketOutEntry(
+                dropped_root=drop_r,
+                remaining_roots=list(rem_roots),
+                pooled_excess_sharpe=lomo_wf.pooled_excess_sharpe,
+                pooled_psr_gt_zero=lomo_wf.pooled_psr_gt_zero,
+                mean_fold_excess_sharpe=lomo_wf.mean_excess_sharpe,
+                positive_folds=lomo_wf.positive_folds,
+                n_folds=lomo_wf.n_folds,
+                worst_max_dd_pct=lomo_wf.worst_max_dd_pct,
+                total_cost_usd=lomo_wf.total_cost_usd,
+                total_fills=lomo_wf.total_fills,
+                delta_pooled_sharpe_vs_full=round(
+                    lomo_wf.pooled_excess_sharpe - comb.walk_forward.pooled_excess_sharpe, 3
+                ),
+            )
+        )
+
+    # Evaluate frozen pre-agreed acceptance checks
+    checks: list[dict[str, Any]] = []
+    blockers: list[str] = []
+    warnings: list[str] = []
+
+    def _check(name: str, ok: bool, observed: Any, threshold: Any, detail: str) -> None:
+        checks.append(
+            {"name": name, "passed": bool(ok), "observed": observed, "threshold": threshold, "detail": detail}
+        )
+        if not ok:
+            blockers.append(f"{name}: {detail}")
+
+    wf = comb.walk_forward
+    conc = comb.concentration
+    min_pos_folds = math.ceil(crit.min_positive_fold_frac * wf.n_folds)
+
+    _check(
+        "realistic_costs_enabled",
+        (not crit.require_realistic_costs)
+        or (base_cfg.edge_cost_gate_enabled and base_cfg.margin_model == "cme" and base_cfg.roll_cost_mult >= 1.0),
+        {
+            "margin_model": base_cfg.margin_model,
+            "edge_cost_gate": base_cfg.edge_cost_gate_enabled,
+            "roll_cost_mult": base_cfg.roll_cost_mult,
+        },
+        {"margin_model": "cme", "edge_cost_gate": True, "roll_cost_mult": ">=1.0"},
+        f"margin={base_cfg.margin_model}, edge_gate={base_cfg.edge_cost_gate_enabled}, "
+        f"roll_mult={base_cfg.roll_cost_mult}",
+    )
+    _check(
+        "purged_folds_count",
+        wf.n_folds >= crit.min_folds and wf.purge_days >= crit.min_purge_days,
+        {"n_folds": wf.n_folds, "purge_days": wf.purge_days},
+        {"min_folds": crit.min_folds, "min_purge_days": crit.min_purge_days},
+        f"folds={wf.n_folds} (min {crit.min_folds}), purge={wf.purge_days}d (min {crit.min_purge_days}d)",
+    )
+    _check(
+        "oos_history_length",
+        wf.total_oos_days >= crit.min_oos_days,
+        wf.total_oos_days,
+        crit.min_oos_days,
+        f"total_oos_days={wf.total_oos_days} (min {crit.min_oos_days})",
+    )
+    if wf.total_oos_days < crit.recommended_oos_days:
+        warnings.append(
+            f"OOS span is {wf.total_oos_days}d (< {crit.recommended_oos_days}d recommended ~10y licensed archive)"
+        )
+    _check(
+        "licensed_f1_f2_f3_carry_coverage",
+        (not crit.require_licensed_carry) or (wf.h5_carry_active_pct >= crit.min_h5_carry_active_pct),
+        wf.h5_carry_active_pct,
+        crit.min_h5_carry_active_pct,
+        f"F2/F3 active carry on {wf.h5_carry_active_pct:.1f}% of OOS bars "
+        f"(required >= {crit.min_h5_carry_active_pct:.1f}%)",
+    )
+    _check(
+        "pooled_excess_sharpe",
+        wf.pooled_excess_sharpe >= crit.min_pooled_excess_sharpe,
+        wf.pooled_excess_sharpe,
+        crit.min_pooled_excess_sharpe,
+        f"H5+H6 pooled Excess Sharpe={wf.pooled_excess_sharpe:+.3f} (required >= {crit.min_pooled_excess_sharpe:+.2f})",
+    )
+    _check(
+        "pooled_psr_significance",
+        wf.pooled_psr_gt_zero >= crit.min_pooled_psr,
+        wf.pooled_psr_gt_zero,
+        crit.min_pooled_psr,
+        f"H5+H6 pooled PSR={wf.pooled_psr_gt_zero:.3f} (required >= {crit.min_pooled_psr:.2f})",
+    )
+    _check(
+        "mean_fold_excess_sharpe",
+        wf.mean_excess_sharpe >= crit.min_mean_fold_excess_sharpe,
+        wf.mean_excess_sharpe,
+        crit.min_mean_fold_excess_sharpe,
+        f"H5+H6 mean fold Excess Sharpe={wf.mean_excess_sharpe:+.3f} "
+        f"(required >= {crit.min_mean_fold_excess_sharpe:+.2f})",
+    )
+    _check(
+        "positive_fold_consistency",
+        wf.positive_folds >= min_pos_folds,
+        f"{wf.positive_folds}/{wf.n_folds}",
+        f">={min_pos_folds}/{wf.n_folds}",
+        f"{wf.positive_folds}/{wf.n_folds} positive folds (required >= {min_pos_folds}/{wf.n_folds})",
+    )
+    _check(
+        "risk_drawdown_and_breaker",
+        (
+            wf.worst_max_dd_pct >= crit.max_worst_fold_dd_pct
+            and comb.full.max_dd_pct >= crit.max_full_dd_pct
+            and ((not crit.forbid_breaker_lock) or (not comb.full.locked and all(not f.locked for f in wf.folds)))
+        ),
+        {
+            "worst_fold_dd_pct": wf.worst_max_dd_pct,
+            "full_max_dd_pct": comb.full.max_dd_pct,
+            "any_locked": comb.full.locked or any(f.locked for f in wf.folds),
+        },
+        {
+            "worst_fold_dd_pct": f">={crit.max_worst_fold_dd_pct}%",
+            "full_max_dd_pct": f">={crit.max_full_dd_pct}%",
+            "any_locked": False,
+        },
+        f"worst_fold_dd={wf.worst_max_dd_pct:+.2f}%, full_dd={comb.full.max_dd_pct:+.2f}%, locked={comb.full.locked}",
+    )
+    _check(
+        "market_breadth_active_roots",
+        conc.n_active_roots >= crit.min_active_roots,
+        {"n_active_roots": conc.n_active_roots, "active": conc.active_roots_traded},
+        crit.min_active_roots,
+        f"traded {conc.n_active_roots}/{len(base_cfg.active_roots)} markets {conc.active_roots_traded} "
+        f"(required >= {crit.min_active_roots})",
+    )
+    _check(
+        "top1_market_concentration",
+        conc.top1_positive_pnl_share <= crit.max_top1_positive_pnl_share,
+        {"top1_root": conc.top1_root, "share": conc.top1_positive_pnl_share, "hhi": conc.positive_pnl_hhi},
+        crit.max_top1_positive_pnl_share,
+        f"top-1 market ({conc.top1_root}) contributes {conc.top1_positive_pnl_share * 100:.1f}% of positive PnL "
+        f"(HHI={conc.positive_pnl_hhi:.3f}, max allowed {crit.max_top1_positive_pnl_share * 100:.0f}%)",
+    )
+    if lomo_entries:
+        worst_lomo = min(lomo_entries, key=lambda e: e.pooled_excess_sharpe)
+        top1_lomo = next((e for e in lomo_entries if e.dropped_root == conc.top1_root), worst_lomo)
+        _check(
+            "lomo_drop_top1_survival",
+            (
+                worst_lomo.pooled_excess_sharpe >= crit.min_lomo_worst_pooled_sharpe
+                and top1_lomo.pooled_excess_sharpe >= crit.min_lomo_drop_top1_sharpe
+            ),
+            {
+                "drop_top1_root": top1_lomo.dropped_root,
+                "drop_top1_pooled_sharpe": top1_lomo.pooled_excess_sharpe,
+                "worst_lomo_root": worst_lomo.dropped_root,
+                "worst_lomo_pooled_sharpe": worst_lomo.pooled_excess_sharpe,
+            },
+            {
+                "min_drop_top1_sharpe": crit.min_lomo_drop_top1_sharpe,
+                "min_worst_lomo_sharpe": crit.min_lomo_worst_pooled_sharpe,
+            },
+            f"dropping top-1 ({top1_lomo.dropped_root}) -> pooled ExSh={top1_lomo.pooled_excess_sharpe:+.3f} "
+            f"(required >= {crit.min_lomo_drop_top1_sharpe:+.2f}); worst LOMO (-{worst_lomo.dropped_root})="
+            f"{worst_lomo.pooled_excess_sharpe:+.3f}",
+        )
+    else:
+        _check(
+            "lomo_drop_top1_survival",
+            False,
+            "no_active_roots_for_lomo",
+            crit.min_lomo_drop_top1_sharpe,
+            "No active traded roots available to run Leave-One-Market-Out robustness check",
+        )
+
+    best_single = max(h5_arm.walk_forward.pooled_excess_sharpe, h6_arm.walk_forward.pooled_excess_sharpe)
+    both_pos = (
+        h5_arm.walk_forward.pooled_excess_sharpe > 0.0 and h6_arm.walk_forward.pooled_excess_sharpe > 0.0
+    )
+    comb_competitive = wf.pooled_excess_sharpe >= best_single - crit.max_combined_sharpe_drag_vs_best_arm
+    _check(
+        "signal_arms_h5_h6_synergy",
+        ((not crit.require_h5_and_h6_positive) or (both_pos and comb_competitive)),
+        {
+            "H5_only_pooled_sharpe": h5_arm.walk_forward.pooled_excess_sharpe,
+            "H6_only_pooled_sharpe": h6_arm.walk_forward.pooled_excess_sharpe,
+            "H5_plus_H6_pooled_sharpe": wf.pooled_excess_sharpe,
+        },
+        {
+            "both_positive": True,
+            "combined_vs_best_arm": f">=-{crit.max_combined_sharpe_drag_vs_best_arm:.2f}",
+        },
+        f"H5-only={h5_arm.walk_forward.pooled_excess_sharpe:+.3f}, "
+        f"H6-only={h6_arm.walk_forward.pooled_excess_sharpe:+.3f}, "
+        f"H5+H6={wf.pooled_excess_sharpe:+.3f}",
+    )
+
+    return SignalValidationSuiteResult(
+        dataset=dataset_label,
+        preset=base_cfg.preset,
+        margin_model=base_cfg.margin_model,
+        starting_equity=base_cfg.starting_equity,
+        fractional=base_cfg.fractional,
+        n_folds=n_folds,
+        purge_days=purge_days,
+        criteria=crit,
+        criteria_digest=crit_digest,
+        arms=arms,
+        lomo=lomo_entries,
+        passed=not blockers,
+        checks=checks,
+        blockers=blockers,
+        warnings=warnings,
+    )

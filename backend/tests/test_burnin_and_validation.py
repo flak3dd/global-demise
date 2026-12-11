@@ -16,7 +16,9 @@ from fastapi.testclient import TestClient
 from macrosentiment.api.app import create_app
 from macrosentiment.backtest.runner import (
     BacktestConfig,
+    ValidationCriteria,
     run_anxiety_decoupling_ablation,
+    run_signal_validation_suite,
     run_stress_suite,
     run_walk_forward_backtest,
 )
@@ -536,4 +538,85 @@ def test_ibkr_burnin_preflight_script_blocks_live_account_and_passes_clean_paper
     assert mod.main(["--write-env-template", str(tpl)]) == 0
     txt = tpl.read_text(encoding="utf-8")
     assert "INFRASTRUCTURE_ONLY" in txt and "DU0000000" in txt
+
+
+def test_signal_validation_suite_h5_h6_lomo_and_frozen_criteria() -> None:
+    bundle = _synthetic_multiyear_bundle(n_days=260)
+    cfg = BacktestConfig(
+        label="suite_test",
+        preset="balanced",
+        starting_equity=10_000.0,
+        fractional=True,
+        cal_days=70,
+        margin_model="cme",
+    )
+    crit = ValidationCriteria(min_oos_days=100)
+    suite = run_signal_validation_suite(bundle, cfg, n_folds=5, purge_days=5, criteria=crit, dataset_label="synth")
+    assert suite.criteria_digest == crit.digest()
+    assert set(suite.arms) == {"H5-only", "H6-only", "H5+H6"}
+    assert suite.arms["H5+H6"].walk_forward.n_folds == 5
+    # Synthetic bundle has F1==F2==F3 => licensed_f1_f2_f3_carry_coverage MUST fail
+    assert suite.passed is False
+    assert any("licensed_f1_f2_f3_carry_coverage" in b for b in suite.blockers)
+    assert len(suite.lomo) == suite.arms["H5+H6"].concentration.n_active_roots
+
+
+def test_licensed_curve_ingest_databento_1digit_year_and_audit(tmp_path: Path) -> None:
+    import importlib.util
+    import sys
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "ingest_licensed_curve.py"
+    spec = importlib.util.spec_from_file_location("ingest_licensed_curve", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    # 1-digit Databento year symbol & spread filtering
+    assert mod.resolve_contract_symbol("CLK0", date(2020, 4, 20)) == ("CL", "CLK2020")
+    assert mod.resolve_contract_symbol("CLZ4-CLF5", date(2024, 10, 1)) is None
+
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "norm"
+    raw_dir.mkdir()
+    (raw_dir / "glbx_sample.csv").write_text(
+        "ts_event,symbol,open,high,low,close,volume\n"
+        "2024-01-02T21:00:00Z,CLG4,71.0,72.0,70.5,71.5,10000\n"
+        "2024-01-02T21:00:00Z,CLH4,71.4,72.3,70.9,71.9,8000\n"
+        "2024-01-02T21:00:00Z,CLJ4,71.7,72.6,71.2,72.2,6000\n"
+        "2024-01-02T21:00:00Z,CLG4-CLH4,-0.4,-0.3,-0.5,-0.4,500\n"
+        "2024-01-03T21:00:00Z,CLG4,71.5,73.0,71.0,72.5,11000\n"
+        "2024-01-03T21:00:00Z,CLH4,71.9,73.3,71.4,72.9,8500\n"
+        "2024-01-03T21:00:00Z,CLJ4,72.2,73.6,71.7,73.2,6200\n",
+        encoding="utf-8",
+    )
+    norm_res = mod.normalize_csv_files([raw_dir / "glbx_sample.csv"], out_dir)
+    assert norm_res["rows_kept"] == 6 and norm_res["rows_skipped"] == 1
+    audit_res = mod.audit_csv_dir(out_dir)
+    assert audit_res["roots"]["CL"]["carry_active_pct"] == 100.0
+    assert audit_res["licensed_f1_f2_f3_ready"] is False  # only 1 of 8 roots & 2 bars
+
+
+def test_ibkr_client_portal_http_wire_order_path_and_cme_margin_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import sys
+
+    # Settings.from_env() MUST default margin_model='cme' when execution_adapter='ibkr'
+    monkeypatch.delenv("MSA_MARGIN_MODEL", raising=False)
+    monkeypatch.setenv("MSA_EXECUTION_ADAPTER", "ibkr")
+    monkeypatch.setenv("MSA_BROKER_ACCOUNT_ID", "DU123456")
+    s_ib = Settings.from_env()
+    assert s_ib.margin_model == "cme"
+    assert s_ib.fractional is False
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "independent_audit.py"
+    spec = importlib.util.spec_from_file_location("independent_audit", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    wire = mod.verify_ibkr_wire_order_path()
+    assert wire["all_passed"] is True, f"Failed wire checks: {[c for c in wire['checks'] if not c['passed']]}"
+    assert wire["total_checks"] == 9
 

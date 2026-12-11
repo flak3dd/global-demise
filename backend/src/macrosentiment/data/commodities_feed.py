@@ -9,6 +9,7 @@ import random
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from macrosentiment.core.commodity import (
@@ -59,6 +60,7 @@ class UniverseWarmupBundle:
     provider_health: dict[str, str]
     option_surfaces: dict[str, OptionSurfaceSnapshot] = field(default_factory=dict)
     ticks_by_root: dict[str, list[RawPriceTick]] = field(default_factory=dict)
+    archived_news: list[Any] = field(default_factory=list)
 
 
 # ---- CNBC Harmony Bar Parser --------------------------------------------------------------

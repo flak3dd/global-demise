@@ -9,11 +9,14 @@ Provides:
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
+
+import httpx
 
 OrderSide = Literal["BUY", "SELL"]
 OrderType = Literal["MARKET", "LIMIT", "STOP", "STOP_LIMIT"]
@@ -312,6 +315,7 @@ class ExecutionAdapter(ABC):
         local_cash: float | None = None,
         local_fees: float | None = None,
         local_open_order_ids: set[str] | None = None,
+        known_protective_order_ids: set[str] | None = None,
         drop_copy_fills: list[BrokerFill] | None = None,
         tolerances: ReconciliationTolerances | None = None,
     ) -> ReconciliationReport:
@@ -358,7 +362,8 @@ class ExecutionAdapter(ABC):
                 for o in self.get_open_orders()
                 if o.status in ("NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL")
             }
-            orphan_orders = sorted(broker_open - local_open_order_ids)
+            protective = known_protective_order_ids or set()
+            orphan_orders = sorted(broker_open - local_open_order_ids - protective)
             missing_orders = sorted(local_open_order_ids - broker_open)
 
         eq_diff = round(acct.equity - local_equity, 2)
@@ -425,6 +430,71 @@ class ExecutionAdapter(ABC):
 
 TransportFn = Callable[[str, str, dict[str, Any]], dict[str, Any]]
 
+_CME_MONTH_TO_NUM: dict[str, str] = {
+    "F": "01", "G": "02", "H": "03", "J": "04", "K": "05", "M": "06",
+    "N": "07", "Q": "08", "U": "09", "V": "10", "X": "11", "Z": "12",
+}
+_CONTRACT_CODE_RE = re.compile(r"^([A-Z]{1,4})([FGHJKMNQUVXZ])(\d{2}|\d{4})$")
+_IBKR_STATUS_MAP: dict[str, OrderStatus] = {
+    "PRESUBMITTED": "WORKING",
+    "SUBMITTED": "WORKING",
+    "PENDINGSUBMIT": "PENDING",
+    "PENDINGCANCEL": "WORKING",
+    "PARTIALLYFILLED": "PARTIAL",
+    "PARTIAL": "PARTIAL",
+    "FILLED": "FILLED",
+    "CANCELLED": "CANCELLED",
+    "CANCELED": "CANCELLED",
+    "INACTIVE": "REJECTED",
+    "REJECTED": "REJECTED",
+    "WORKING": "WORKING",
+    "PENDING": "PENDING",
+}
+
+
+def _ibkr_num(val: Any, default: float = 0.0) -> float:
+    """Extract float from either a flat number or IBKR Client Portal ``{"amount": x}`` object."""
+    if isinstance(val, dict):
+        val = val.get("amount", val.get("value", default))
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ibkr_status(raw: Any, default: OrderStatus = "WORKING") -> OrderStatus:
+    key = re.sub(r"[^A-Z]", "", str(raw or "").upper())
+    return _IBKR_STATUS_MAP.get(key, default)
+
+
+def _ibkr_parse_ts(raw: Any) -> datetime:
+    s = str(raw or "").strip()
+    if not s:
+        return datetime.now(UTC)
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        pass
+    for fmt in ("%Y%m%d-%H:%M:%S", "%Y%m%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+    return datetime.now(UTC)
+
+
+def _contract_yyyymm(contract: str) -> str | None:
+    """Parse ``MCLZ26`` / ``CLF2027`` -> ``202612`` / ``202701`` for IBKR futures conid matching."""
+    m = _CONTRACT_CODE_RE.match(contract.strip().upper())
+    if not m:
+        return None
+    _, mcode, yr_s = m.groups()
+    yr = yr_s if len(yr_s) == 4 else f"20{yr_s}"
+    return f"{yr}{_CME_MONTH_TO_NUM[mcode]}"
+
 
 def _default_transport(adapter_name: str) -> TransportFn:
     def _unconfigured(method: str, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -434,6 +504,161 @@ def _default_transport(adapter_name: str) -> TransportFn:
         )
 
     return _unconfigured
+
+
+class IBKRClientPortalTransport:
+    """Real HTTP transport for the Interactive Brokers Client Portal Web API (``/v1/api``).
+
+    Handles:
+    * HTTPS/HTTP requests via ``httpx.Client`` (self-signed localhost TLS supported via ``verify_ssl=False``).
+    * Futures ``conid`` resolution & caching via ``GET /trsrv/futures?symbols=...``.
+    * Interactive Brokers order-confirmation prompt loops (``POST /iserver/reply/{id}``).
+    * Payload normalization across live Client Portal list/dict responses while keeping ``IBKRAdapter`` clean.
+    """
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 5000,
+        base_url: str | None = None,
+        verify_ssl: bool = False,
+        timeout_s: float = 10.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        raw_base = (base_url or f"https://{host}:{port}/v1/api").rstrip("/")
+        if not raw_base.endswith("/v1/api"):
+            raw_base = f"{raw_base}/v1/api"
+        self.base_url = raw_base
+        self.verify_ssl = verify_ssl
+        self.timeout_s = timeout_s
+        self._owns_client = client is None
+        self._client = client or httpx.Client(base_url=self.base_url, verify=verify_ssl, timeout=timeout_s)
+        self._conid_cache: dict[tuple[str, str], int] = {}
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _request_json(self, method: str, endpoint: str, payload: dict[str, Any] | None = None) -> Any:
+        ep = endpoint if endpoint.startswith("/") else f"/{endpoint}"
+        m = method.upper()
+        if m in ("GET", "DELETE"):
+            resp = self._client.request(m, ep, params=payload or None)
+        else:
+            resp = self._client.request(m, ep, json=payload or {})
+        resp.raise_for_status()
+        if not resp.content:
+            return {}
+        return resp.json()
+
+    def resolve_conid(self, symbol: str, contract: str = "") -> int | None:
+        sym = symbol.strip().upper()
+        key = (sym, contract.strip().upper())
+        if key in self._conid_cache:
+            return self._conid_cache[key]
+        data = self._request_json("GET", "/trsrv/futures", {"symbols": sym})
+        rows = data.get(sym, []) if isinstance(data, dict) else []
+        if not isinstance(rows, list) or not rows:
+            return None
+        want_ym = _contract_yyyymm(contract) if contract else None
+        chosen = None
+        if want_ym:
+            for row in rows:
+                exp = str(row.get("expirationDate", ""))
+                if exp.startswith(want_ym):
+                    chosen = row
+                    break
+        if chosen is None:
+            chosen = sorted(rows, key=lambda r: str(r.get("expirationDate", "99999999")))[0]
+        conid = chosen.get("conid")
+        if conid is None:
+            return None
+        cid_int = int(conid)
+        self._conid_cache[key] = cid_int
+        return cid_int
+
+    def _confirm_order_replies(self, raw: Any) -> Any:
+        cur = raw
+        for _ in range(4):
+            if isinstance(cur, list) and cur and isinstance(cur[0], dict) and "id" in cur[0] and "message" in cur[0]:
+                reply_id = str(cur[0]["id"])
+                cur = self._request_json("POST", f"/iserver/reply/{reply_id}", {"confirmed": True})
+            else:
+                break
+        return cur
+
+    def _normalize_order_response(self, raw: Any, *, is_bracket: bool) -> dict[str, Any]:
+        if isinstance(raw, dict) and "parent_order_id" in raw:
+            return raw
+        items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+        parent = items[0] if len(items) >= 1 and isinstance(items[0], dict) else {}
+        stop = items[1] if (is_bracket and len(items) >= 2 and isinstance(items[1], dict)) else {}
+        target = items[2] if (is_bracket and len(items) >= 3 and isinstance(items[2], dict)) else {}
+        parent_id = str(parent.get("order_id", parent.get("orderId", parent.get("parent_order_id", ""))))
+        stop_id = str(stop.get("order_id", stop.get("orderId", stop.get("stop_order_id", ""))))
+        target_id = str(target.get("order_id", target.get("orderId", target.get("target_order_id", "")))) or None
+        status = _ibkr_status(parent.get("order_status", parent.get("status", "WORKING")))
+        filled_qty = int(_ibkr_num(parent.get("filled_qty", parent.get("filledQuantity", 0))))
+        avg_px = _ibkr_num(parent.get("avg_fill_price", parent.get("avgPrice", 0.0)))
+        out: dict[str, Any] = {
+            "parent_order_id": parent_id,
+            "stop_order_id": stop_id,
+            "target_order_id": target_id,
+            "status": status,
+            "filled_qty": filled_qty,
+            "avg_fill_price": avg_px,
+            "raw_items": items,
+        }
+        if parent.get("fill_id"):
+            out["fill_id"] = str(parent["fill_id"])
+        if parent.get("commission") is not None:
+            out["commission"] = _ibkr_num(parent["commission"])
+        if parent.get("reason") or parent.get("error"):
+            out["reason"] = str(parent.get("reason") or parent.get("error"))
+        return out
+
+    def __call__(self, method: str, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        m = method.upper()
+        ep = endpoint if endpoint.startswith("/") else f"/{endpoint}"
+        body = dict(payload or {})
+
+        # Attach conids on Client Portal order submissions when not already present.
+        if m == "POST" and ep.endswith("/orders") and isinstance(body.get("orders"), list):
+            enriched_orders: list[dict[str, Any]] = []
+            for leg in body["orders"]:
+                leg_d = dict(leg)
+                if "conid" not in leg_d and leg_d.get("symbol"):
+                    cid = self.resolve_conid(str(leg_d["symbol"]), str(leg_d.get("contract", "")))
+                    if cid is not None:
+                        leg_d["conid"] = cid
+                enriched_orders.append(leg_d)
+            body["orders"] = enriched_orders
+            raw = self._confirm_order_replies(self._request_json(m, ep, body))
+            return self._normalize_order_response(raw, is_bracket=len(enriched_orders) > 1)
+
+        if m == "GET" and ep == "/iserver/marketdata/snapshot":
+            if "conids" not in body:
+                probe_cid = self.resolve_conid("MCL") or self.resolve_conid("MGC")
+                if probe_cid is not None:
+                    body = {"conids": str(probe_cid), "fields": "31,84,86,6509"}
+                    # IBKR Client Portal requires an initial snapshot call to prime the stream.
+                    self._request_json(m, ep, body)
+            raw = self._request_json(m, ep, body)
+            if isinstance(raw, list):
+                return raw[0] if raw and isinstance(raw[0], dict) else {}
+            return raw if isinstance(raw, dict) else {}
+
+        raw = self._request_json(m, ep, body)
+        if isinstance(raw, list):
+            if ep.endswith("/positions/0"):
+                return {"positions": raw}
+            if ep == "/iserver/account/trades":
+                return {"trades": raw}
+            if ep == "/iserver/account/orders":
+                return {"orders": raw}
+            return {"items": raw}
+        return raw if isinstance(raw, dict) else {}
 
 
 class IBKRAdapter(ExecutionAdapter):
@@ -449,24 +674,41 @@ class IBKRAdapter(ExecutionAdapter):
         mode: Literal["tws", "client_portal"] = "client_portal",
         host: str = "127.0.0.1",
         port: int = 5000,
+        base_url: str | None = None,
+        verify_ssl: bool = False,
+        timeout_s: float = 10.0,
         transport: TransportFn | None = None,
     ) -> None:
         self.account_id = account_id
         self.mode = mode
         self.host = host
         self.port = port
-        self._transport = transport or _default_transport("IBKRAdapter")
+        self.base_url = base_url
+        self.verify_ssl = verify_ssl
+        self.timeout_s = timeout_s
+        if transport is not None:
+            self._transport = transport
+        elif mode == "client_portal":
+            self._transport = IBKRClientPortalTransport(
+                host=host,
+                port=port,
+                base_url=base_url,
+                verify_ssl=verify_ssl,
+                timeout_s=timeout_s,
+            )
+        else:
+            self._transport = _default_transport("IBKRAdapter(tws)")
         self._connected = False
 
     def check_realtime_data(self) -> tuple[bool, str]:
-        """Verify IBKR session delivers live real-time CME data (marketDataType == 1, not 15-min delayed)."""
+        """Verify IBKR session delivers live real-time CME data (marketDataType == 1 / field 6509='R')."""
         if not self._connected:
             return False, "ibkr_not_connected"
         try:
             res = self._transport(
                 "GET",
                 "/iserver/marketdata/snapshot",
-                {"account_id": self.account_id, "fields": "marketDataType,realtime,delayed"},
+                {"account_id": self.account_id, "fields": "marketDataType,realtime,delayed,6509"},
             )
         except Exception as exc:  # noqa: BLE001
             return False, f"ibkr_marketdata_check_failed({exc.__class__.__name__})"
@@ -476,6 +718,13 @@ class IBKRAdapter(ExecutionAdapter):
             return False, "ibkr_marketdata_invalid_response"
         if res.get("delayed") is True:
             return False, "ibkr_delayed_15m_data_subscription_missing"
+        # Real IBKR Client Portal field 6509 (Market Data Availability): 'R'/'RL' live, 'D'/'Z'/'P' delayed/frozen
+        avail_code = res.get("6509")
+        if isinstance(avail_code, str) and avail_code.strip():
+            code_u = avail_code.strip().upper()
+            if code_u.startswith("R"):
+                return True, f"ibkr_realtime_live_6509_{code_u}"
+            return False, f"ibkr_non_realtime_6509({code_u})"
         mdt = res.get("marketDataType", res.get("market_data_type"))
         if mdt is not None:
             try:
@@ -490,64 +739,79 @@ class IBKRAdapter(ExecutionAdapter):
         return False, "ibkr_realtime_unconfirmed"
 
     def connect(self) -> None:
-        self._transport("POST", "/iserver/auth/status", {"account_id": self.account_id, "mode": self.mode})
+        res = self._transport("POST", "/iserver/auth/status", {"account_id": self.account_id, "mode": self.mode})
+        if isinstance(res, dict) and res.get("authenticated") is False:
+            self._connected = False
+            raise RuntimeError("IBKR Client Portal Gateway is reachable but not authenticated")
         self._connected = True
 
     def disconnect(self) -> None:
         self._connected = False
+        if isinstance(self._transport, IBKRClientPortalTransport):
+            self._transport.close()
 
     def get_account_state(self) -> BrokerAccountState:
         res = self._transport("GET", f"/portfolio/{self.account_id}/summary", {})
+        eq = _ibkr_num(res.get("netliquidation"))
+        im = _ibkr_num(res.get("initmarginreq"))
+        mm = _ibkr_num(res.get("maintmarginreq"))
+        ex = _ibkr_num(res.get("excessliquidity"))
+        cash = _ibkr_num(res.get("totalcashvalue"), default=ex)
         return BrokerAccountState(
-            equity=float(res["netliquidation"]),
-            initial_margin=float(res["initmarginreq"]),
-            maintenance_margin=float(res["maintmarginreq"]),
-            margin_available=float(res["excessliquidity"]),
-            cash=float(res.get("totalcashvalue", res["excessliquidity"])),
-            unrealized_pnl=float(res.get("unrealizedpnl", 0.0)),
-            realized_pnl=float(res.get("realizedpnl", 0.0)),
+            equity=eq,
+            initial_margin=im,
+            maintenance_margin=mm,
+            margin_available=ex,
+            cash=cash,
+            unrealized_pnl=_ibkr_num(res.get("unrealizedpnl"), 0.0),
+            realized_pnl=_ibkr_num(res.get("realizedpnl"), 0.0),
         )
 
     def get_positions(self) -> list[BrokerPosition]:
         res = self._transport("GET", f"/portfolio/{self.account_id}/positions/0", {})
+        rows = res if isinstance(res, list) else res.get("positions", [])
         out: list[BrokerPosition] = []
-        for row in res.get("positions", []):
+        for row in rows:
+            sym = str(row.get("exec_symbol") or row.get("ticker") or row.get("contractDesc") or "")
+            contract = str(row.get("contract") or row.get("contractDesc") or sym)
             out.append(
                 BrokerPosition(
-                    exec_symbol=str(row["exec_symbol"]),
-                    contract=str(row["contract"]),
-                    qty=int(row["position"]),
-                    avg_entry_price=float(row["avgCost"]),
-                    mark_price=float(row["mktPrice"]),
-                    unrealized_pnl=float(row.get("unrealizedPnl", 0.0)),
+                    exec_symbol=sym,
+                    contract=contract,
+                    qty=int(round(_ibkr_num(row.get("position"), 0.0))),
+                    avg_entry_price=_ibkr_num(row.get("avgCost", row.get("avgPrice")), 0.0),
+                    mark_price=_ibkr_num(row.get("mktPrice"), 0.0),
+                    unrealized_pnl=_ibkr_num(row.get("unrealizedPnl"), 0.0),
                     stop_order_id=row.get("stop_order_id"),
-                    stop_price=float(row["stop_price"]) if row.get("stop_price") is not None else None,
+                    stop_price=_ibkr_num(row["stop_price"]) if row.get("stop_price") is not None else None,
                 )
             )
         return out
 
     def get_open_orders(self) -> list[BrokerOpenOrder]:
         res = self._transport("GET", "/iserver/account/orders", {"account_id": self.account_id})
+        rows = res if isinstance(res, list) else res.get("orders", [])
         out: list[BrokerOpenOrder] = []
-        for row in res.get("orders", []):
+        for row in rows:
             side_raw = str(row.get("side", "BUY")).upper()
             side: OrderSide = "BUY" if side_raw in ("B", "BUY") else "SELL"
-            status_raw = str(row.get("status", "WORKING")).upper()
-            status: OrderStatus = (
-                status_raw if status_raw in _VALID_ORDER_STATUSES else "WORKING"
-            )  # type: ignore[assignment]
+            status = _ibkr_status(row.get("status", "WORKING"))
             out.append(
                 BrokerOpenOrder(
                     order_id=str(row.get("orderId", row.get("order_id", ""))),
                     exec_symbol=str(row.get("exec_symbol", row.get("ticker", ""))),
-                    contract=str(row.get("contract", row.get("symbol", ""))),
+                    contract=str(row.get("contract", row.get("symbol", row.get("contractDesc", "")))),
                     side=side,
-                    qty=int(row.get("qty", row.get("totalSize", 0))),
-                    filled_qty=int(row.get("filled_qty", row.get("filledQuantity", 0))),
+                    qty=int(round(_ibkr_num(row.get("qty", row.get("totalSize", 0))))),
+                    filled_qty=int(round(_ibkr_num(row.get("filled_qty", row.get("filledQuantity", 0))))),
                     status=status,
-                    price=float(row["price"]) if row.get("price") is not None else None,
-                    stop_price=float(row["auxPrice"]) if row.get("auxPrice") is not None else None,
-                    client_order_id=str(row["cOID"]) if row.get("cOID") else None,
+                    price=_ibkr_num(row["price"]) if row.get("price") is not None else None,
+                    stop_price=_ibkr_num(row["auxPrice"]) if row.get("auxPrice") is not None else None,
+                    client_order_id=(
+                        str(row.get("cOID") or row.get("order_ref"))
+                        if (row.get("cOID") or row.get("order_ref"))
+                        else None
+                    ),
                 )
             )
         return out
@@ -555,22 +819,62 @@ class IBKRAdapter(ExecutionAdapter):
     def get_recent_fills(self, since: datetime | None = None) -> list[BrokerFill]:
         params = {"since": since.isoformat()} if since else {}
         res = self._transport("GET", "/iserver/account/trades", params)
+        rows = res if isinstance(res, list) else res.get("trades", [])
         out: list[BrokerFill] = []
-        for row in res.get("trades", []):
+        for row in rows:
+            ts = _ibkr_parse_ts(row.get("trade_time"))
+            if since is not None and ts < since:
+                continue
             out.append(
                 BrokerFill(
                     fill_id=str(row["execution_id"]),
-                    order_id=str(row["order_id"]),
-                    exec_symbol=str(row["exec_symbol"]),
-                    contract=str(row["contract"]),
-                    side="BUY" if str(row["side"]).upper() in ("B", "BUY") else "SELL",
-                    qty=int(row["size"]),
-                    price=float(row["price"]),
-                    commission=float(row.get("commission", 0.0)),
-                    timestamp=datetime.fromisoformat(str(row["trade_time"])),
+                    order_id=str(row.get("order_id", row.get("orderId", ""))),
+                    exec_symbol=str(row.get("exec_symbol", row.get("symbol", ""))),
+                    contract=str(row.get("contract", row.get("contract_description_1", row.get("symbol", "")))),
+                    side="BUY" if str(row.get("side", "B")).upper() in ("B", "BUY") else "SELL",
+                    qty=int(round(_ibkr_num(row.get("size", 0)))),
+                    price=_ibkr_num(row.get("price", 0.0)),
+                    commission=_ibkr_num(row.get("commission", 0.0)),
+                    timestamp=ts,
                 )
             )
         return out
+
+    def place_market_order(
+        self,
+        *,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        side: OrderSide,
+        qty: int,
+        client_order_id: str | None = None,
+        reduce_only: bool = False,
+    ) -> BracketOrderResult:
+        """Submit a standalone single-leg IBKR market order (no child protective stop attached)."""
+        order: dict[str, Any] = {
+            "acctId": self.account_id,
+            "symbol": exec_symbol,
+            "contract": contract,
+            "orderType": "MKT",
+            "side": side,
+            "quantity": qty,
+            "tif": "DAY",
+            "cOID": client_order_id,
+        }
+        if reduce_only:
+            order["reduceOnly"] = True
+        res = self._transport("POST", f"/iserver/account/{self.account_id}/orders", {"orders": [order]})
+        return BracketOrderResult(
+            parent_order_id=str(res.get("parent_order_id", res.get("order_id", ""))),
+            stop_order_id="",
+            target_order_id=None,
+            oca_group="",
+            status=_ibkr_status(res.get("status", "WORKING")),
+            filled_qty=int(_ibkr_num(res.get("filled_qty", 0))),
+            avg_fill_price=_ibkr_num(res.get("avg_fill_price", 0.0)),
+            raw=res,
+        )
 
     def place_bracket_order(self, req: BracketOrderRequest) -> BracketOrderResult:
         oca = req.oca_group or f"OCA-{req.exec_symbol}-{req.contract}"
@@ -596,6 +900,7 @@ class IBKRAdapter(ExecutionAdapter):
                 "auxPrice": req.stop_price,
                 "tif": "GTC",
                 "ocaGroup": oca,
+                "parentId": req.client_order_id,
             },
         ]
         if req.target_price is not None:
@@ -610,17 +915,18 @@ class IBKRAdapter(ExecutionAdapter):
                     "price": req.target_price,
                     "tif": "GTC",
                     "ocaGroup": oca,
+                    "parentId": req.client_order_id,
                 }
             )
         res = self._transport("POST", f"/iserver/account/{self.account_id}/orders", {"orders": orders})
         return BracketOrderResult(
             parent_order_id=str(res["parent_order_id"]),
-            stop_order_id=str(res["stop_order_id"]),
+            stop_order_id=str(res.get("stop_order_id", "")),
             target_order_id=str(res["target_order_id"]) if res.get("target_order_id") else None,
             oca_group=oca,
-            status=res.get("status", "WORKING"),
-            filled_qty=int(res.get("filled_qty", 0)),
-            avg_fill_price=float(res.get("avg_fill_price", 0.0)),
+            status=_ibkr_status(res.get("status", "WORKING")),
+            filled_qty=int(_ibkr_num(res.get("filled_qty", 0))),
+            avg_fill_price=_ibkr_num(res.get("avg_fill_price", 0.0)),
             raw=res,
         )
 
@@ -761,6 +1067,39 @@ class TradovateAdapter(ExecutionAdapter):
             )
             for r in res.get("fills", [])
         ]
+
+    def place_market_order(
+        self,
+        *,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        side: OrderSide,
+        qty: int,
+        client_order_id: str | None = None,
+        reduce_only: bool = False,
+    ) -> BracketOrderResult:
+        """Submit a standalone Tradovate market order (no child stop attached)."""
+        payload = {
+            "accountId": self.account_id,
+            "symbol": contract,
+            "action": "Buy" if side == "BUY" else "Sell",
+            "orderQty": qty,
+            "orderType": "Market",
+            "clOrdId": client_order_id,
+            "reduceOnly": reduce_only,
+        }
+        res = self._transport("POST", "/order/placeorder", payload)
+        return BracketOrderResult(
+            parent_order_id=str(res.get("orderId", res.get("parent_order_id", ""))),
+            stop_order_id="",
+            target_order_id=None,
+            oca_group="",
+            status=_ibkr_status(res.get("status", "WORKING")),
+            filled_qty=int(_ibkr_num(res.get("filled_qty", 0))),
+            avg_fill_price=_ibkr_num(res.get("avg_fill_price", 0.0)),
+            raw=res,
+        )
 
     def place_bracket_order(self, req: BracketOrderRequest) -> BracketOrderResult:
         oca = req.oca_group or f"TV-OCO-{req.exec_symbol}-{req.contract}"
@@ -911,6 +1250,39 @@ class RithmicAdapter(ExecutionAdapter):
             )
             for r in res.get("fills", [])
         ]
+
+    def place_market_order(
+        self,
+        *,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        side: OrderSide,
+        qty: int,
+        client_order_id: str | None = None,
+        reduce_only: bool = False,
+    ) -> BracketOrderResult:
+        """Submit a standalone Rithmic market order (no child stop attached)."""
+        payload = {
+            "account_id": self.account_id,
+            "symbol": contract,
+            "side": side,
+            "qty": qty,
+            "order_type": "MARKET",
+            "client_order_id": client_order_id,
+            "reduce_only": reduce_only,
+        }
+        res = self._transport("POST", "/rprotocol/market_order", payload)
+        return BracketOrderResult(
+            parent_order_id=str(res.get("order_id", res.get("parent_order_id", ""))),
+            stop_order_id="",
+            target_order_id=None,
+            oca_group="",
+            status=_ibkr_status(res.get("status", "WORKING")),
+            filled_qty=int(_ibkr_num(res.get("filled_qty", 0))),
+            avg_fill_price=_ibkr_num(res.get("avg_fill_price", 0.0)),
+            raw=res,
+        )
 
     def place_bracket_order(self, req: BracketOrderRequest) -> BracketOrderResult:
         oca = req.oca_group or f"RITH-OCO-{req.exec_symbol}-{req.contract}"

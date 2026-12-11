@@ -180,6 +180,46 @@ class OrderRouter:
                 out.add(o.broker_order_id)
         return out
 
+    def active_protective_order_ids(self, local_positions: dict[str, Any] | None = None) -> set[str]:
+        """Return working child stop/target order IDs tied to currently open local positions.
+
+        Prevents reconciliation from misclassifying valid broker-resident disaster stops as
+        ``orphan_broker_orders``, while still flagging any dangling stop left on a flat symbol.
+        """
+        open_syms: set[str] = set()
+        if local_positions:
+            for pos in local_positions.values():
+                qty = float(getattr(pos, "qty", 0.0) if hasattr(pos, "qty") else pos.get("qty", 0.0))
+                if abs(qty) > 1e-9:
+                    sym = getattr(pos, "exec_symbol", None) or str(pos.get("exec_symbol", ""))
+                    if sym:
+                        open_syms.add(sym)
+        out: set[str] = set()
+        for o in self.orders.values():
+            if o.status in ("WORKING", "PARTIAL", "FILLED") and (not local_positions or o.exec_symbol in open_syms):
+                if o.stop_order_id:
+                    out.add(o.stop_order_id)
+                if o.target_order_id:
+                    out.add(o.target_order_id)
+        return out
+
+    def cancel_protective_stops_for_symbol(self, exec_symbol: str) -> int:
+        """Cancel any tracked child stop/target orders when a symbol is flattened to 0."""
+        cancelled = 0
+        for o in self.orders.values():
+            if o.exec_symbol != exec_symbol or o.status not in ("WORKING", "PARTIAL", "FILLED"):
+                continue
+            for child_id, attr in ((o.stop_order_id, "stop_order_id"), (o.target_order_id, "target_order_id")):
+                if child_id:
+                    try:
+                        if self.adapter.cancel_order(child_id):
+                            setattr(o, attr, "")
+                            self._persist(o, audit_kind="stop_cancel")
+                            cancelled += 1
+                    except Exception:  # noqa: BLE001
+                        pass
+        return cancelled
+
     def _persist(self, rec: OrderRecord, audit_kind: str | None = None) -> None:
         rec.updated_ts = datetime.now(UTC).isoformat()
         self.store.upsert_oms_order(rec.as_dict())
@@ -331,6 +371,141 @@ class OrderRouter:
             self._persist(rec, audit_kind="order_ack")
         return rec, res, lat_ms
 
+    def submit_market(
+        self,
+        *,
+        client_order_id: str,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        sleeve: str,
+        hypothesis: str,
+        side: OrderSide,
+        qty: int,
+        ref_price: float = 0.0,
+        reduce_only: bool = True,
+        now_mono: float | None = None,
+    ) -> tuple[OrderRecord, BracketOrderResult | None, float]:
+        """Submit a standalone idempotent market order (for trims/exits — never attaches a child stop)."""
+        now_iso = datetime.now(UTC).isoformat()
+        existing = self.orders.get(client_order_id)
+        if existing is not None:
+            self.duplicate_blocks += 1
+            self.store.append_audit(
+                ts=now_iso,
+                kind="order_duplicate_blocked",
+                payload={"client_order_id": client_order_id, "existing_status": existing.status},
+            )
+            self.store.commit()
+            return existing, None, 0.0
+
+        if self.has_uncertain_orders:
+            rec = OrderRecord(
+                client_order_id=client_order_id,
+                root=root,
+                exec_symbol=exec_symbol,
+                contract=contract,
+                sleeve=sleeve,
+                hypothesis=hypothesis,
+                side=side,
+                qty=qty,
+                stop_price=0.0,
+                created_ts=now_iso,
+                updated_ts=now_iso,
+                status="REJECTED",
+                reject_reason="uncertain_orders_pending_reconciliation",
+                data={"reduce_only": reduce_only},
+            )
+            self.orders[client_order_id] = rec
+            self._persist(rec, audit_kind="order_reject")
+            return rec, None, 0.0
+
+        if not self._global_limiter.allow("global", now_mono=now_mono) or not self._root_limiter.allow(
+            root, now_mono=now_mono
+        ):
+            self.runaway_blocks += 1
+            rec = OrderRecord(
+                client_order_id=client_order_id,
+                root=root,
+                exec_symbol=exec_symbol,
+                contract=contract,
+                sleeve=sleeve,
+                hypothesis=hypothesis,
+                side=side,
+                qty=qty,
+                stop_price=0.0,
+                created_ts=now_iso,
+                updated_ts=now_iso,
+                status="REJECTED",
+                reject_reason="runaway_order_rate_limit",
+                data={"reduce_only": reduce_only},
+            )
+            self.orders[client_order_id] = rec
+            self._persist(rec, audit_kind="order_reject")
+            return rec, None, 0.0
+
+        rec = OrderRecord(
+            client_order_id=client_order_id,
+            root=root,
+            exec_symbol=exec_symbol,
+            contract=contract,
+            sleeve=sleeve,
+            hypothesis=hypothesis,
+            side=side,
+            qty=qty,
+            stop_price=0.0,
+            created_ts=now_iso,
+            updated_ts=now_iso,
+            status="SUBMITTING",
+            data={"ref_price": ref_price, "reduce_only": reduce_only, "order_kind": "standalone_market"},
+        )
+        self.orders[client_order_id] = rec
+        self._persist(rec, audit_kind="order_decision")
+
+        t0 = time.monotonic()
+        try:
+            if self.adapter.is_live and not self.adapter.is_connected:
+                self.adapter.connect()
+            res = self.adapter.place_market_order(
+                root=root,
+                exec_symbol=exec_symbol,
+                contract=contract,
+                side=side,
+                qty=qty,
+                client_order_id=client_order_id,
+                reduce_only=reduce_only,
+            )
+        except Exception as exc:
+            lat_ms = (time.monotonic() - t0) * 1000.0
+            rec.status = "UNKNOWN"
+            rec.reject_reason = f"transport_error:{type(exc).__name__}:{exc}"
+            self._persist(rec, audit_kind="order_unknown")
+            return rec, None, lat_ms
+
+        lat_ms = (time.monotonic() - t0) * 1000.0
+        rec.broker_order_id = res.parent_order_id
+        rec.stop_order_id = ""
+        rec.target_order_id = ""
+        rec.filled_qty = max(0, min(qty, int(res.filled_qty)))
+        rec.avg_fill_price = float(res.avg_fill_price) if res.avg_fill_price > 0 else ref_price
+        if res.status == "REJECTED":
+            rec.status = "REJECTED"
+            rec.reject_reason = str(res.raw.get("reason", "broker_rejected"))
+            self._persist(rec, audit_kind="order_reject")
+        elif res.status == "CANCELLED":
+            rec.status = "CANCELLED"
+            self._persist(rec, audit_kind="order_cancel")
+        elif rec.filled_qty >= qty:
+            rec.status = "FILLED"
+            self._persist(rec, audit_kind="order_fill")
+        elif rec.filled_qty > 0:
+            rec.status = "PARTIAL"
+            self._persist(rec, audit_kind="order_partial")
+        else:
+            rec.status = res.status if res.status in ACTIVE_ORDER_STATUSES else "WORKING"
+            self._persist(rec, audit_kind="order_ack")
+        return rec, res, lat_ms
+
     def cancel_order(self, client_order_id: str) -> bool:
         rec = self.orders.get(client_order_id)
         if rec is None or not rec.broker_order_id:
@@ -454,6 +629,7 @@ class OrderRouter:
             local_cash=local_cash,
             local_fees=local_fees,
             local_open_order_ids=self.active_broker_order_ids(),
+            known_protective_order_ids=self.active_protective_order_ids(local_positions),
             drop_copy_fills=dc_fills if dc_fills else None,
             tolerances=self.tolerances,
         )

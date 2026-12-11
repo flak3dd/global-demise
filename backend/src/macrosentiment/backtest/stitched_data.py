@@ -530,11 +530,16 @@ def fetch_historical_stitched_universe(
     cache_path: Path | None = None,
     refresh: bool = False,
     tbill_rate: float = 0.0425,
+    news_archive_path: Path | None = None,
 ) -> tuple[UniverseWarmupBundle, StitchedUniverseMetadata]:
     """Fetch (or load from cache) a multi-year roll-adjusted CME universe + PIT COT/IV bundle."""
     if cache_path is not None and cache_path.exists() and not refresh:
         with gzip.open(cache_path, "rb") as fh:
             bundle, meta = pickle.load(fh)
+        if news_archive_path is not None and news_archive_path.is_file():
+            from macrosentiment.data.news_archive import load_archived_news
+
+            bundle.archived_news = load_archived_news(news_archive_path)
         return bundle, meta
 
     now = datetime.now(UTC)
@@ -671,6 +676,10 @@ def fetch_historical_stitched_universe(
         news_items=[],
         provider_health=health,
     )
+    if news_archive_path is not None and news_archive_path.is_file():
+        from macrosentiment.data.news_archive import load_archived_news
+
+        bundle.archived_news = load_archived_news(news_archive_path)
     if cache_path is not None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_p = cache_path.with_suffix(cache_path.suffix + ".tmp")

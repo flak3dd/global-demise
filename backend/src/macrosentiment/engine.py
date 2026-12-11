@@ -363,6 +363,15 @@ class Engine:
             cfd_min_mco_buffer=settings.cfd_min_mco_buffer,
             cfd_dated=settings.cfd_dated,
         )
+        adapter_kwargs: dict[str, Any] = {}
+        if settings.execution_adapter == "ibkr":
+            adapter_kwargs = {
+                "mode": settings.ibkr_mode,
+                "host": settings.ibkr_host,
+                "port": settings.ibkr_port,
+                "base_url": settings.ibkr_base_url,
+                "verify_ssl": settings.ibkr_verify_ssl,
+            }
         self.execution_adapter: ExecutionAdapter = (
             execution_adapter
             if execution_adapter is not None
@@ -370,6 +379,7 @@ class Engine:
                 settings.execution_adapter,
                 broker=self.broker,
                 account_id=settings.broker_account_id,
+                **adapter_kwargs,
             )
         )
         self.pilot_approval: StageReviewApproval | None = StageReviewApproval.load(settings.stage_approval_path)
@@ -385,6 +395,17 @@ class Engine:
             self.breaker.daily_loss_stop = min(self.breaker.daily_loss_stop, self.pilot_limits.max_daily_loss_stop)
             self.breaker.lock_dd_hwm = min(self.breaker.lock_dd_hwm, self.pilot_limits.max_hwm_lock_dd)
         self.breaker.new_session(settings.starting_equity)
+        # Immediately honor any persisted LOCKED/killed state on boot — before warmup or any API call can run.
+        _boot_saved = self.store.get_state(engine_state.STATE_KEY)
+        if isinstance(_boot_saved, dict):
+            _boot_brk = _boot_saved.get("breaker")
+            if (isinstance(_boot_brk, dict) and _boot_brk.get("state") == "locked") or _boot_saved.get(
+                "status"
+            ) == "killed":
+                self.breaker.lock()
+                if _boot_saved.get("status") == "killed":
+                    self.status = "killed"
+                    self._restored_killed = True
         self.order_router = OrderRouter(
             self.execution_adapter,
             self.store,
@@ -538,12 +559,13 @@ class Engine:
 
     STATE_SAVE_INTERVAL_S = 30.0
 
-    def _persist_state(self, force: bool = False) -> None:
-        """Write the risk-critical state to the ``state`` table (live only; never during warm-up replay).
+    def _persist_state(self, force: bool = False, *, allow_pre_live: bool = False) -> None:
+        """Write the risk-critical state to the ``state`` table (live only unless ``allow_pre_live=True``).
 
         The caller owns the surrounding commit. Throttled to one write per ``STATE_SAVE_INTERVAL_S`` unless
-        ``force`` (breaker transitions, operator actions, shutdown)."""
-        if self.live_since is None:
+        ``force`` (breaker transitions, operator actions, shutdown). Kill-switch / LOCKED transitions pass
+        ``allow_pre_live=True`` so a LOCKED breaker always survives restarts even if triggered pre-warmup."""
+        if self.live_since is None and not allow_pre_live:
             return
         now = time.monotonic()
         if not force and now - self._state_saved_mono < self.STATE_SAVE_INTERVAL_S:
@@ -1449,9 +1471,13 @@ class Engine:
 
             exec_target = timed
             exec_ref_price = b.close
+            shadow_sim_px: float | None = None
             cid: str | None = None
             if abs(delta_qty) > 1e-9:
                 order_side: OrderSide = "BUY" if delta_qty > 0 else "SELL"
+                exec_sym = slot.spec.exec_symbol(self.settings.prefer_micro)
+                exec_con = exec_contract_code(slot.spec, b.held_contract, self.settings.prefer_micro)
+                shadow_sim_px, _ = self.broker._exec_price(slot.spec, b.close, delta_qty, slot.regime.state)
                 cid = make_client_order_id(
                     ts=ts,
                     root=root,
@@ -1466,8 +1492,8 @@ class Engine:
                     client_order_id=cid,
                     ts=ts,
                     root=root,
-                    exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
-                    contract=exec_contract_code(slot.spec, b.held_contract, self.settings.prefer_micro),
+                    exec_symbol=exec_sym,
+                    contract=exec_con,
                     sleeve="direction",
                     hypothesis="H5+H6",
                     side=order_side,
@@ -1476,20 +1502,39 @@ class Engine:
                     intended_cost_usd=ec.total_cost_usd if ec is not None else 0.0,
                 )
                 if self.execution_adapter.is_live:
-                    stop_dist = self.profile.dir_k_stop * atr_map[root]
-                    stop_px = max(slot.spec.tick, b.close - stop_dist if order_side == "BUY" else b.close + stop_dist)
-                    ord_rec, brk_res, ack_ms = self.order_router.submit_bracket(
-                        client_order_id=cid,
-                        root=root,
-                        exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
-                        contract=exec_contract_code(slot.spec, b.held_contract, self.settings.prefer_micro),
-                        sleeve="direction",
-                        hypothesis="H5+H6",
-                        side=order_side,
-                        qty=int(round(abs(delta_qty))),
-                        stop_price=stop_px,
-                        ref_price=b.close,
+                    is_reduction_or_exit = cur_qty != 0 and (
+                        timed == 0 or ((timed > 0) == (cur_qty > 0) and abs(timed) < abs(cur_qty))
                     )
+                    if is_reduction_or_exit:
+                        ord_rec, brk_res, ack_ms = self.order_router.submit_market(
+                            client_order_id=cid,
+                            root=root,
+                            exec_symbol=exec_sym,
+                            contract=exec_con,
+                            sleeve="direction",
+                            hypothesis="H5+H6",
+                            side=order_side,
+                            qty=int(round(abs(delta_qty))),
+                            ref_price=b.close,
+                            reduce_only=True,
+                        )
+                    else:
+                        stop_dist = self.profile.dir_k_stop * atr_map[root]
+                        stop_px = max(
+                            slot.spec.tick, b.close - stop_dist if order_side == "BUY" else b.close + stop_dist
+                        )
+                        ord_rec, brk_res, ack_ms = self.order_router.submit_bracket(
+                            client_order_id=cid,
+                            root=root,
+                            exec_symbol=exec_sym,
+                            contract=exec_con,
+                            sleeve="direction",
+                            hypothesis="H5+H6",
+                            side=order_side,
+                            qty=int(round(abs(delta_qty))),
+                            stop_price=stop_px,
+                            ref_price=b.close,
+                        )
                     self.parity.record_broker(
                         cid,
                         qty=ord_rec.filled_qty,
@@ -1519,6 +1564,8 @@ class Engine:
                         slot.last_rebalance_day = d_et
                         continue
                     exec_target = cur_qty + (ord_rec.filled_qty if delta_qty > 0 else -ord_rec.filled_qty)
+                    if exec_target == 0:
+                        self.order_router.cancel_protective_stops_for_symbol(exec_sym)
                     if ord_rec.avg_fill_price > 0.0:
                         exec_ref_price = ord_rec.avg_fill_price
                     if brk_res is not None and brk_res.raw.get("fill_id"):
@@ -1539,10 +1586,15 @@ class Engine:
             closed_for_prob += c_cnt
             if fill is not None:
                 if cid is not None:
+                    sim_px = (
+                        shadow_sim_px
+                        if (self.execution_adapter.is_live and shadow_sim_px is not None)
+                        else fill.price
+                    )
                     self.parity.record_simulated(
                         cid,
                         qty=abs(fill.qty),
-                        price=fill.price,
+                        price=sim_px,
                         cost_usd=fill.commission,
                     )
                     self.store.append_audit(
@@ -3096,9 +3148,11 @@ class Engine:
 
     def kill(self) -> KillSwitchLatencyReport:
         ts = self.market_time or datetime.now(UTC)
-        # Lock breaker & mark killed FIRST so no concurrent decision can submit an order under impaired connectivity.
+        # Lock breaker, mark killed, and commit to SQLite FIRST so a mid-kill crash still reboots LOCKED.
         self.breaker.lock()
         self.status = "killed"
+        self._persist_state(force=True, allow_pre_live=True)
+        self.store.commit()
         kill_rep = self.order_router.emergency_cancel_and_flatten(local_positions=self.broker.positions)
         n = self.flatten()
         self._emit_event(
@@ -3120,7 +3174,7 @@ class Engine:
             dedup_key=f"kill_switch:{ts.isoformat()}",
             data={**kill_rep.as_dict(), "flattened": n, "state": "locked"},
         )
-        self._persist_state(force=True)
+        self._persist_state(force=True, allow_pre_live=True)
         self.store.commit()
         self._broadcast_status()
         return kill_rep

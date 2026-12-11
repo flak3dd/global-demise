@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import date
 from pathlib import Path
 
 from macrosentiment.backtest.runner import (
     BacktestConfig,
     run_anxiety_decoupling_ablation,
     run_sentinel_replay,
+    run_signal_validation_suite,
     run_stitched_backtest,
     run_stress_suite,
     run_walk_forward_backtest,
@@ -26,6 +28,7 @@ from macrosentiment.backtest.stitched_data import (
     load_contracts_from_csv_dir,
 )
 from macrosentiment.config import STRATEGY_PROFILES
+from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -39,6 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--cache", type=Path, default=_REPO_ROOT / "data" / "historical_cache", help="Cache directory")
     ap.add_argument("--refresh", action="store_true", help="Ignore local cache and re-fetch historical archive")
+    ap.add_argument(
+        "--news-archive",
+        type=Path,
+        default=_REPO_ROOT / "data" / "historical_cache" / "news_archive.sqlite3",
+        help="PIT historical commodity news archive SQLite path",
+    )
+    ap.add_argument("--refresh-news", action="store_true", help="Fetch/refresh PIT historical news archive")
     ap.add_argument("--profile", default="balanced", choices=sorted(STRATEGY_PROFILES), help="Strategy profile")
     ap.add_argument("--sigma-target", type=float, default=0.10, help="Annualised vol target (default: 0.10)")
     ap.add_argument("--risk-frac", type=float, default=0.006, help="Per-trade stop risk fraction (default: 0.006)")
@@ -53,8 +63,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cal-days", type=int, default=252, help="Causal prior calibration sessions (default: 252)")
     ap.add_argument("--anxiety-mult", type=float, default=None, help="Override ANXIETY regime multiplier")
     ap.add_argument("--disable-h5", action="store_true", help="Disable H5 Carry (evaluate H6 Trend-Only)")
+    ap.add_argument("--disable-h6", action="store_true", help="Disable H6 Trend (evaluate H5 Carry-Only)")
     ap.add_argument("--sweep-anxiety", action="store_true", help="Sweep ANXIETY cut (0.65, 0.85, 0.90, 0.95, 1.00)")
     ap.add_argument("--walk-forward", action="store_true", help="Run >=5-fold purged walk-forward CV")
+    ap.add_argument(
+        "--signal-suite",
+        action="store_true",
+        help="Run H5-only, H6-only, and H5+H6 across >=5 purged folds + concentration + LOMO + frozen gate",
+    )
+    ap.add_argument(
+        "--lomo-all-roots",
+        action="store_true",
+        help="When --signal-suite is set, run Leave-One-Market-Out over all 8 roots (default: active traded roots)",
+    )
     ap.add_argument("--folds", type=int, default=5, help="Number of purged walk-forward OOS folds (default: 5)")
     ap.add_argument("--purge-days", type=int, default=5, help="Purge gap sessions before each test fold (default: 5)")
     ap.add_argument(
@@ -87,14 +108,32 @@ def main(argv: list[str] | None = None) -> int:
             years=args.years,
             cache_path=cache_file,
             refresh=args.refresh,
+            news_archive_path=args.news_archive,
         )
+
+    if args.refresh_news and meta.start_date and meta.end_date:
+        bundle.archived_news = fetch_historical_news_archive(
+            args.news_archive,
+            date.fromisoformat(meta.start_date),
+            date.fromisoformat(meta.end_date),
+            refresh=True,
+            local_dbs=(_REPO_ROOT / "data" / "macrosentiment_v32.sqlite3",),
+        )
+    elif not getattr(bundle, "archived_news", None) and args.news_archive and args.news_archive.is_file():
+        bundle.archived_news = load_archived_news(args.news_archive)
 
     print(
         f"Dataset: {meta.source} | {meta.start_date} -> {meta.end_date} "
-        f"| COT PIT rows: {meta.cot_records} | OVX: {meta.ovx_days}d | GVZ: {meta.gvz_days}d"
+        f"| COT PIT rows: {meta.cot_records} | OVX: {meta.ovx_days}d | GVZ: {meta.gvz_days}d "
+        f"| PIT News: {len(getattr(bundle, 'archived_news', []))} items"
     )
 
-    disable = ("H5",) if args.disable_h5 else ()
+    disable_list: list[str] = []
+    if args.disable_h5:
+        disable_list.append("H5")
+    if args.disable_h6:
+        disable_list.append("H6")
+    disable = tuple(disable_list)
     anx_list = [0.65, 0.85, 0.90, 0.95, 1.00] if args.sweep_anxiety else [args.anxiety_mult]
     results = []
     for anx in anx_list:
@@ -122,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             f"| ExSharpe={res.excess_sharpe_vs_tbill:+5.2f} (PSR={res.psr_gt_zero:.2f}) "
             f"| MaxDD={res.max_dd_pct:+6.2f}% "
             f"| Gross={res.avg_gross_x:.2f}x/{res.max_gross_x:.2f}x "
+            f"| H3={res.h3_trades}t ({res.h3_excess_sharpe:+.2f}sr) "
             f"| Cost=${res.total_cost_usd:.1f} ({res.total_cost_bps:.1f}bp) "
             f"| LiveGate={gate_txt}"
         )
@@ -167,6 +207,46 @@ def main(argv: list[str] | None = None) -> int:
             f"| PooledExSh={wf_result.pooled_excess_sharpe:+.3f} (PSR={wf_result.pooled_psr_gt_zero:.3f}) "
             f"| WorstDD={wf_result.worst_max_dd_pct:+.2f}%"
         )
+
+    signal_suite_result = None
+    if args.signal_suite:
+        signal_suite_result = run_signal_validation_suite(
+            bundle,
+            base_cfg,
+            n_folds=args.folds,
+            purge_days=args.purge_days,
+            lomo_all_roots=args.lomo_all_roots,
+            dataset_label=meta.source,
+        )
+        print(
+            f"\nSignal Decomposition & Concentration/LOMO Suite "
+            f"(criteria_digest={signal_suite_result.criteria_digest[:12]}, "
+            f"VERDICT={'PASS' if signal_suite_result.passed else 'FAIL'}):"
+        )
+        for arm_name in ("H5-only", "H6-only", "H5+H6"):
+            arm = signal_suite_result.arms[arm_name]
+            awf = arm.walk_forward
+            ac = arm.concentration
+            print(
+                f"  {arm_name:8s} | CarryActive={arm.h5_carry_active_pct:5.1f}% "
+                f"| PooledExSh={awf.pooled_excess_sharpe:+6.3f} (PSR={awf.pooled_psr_gt_zero:.3f}) "
+                f"| MeanFold={awf.mean_excess_sharpe:+6.3f} ({awf.positive_folds}/{awf.n_folds} pos) "
+                f"| WorstDD={awf.worst_max_dd_pct:+6.2f}% | Cost=${awf.total_cost_usd:.1f} ({awf.total_fills} fills) "
+                f"| ActiveRoots={ac.n_active_roots}/8 Top1={ac.top1_root} ({ac.top1_positive_pnl_share * 100:.1f}%, "
+                f"HHI={ac.positive_pnl_hhi:.3f}) Vol={ac.realized_ann_vol_pct:.2f}%"
+            )
+        if signal_suite_result.lomo:
+            print("  Leave-One-Market-Out (H5+H6):")
+            for le in signal_suite_result.lomo:
+                print(
+                    f"    drop {le.dropped_root:2s} | PooledExSh={le.pooled_excess_sharpe:+6.3f} "
+                    f"(d={le.delta_pooled_sharpe_vs_full:+.3f}, PSR={le.pooled_psr_gt_zero:.3f}) "
+                    f"| PosFolds={le.positive_folds}/{le.n_folds} | WorstDD={le.worst_max_dd_pct:+6.2f}% "
+                    f"| Cost=${le.total_cost_usd:.1f} ({le.total_fills} fills)"
+                )
+        for chk in signal_suite_result.checks:
+            mark = "PASS" if chk["passed"] else "FAIL"
+            print(f"  [{mark}] {chk['name']}: {chk['detail']}")
 
     ablation_result = None
     if args.ablate_anxiety:
@@ -231,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
             "metadata": meta.__dict__,
             "results": [r.as_dict() for r in results],
             "walk_forward": wf_result.as_dict() if wf_result is not None else None,
+            "signal_validation_suite": signal_suite_result.as_dict() if signal_suite_result is not None else None,
             "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
             "stress_suite": stress_result.as_dict() if stress_result is not None else None,
             "sentinel_replay": sentinel_rows,

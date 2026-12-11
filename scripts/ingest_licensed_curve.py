@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Licensed multi-contract CME futures (F1/F2/F3) ingestion, normalization & QA CLI.
+
+Supports three workflows without requiring external paid-SDK wheels (uses ``httpx``):
+1. ``fetch-databento``: Downloads 10+ years of individual-contract ``GLBX.MDP3`` ``ohlcv-1d``
+   futures bars across all 8 CME roots via Databento's Historical HTTP API using ``DATABENTO_API_KEY``.
+2. ``normalize``: Converts local Databento / CSI Unfair Advantage / FirstRate CSV exports
+   (including 1-digit Databento year codes like ``CLK0`` -> ``CLK2020``, ``YYYYMMDD`` CSI dates,
+   and filtering out calendar spread symbols) into clean per-root CSVs ready for
+   ``python -m macrosentiment.backtest --csv-dir <out_dir> --signal-suite``.
+3. ``audit``: Verifies an existing ``--csv-dir`` via ``load_contracts_from_csv_dir`` and reports
+   per-root contract counts, roll counts, date spans, and exact ``F1/F2/F3`` active carry coverage
+   (requiring >= 80% active carry to unlock ``H5`` carry validation).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_BACKEND_SRC = _REPO_ROOT / "backend" / "src"
+if str(_BACKEND_SRC) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_SRC))
+
+from macrosentiment.backtest.stitched_data import load_contracts_from_csv_dir  # noqa: E402
+from macrosentiment.core.commodity import MONTH_CODES, SPECS, UNIVERSE_ORDER  # noqa: E402
+
+_DATABENTO_HIST_URL = "https://hist.databento.com/v0/timeseries.get_range"
+_SYM_1_2_4_RE = re.compile(r"^([A-Z]{1,3})([FGHJKMNQUVXZ])(\d{1,2}|\d{4})$")
+_DATABENTO_PARENT_MAP: dict[str, str] = {r: f"{r}.FUT" for r in UNIVERSE_ORDER}
+
+
+def _parse_iso_date(raw: str) -> date | None:
+    s = raw.strip()
+    if not s:
+        return None
+    if len(s) == 8 and s.isdigit():
+        try:
+            return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+        except ValueError:
+            return None
+    if len(s) >= 10:
+        try:
+            return date.fromisoformat(s[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def resolve_contract_symbol(symbol: str, bar_date: date) -> tuple[str, str] | None:
+    """Normalize Databento/CSI symbols (including 1-digit years like ``CLK0``) -> ``(root, canonical_code)``.
+
+    Skips calendar spreads (``CLZ4-CLF5``), options, and non-universe roots.
+    """
+    raw = symbol.strip().upper().lstrip("@")
+    if not raw or "-" in raw or ":" in raw or " " in raw:
+        return None
+    head = raw.split(".")[0]
+    m = _SYM_1_2_4_RE.match(head)
+    if not m:
+        return None
+    prefix, mcode, yr_s = m.groups()
+    if prefix in SPECS:
+        root = prefix
+    else:
+        match_root = next((r for r, sp in SPECS.items() if sp.micro == prefix or sp.cnbc_root == prefix), None)
+        if match_root is None:
+            return None
+        root = match_root
+
+    month = MONTH_CODES.index(mcode) + 1
+    if len(yr_s) == 4:
+        year = int(yr_s)
+    elif len(yr_s) == 2:
+        year = 2000 + int(yr_s)
+    else:
+        # 1-digit Databento futures year: resolve to nearest delivery year on/after bar_date's month
+        d = int(yr_s)
+        decade = (bar_date.year // 10) * 10
+        cand = decade + d
+        if (cand, month) < (bar_date.year, bar_date.month):
+            cand += 10
+        year = cand
+    return root, f"{root}{mcode}{year}"
+
+
+def normalize_csv_files(
+    input_paths: list[Path],
+    output_dir: Path,
+    *,
+    csi_grain_cents: bool = False,
+) -> dict[str, Any]:
+    """Normalize Databento/CSI/FirstRate CSVs into clean per-root ``<ROOT>_contracts.csv`` files."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    # root -> (date_iso, contract_code) -> (open, high, low, close, volume)
+    dedup: dict[str, dict[tuple[str, str], tuple[float, float, float, float, float]]] = defaultdict(dict)
+    rows_read = 0
+    rows_kept = 0
+    rows_skipped = 0
+
+    for p in input_paths:
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                rows_read += 1
+                norm = {k.strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in row.items() if k}
+                raw_dt = norm.get("date") or norm.get("ts_event") or norm.get("timestamp") or ""
+                d = _parse_iso_date(raw_dt)
+                if d is None:
+                    rows_skipped += 1
+                    continue
+                raw_sym = norm.get("contract") or norm.get("symbol") or p.stem.split("_")[0]
+                resolved = resolve_contract_symbol(raw_sym, d)
+                if resolved is None:
+                    rows_skipped += 1
+                    continue
+                root, canonical_code = resolved
+                try:
+                    o = float(norm["open"])
+                    h = float(norm["high"])
+                    lo = float(norm["low"])
+                    c = float(norm["close"])
+                    vol = max(0.0, float(norm.get("volume") or 0.0))
+                except (KeyError, TypeError, ValueError):
+                    rows_skipped += 1
+                    continue
+                if csi_grain_cents and root in ("ZC", "ZS", "ZW") and abs(c) < 50.0:
+                    # Convert dollars/bushel -> cents/bushel to match SPECS[root] (CBOT quotes in cents)
+                    o, h, lo, c = o * 100.0, h * 100.0, lo * 100.0, c * 100.0
+                dedup[root][(d.isoformat(), canonical_code)] = (o, h, lo, c, vol)
+                rows_kept += 1
+
+    written_files: dict[str, str] = {}
+    for root in UNIVERSE_ORDER:
+        entries = dedup.get(root)
+        if not entries:
+            continue
+        out_path = output_dir / f"{root}_contracts.csv"
+        with out_path.open("w", encoding="utf-8", newline="") as out_fh:
+            w = csv.writer(out_fh)
+            w.writerow(["date", "contract", "open", "high", "low", "close", "volume"])
+            for (d_iso, code), (o, h, lo, c, vol) in sorted(entries.items()):
+                w.writerow([d_iso, code, f"{o:.6f}", f"{h:.6f}", f"{lo:.6f}", f"{c:.6f}", f"{vol:.0f}"])
+        written_files[root] = str(out_path)
+
+    return {
+        "rows_read": rows_read,
+        "rows_kept": rows_kept,
+        "rows_skipped": rows_skipped,
+        "roots_written": sorted(written_files),
+        "files": written_files,
+    }
+
+
+def fetch_databento_glbx(
+    *,
+    api_key: str,
+    start: str,
+    end: str,
+    output_dir: Path,
+    roots: tuple[str, ...] = UNIVERSE_ORDER,
+) -> dict[str, Any]:
+    """Download ``GLBX.MDP3`` ``ohlcv-1d`` individual futures contracts via Databento HTTP API."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir = output_dir / "_raw_databento"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    downloaded: list[Path] = []
+    with httpx.Client(timeout=180.0, auth=(api_key, "")) as client:
+        for root in roots:
+            parent_sym = _DATABENTO_PARENT_MAP[root]
+            resp = client.post(
+                _DATABENTO_HIST_URL,
+                data={
+                    "dataset": "GLBX.MDP3",
+                    "symbols": parent_sym,
+                    "stype_in": "parent",
+                    "schema": "ohlcv-1d",
+                    "start": start,
+                    "end": end,
+                    "encoding": "csv",
+                    "pretty_px": "true",
+                    "pretty_ts": "true",
+                    "map_symbols": "true",
+                },
+            )
+            resp.raise_for_status()
+            raw_path = raw_dir / f"{root}_glbx_ohlcv1d.csv"
+            raw_path.write_text(resp.text, encoding="utf-8")
+            downloaded.append(raw_path)
+    return normalize_csv_files(downloaded, output_dir)
+
+
+def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, Any]:
+    """Audit stitched F1/F2/F3 carry coverage, contract depth, and roll seams on ``directory``."""
+    bundle, meta = load_contracts_from_csv_dir(directory)
+    root_reports: dict[str, Any] = {}
+    total_bars = 0
+    carry_bars = 0
+    missing_roots: list[str] = []
+
+    for root in UNIVERSE_ORDER:
+        bars = bundle.bars_by_root.get(root, [])
+        if not bars:
+            missing_roots.append(root)
+            root_reports[root] = {"status": "MISSING", "bars": 0, "carry_active_pct": 0.0}
+            continue
+        active_c = sum(1 for b in bars if abs(b.f2 - b.f1) > 1e-6 or abs(b.f3 - b.f1) > 1e-6)
+        pct = round(active_c / len(bars) * 100.0, 2)
+        total_bars += len(bars)
+        carry_bars += active_c
+        rmeta = meta.roots.get(root, {})
+        root_reports[root] = {
+            "status": "PASS" if pct >= min_carry_pct else "FAIL_LOW_CARRY",
+            "bars": len(bars),
+            "contracts": rmeta.get("contracts", 0),
+            "roll_events": rmeta.get("roll_events", 0),
+            "start": rmeta.get("start"),
+            "end": rmeta.get("end"),
+            "carry_active_pct": pct,
+        }
+
+    overall_carry_pct = round(carry_bars / total_bars * 100.0, 2) if total_bars > 0 else 0.0
+    licensed_ready = (not missing_roots) and overall_carry_pct >= min_carry_pct and total_bars >= 8 * 1000
+    return {
+        "directory": str(directory),
+        "start_date": meta.start_date,
+        "end_date": meta.end_date,
+        "overall_carry_active_pct": overall_carry_pct,
+        "min_carry_pct_required": min_carry_pct,
+        "missing_roots": missing_roots,
+        "licensed_f1_f2_f3_ready": licensed_ready,
+        "roots": root_reports,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Licensed CME F1/F2/F3 futures curve ingestion & QA tool")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_fetch = sub.add_parser("fetch-databento", help="Fetch GLBX.MDP3 ohlcv-1d via DATABENTO_API_KEY")
+    p_fetch.add_argument("--start", default="2014-01-01", help="ISO start date (default: 2014-01-01)")
+    p_fetch.add_argument("--end", default=date.today().isoformat(), help="ISO end date (default: today)")
+    p_fetch.add_argument("--output-dir", type=Path, required=True, help="Output directory for normalized CSVs")
+    p_fetch.add_argument("--api-key", default=None, help="Databento API key (default: $DATABENTO_API_KEY)")
+
+    p_norm = sub.add_parser("normalize", help="Normalize local Databento/CSI/FirstRate CSVs")
+    p_norm.add_argument("--input-dir", type=Path, required=True, help="Directory of raw vendor CSV/CSV.GZ files")
+    p_norm.add_argument("--output-dir", type=Path, required=True, help="Output directory for --csv-dir")
+    p_norm.add_argument("--csi-grain-cents", action="store_true", help="Scale dollar grain quotes x100 to CBOT cents")
+
+    p_audit = sub.add_parser("audit", help="Audit F1/F2/F3 carry coverage & roll seams on a --csv-dir")
+    p_audit.add_argument("--csv-dir", type=Path, required=True, help="Directory of normalized per-contract CSVs")
+    p_audit.add_argument("--min-carry-pct", type=float, default=80.0)
+    p_audit.add_argument("--json", action="store_true")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "fetch-databento":
+        key = (args.api_key or os.environ.get("DATABENTO_API_KEY") or "").strip()
+        if not key:
+            print(
+                "BLOCKED: DATABENTO_API_KEY is not set. Commercial CME GLBX.MDP3 history requires a "
+                "licensed Databento API key (or local CSI/FirstRate CSVs via `normalize`).",
+                file=sys.stderr,
+            )
+            return 2
+        summary = fetch_databento_glbx(api_key=key, start=args.start, end=args.end, output_dir=args.output_dir)
+        audit = audit_csv_dir(args.output_dir)
+        print(json.dumps({"ingest": summary, "audit": audit}, indent=2))
+        return 0 if audit["licensed_f1_f2_f3_ready"] else 1
+
+    if args.cmd == "normalize":
+        files = sorted(list(args.input_dir.glob("*.csv")) + list(args.input_dir.glob("*.csv.gz")))
+        if not files:
+            print(f"No .csv or .csv.gz files found in {args.input_dir}", file=sys.stderr)
+            return 2
+        summary = normalize_csv_files(files, args.output_dir, csi_grain_cents=args.csi_grain_cents)
+        audit = audit_csv_dir(args.output_dir)
+        print(json.dumps({"normalize": summary, "audit": audit}, indent=2))
+        return 0 if audit["licensed_f1_f2_f3_ready"] else 1
+
+    if args.cmd == "audit":
+        rep = audit_csv_dir(args.csv_dir, min_carry_pct=args.min_carry_pct)
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(
+                f"Licensed F1/F2/F3 Audit ({rep['directory']}): "
+                f"{rep['start_date']} -> {rep['end_date']} | CarryActive={rep['overall_carry_active_pct']:.1f}% "
+                f"| READY={rep['licensed_f1_f2_f3_ready']}"
+            )
+            for r, info in rep["roots"].items():
+                print(
+                    f"  {r:2s} | {info['status']:14s} | bars={info['bars']:4d} "
+                    f"| contracts={info.get('contracts', 0):3d} | rolls={info.get('roll_events', 0):3d} "
+                    f"| carry_active={info['carry_active_pct']:5.1f}%"
+                )
+        return 0 if rep["licensed_f1_f2_f3_ready"] else 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

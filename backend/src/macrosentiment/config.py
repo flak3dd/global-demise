@@ -382,6 +382,11 @@ class Settings:
     # Pluggable execution adapter: "paper" | "ibkr" | "tradovate" | "rithmic"
     execution_adapter: str = "paper"
     broker_account_id: str = "DEMO"
+    ibkr_mode: str = "client_portal"  # MSA_IBKR_MODE: "client_portal" | "tws"
+    ibkr_host: str = "127.0.0.1"  # MSA_IBKR_HOST
+    ibkr_port: int = 5000  # MSA_IBKR_PORT (5000 = Client Portal Gateway; 4002 = IB Gateway Paper)
+    ibkr_base_url: str | None = None  # MSA_IBKR_BASE_URL (overrides https://{host}:{port}/v1/api)
+    ibkr_verify_ssl: bool = False  # MSA_IBKR_VERIFY_SSL (Gateway uses self-signed localhost TLS)
 
     # Out-of-sample (OOS) promotion gate: require stitched historical backtest to show positive excess Sharpe
     # over T-bills for H5+H6 and H3 before enabling live (non-paper) execution.
@@ -481,6 +486,11 @@ class Settings:
                 exec_adapter := os.environ.get("MSA_EXECUTION_ADAPTER", d.execution_adapter).strip().lower()
             ),
             broker_account_id=os.environ.get("MSA_BROKER_ACCOUNT_ID", d.broker_account_id).strip(),
+            ibkr_mode=os.environ.get("MSA_IBKR_MODE", d.ibkr_mode).strip().lower() or d.ibkr_mode,
+            ibkr_host=os.environ.get("MSA_IBKR_HOST", d.ibkr_host).strip() or d.ibkr_host,
+            ibkr_port=int(os.environ.get("MSA_IBKR_PORT", d.ibkr_port)),
+            ibkr_base_url=(os.environ.get("MSA_IBKR_BASE_URL", "").strip() or None),
+            ibkr_verify_ssl=_env_bool("MSA_IBKR_VERIFY_SSL", d.ibkr_verify_ssl),
             oos_gate_path=Path(os.environ.get("MSA_OOS_GATE_PATH", d.oos_gate_path)),
             require_oos_gate_for_live=_env_bool("MSA_REQUIRE_OOS_GATE", d.require_oos_gate_for_live),
             anxiety_mult=float(os.environ.get("MSA_ANXIETY_MULT", d.anxiety_mult)),
@@ -490,7 +500,13 @@ class Settings:
             max_orders_per_min=max(1, int(os.environ.get("MSA_MAX_ORDERS_PER_MIN", d.max_orders_per_min))),
             max_clock_skew_ms=float(os.environ.get("MSA_MAX_CLOCK_SKEW_MS", d.max_clock_skew_ms)),
             margin_model=(
-                os.environ.get("MSA_MARGIN_MODEL", d.margin_model).strip().lower() or d.margin_model
+                os.environ.get(
+                    "MSA_MARGIN_MODEL",
+                    "cme" if exec_adapter in {"ibkr", "tradovate", "rithmic"} else d.margin_model,
+                )
+                .strip()
+                .lower()
+                or ("cme" if exec_adapter in {"ibkr", "tradovate", "rithmic"} else d.margin_model)
             ),
             cfd_max_portfolio_leverage=max(
                 1.0, float(os.environ.get("MSA_CFD_MAX_PORTFOLIO_LEVERAGE", d.cfd_max_portfolio_leverage))
