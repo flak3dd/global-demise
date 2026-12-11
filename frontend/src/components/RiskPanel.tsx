@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { AlertsStatusResponse, BreakerName } from "../api/types";
+import type {
+  AlertsStatusResponse,
+  BreakerName,
+  BurnInStatusResponse,
+  PilotStatusResponse,
+} from "../api/types";
 import { BREAKER_LABEL, BREAKER_TONE, NEG, POS, REGIME_COLOR } from "../lib/domain";
 import {
   clamp,
@@ -78,9 +83,19 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
   const { busy } = useActions();
   const [confirm, setConfirm] = useState(false);
   const [alertStatus, setAlertStatus] = useState<AlertsStatusResponse | null>(null);
+  const [pilotStatus, setPilotStatus] = useState<PilotStatusResponse | null>(null);
+  const [burninStatus, setBurninStatus] = useState<BurnInStatusResponse | null>(null);
+  const [burninBusy, setBurninBusy] = useState(false);
+  const [burninNote, setBurninNote] = useState<string | null>(null);
   const [testNote, setTestNote] = useState<string | null>(null);
   const [testingAlert, setTestingAlert] = useState(false);
   const snap = view.snapshot;
+
+  const refreshGovernance = async () => {
+    const [pRes, bRes] = await Promise.allSettled([api.pilotStatus(), api.burninStatus()]);
+    if (pRes.status === "fulfilled") setPilotStatus(pRes.value);
+    if (bRes.status === "fulfilled") setBurninStatus(bRes.value);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -92,10 +107,73 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
       .catch(() => {
         /* older server without /api/alerts/status */
       });
+    api
+      .pilotStatus()
+      .then((res) => {
+        if (alive) setPilotStatus(res);
+      })
+      .catch(() => {
+        /* older server without /api/pilot */
+      });
+    api
+      .burninStatus()
+      .then((res) => {
+        if (alive) setBurninStatus(res);
+      })
+      .catch(() => {
+        /* older server without /api/burnin */
+      });
     return () => {
       alive = false;
     };
   }, []);
+
+  const handleBurnInStart = async () => {
+    setBurninBusy(true);
+    setBurninNote(null);
+    try {
+      const res = await api.burninStart("console_operator", "ibkr_paper");
+      setBurninNote(`Started run ${res.run_id ?? ""} (thresholds frozen: ${(res.thresholds_digest ?? "").slice(0, 12)})`);
+      await refreshGovernance();
+    } catch (err) {
+      setBurninNote(err instanceof Error ? err.message : "Failed to start burn-in");
+    } finally {
+      setBurninBusy(false);
+    }
+  };
+
+  const handleBurnInPremarket = async () => {
+    setBurninBusy(true);
+    setBurninNote(null);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const res = await api.burninPremarket(today);
+      setBurninNote(
+        res.ok
+          ? `Pre-market PASS for ${res.session_date} (${res.realtime_detail ?? "verified"})`
+          : `Pre-market BLOCKED (${res.session_date}): ${res.fails.join("; ")}`,
+      );
+      await refreshGovernance();
+    } catch (err) {
+      setBurninNote(err instanceof Error ? err.message : "Pre-market check failed");
+    } finally {
+      setBurninBusy(false);
+    }
+  };
+
+  const handleBurnInReport = async () => {
+    setBurninBusy(true);
+    setBurninNote(null);
+    try {
+      const res = await api.burninReport("console_operator");
+      setBurninNote(`Signed report written to audit_log (${res.signature_mode}, sha256=${res.sha256.slice(0, 12)}…)`);
+      await refreshGovernance();
+    } catch (err) {
+      setBurninNote(err instanceof Error ? err.message : "Report generation failed");
+    } finally {
+      setBurninBusy(false);
+    }
+  };
 
   const handleTestAlert = async () => {
     setTestingAlert(true);
@@ -447,6 +525,144 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
             </p>
             {testNote ? <p className="small info-txt">{testNote}</p> : null}
           </div>
+        ) : null}
+
+        {/* 4. Stage 1 Infrastructure Scope & 20-Session IBKR Paper Burn-In */}
+        {pilotStatus || burninStatus ? (
+          (() => {
+            const lim = pilotStatus?.active_limits;
+            const bi = burninStatus ?? pilotStatus?.burnin;
+            const stageNum = lim?.stage ?? bi?.pilot_stage ?? 1;
+            const stageName = lim?.name ?? bi?.pilot_name ?? "STAGE_1_MICRO_PILOT";
+            const purpose = lim?.purpose ?? pilotStatus?.stage_purpose ?? bi?.pilot_purpose ?? "";
+            const isInfraOnly = purpose.toUpperCase().includes("INFRASTRUCTURE_ONLY");
+            const biState = bi?.status ?? "NOT_STARTED";
+            const credited = bi?.sessions_credited ?? 0;
+            const target = bi?.sessions_target ?? 20;
+            const pct = target > 0 ? clamp((credited / target) * 100, 0, 100) : 0;
+            const statusCls =
+              biState === "PASSED"
+                ? "mini-badge-ok"
+                : biState === "FAILED" || biState === "HALTED_PENDING_RCA"
+                  ? "mini-badge-bad"
+                  : biState === "IN_PROGRESS"
+                    ? "mini-badge-info"
+                    : "mini-badge-neutral";
+            const rootsTxt = lim?.allowed_roots?.length ? lim.allowed_roots.join(" / ") : "All 8";
+            return (
+              <div className="alert-strip">
+                <div className="sig-head">
+                  <span className="kicker">
+                    Stage {stageNum} Pilot &amp; 20-Session IBKR Burn-In
+                  </span>
+                  <div className="alert-pills mono">
+                    {isInfraOnly ? (
+                      <span
+                        className="mini-badge mini-badge-warn"
+                        title="Validates broker order routing, reconciliation, drop-copy audit & kill-switch — NOT strategy alpha or diversification"
+                      >
+                        INFRASTRUCTURE ONLY
+                      </span>
+                    ) : null}
+                    <span className={`mini-badge ${statusCls}`}>{biState.replace(/_/g, " ")}</span>
+                  </div>
+                </div>
+
+                <p className="small muted">
+                  <b>{stageName}</b> · {rootsTxt} ·{" "}
+                  {lim?.max_contracts_per_root != null ? `${lim.max_contracts_per_root}/root` : "uncapped"} ·{" "}
+                  {lim?.max_total_open_contracts != null ? `${lim.max_total_open_contracts} total lots` : "uncapped"} ·{" "}
+                  {lim?.max_effective_equity_usd != null ? fmtUsd(lim.max_effective_equity_usd, 0) : "uncapped"} cap.
+                  {isInfraOnly
+                    ? " Infrastructure test only (not alpha/diversification; MHG requires reviewed lot-cap change)."
+                    : ""}
+                </p>
+
+                {bi && biState !== "NOT_STARTED" ? (
+                  <>
+                    <div className="mgn-bar-head num">
+                      <span className="muted">
+                        Progress ({bi.sandbox ?? "ibkr_paper"} · digest {(bi.thresholds_digest ?? "").slice(0, 10)})
+                      </span>
+                      <span>
+                        <b>
+                          {credited}/{target}
+                        </b>{" "}
+                        sessions ({bi.sessions_passed ?? 0} pass · {bi.sessions_excused ?? 0} exc) · Drills{" "}
+                        <b>
+                          {bi.kill_drills_passed ?? 0}/{bi.kill_drills_required ?? 4}
+                        </b>{" "}
+                        · Halts{" "}
+                        <b className={(bi.halts ?? 0) > 0 ? "neg" : ""}>
+                          {bi.halts ?? 0}/{bi.max_halts ?? 3}
+                        </b>
+                      </span>
+                    </div>
+                    <span className="risk-track">
+                      <span
+                        style={{
+                          width: `${pct}%`,
+                          background:
+                            biState === "PASSED"
+                              ? POS
+                              : biState === "FAILED" || biState === "HALTED_PENDING_RCA"
+                                ? NEG
+                                : "#60a5fa",
+                        }}
+                      />
+                    </span>
+                  </>
+                ) : (
+                  <p className="small muted">
+                    Primary: IBKR Paper (requires paid CME non-pro L1 real-time data) · 0 recon breaches · ≤1.5× slip ·
+                    &lt;2s weekly kill drill · 3 halts = FAIL.
+                  </p>
+                )}
+
+                <div className="alert-pills">
+                  {biState === "NOT_STARTED" || biState === "FAILED" ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      disabled={burninBusy}
+                      onClick={() => void handleBurnInStart()}
+                    >
+                      {burninBusy ? "Starting…" : "Start 20-Session Run"}
+                    </button>
+                  ) : null}
+                  {biState === "IN_PROGRESS" ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      disabled={burninBusy}
+                      onClick={() => void handleBurnInPremarket()}
+                    >
+                      {burninBusy ? "Checking…" : "Run Pre-Market Check"}
+                    </button>
+                  ) : null}
+                  {biState === "PASSED" || biState === "FAILED" ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      disabled={burninBusy}
+                      onClick={() => void handleBurnInReport()}
+                    >
+                      Signed Audit Report
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    disabled={burninBusy}
+                    onClick={() => void refreshGovernance()}
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {burninNote ? <p className="small info-txt">{burninNote}</p> : null}
+              </div>
+            );
+          })()
         ) : null}
       </div>
 

@@ -1175,3 +1175,117 @@ struct WSMessageEnvelope: Codable, Sendable {
     var trades: [TradeView]?
     var fills: [FillView]?
 }
+
+// MARK: - Stage 1 Pilot Limits & 20-Session IBKR Paper Burn-In
+
+struct PilotStageLimitsView: Codable, Sendable {
+    var stage: Int
+    var name: String
+    var maxEffectiveEquityUsd: Double?
+    var maxContractsPerRoot: Int?
+    var maxTotalOpenContracts: Int?
+    var allowedRoots: [String]?
+    var maxGrossLeverage: Double
+    var maxDailyLossStop: Double
+    var maxHwmLockDd: Double
+    var allowLiveOrders: Bool
+    var purpose: String?
+
+    enum CodingKeys: String, CodingKey {
+        case stage, name, purpose
+        case maxEffectiveEquityUsd = "max_effective_equity_usd"
+        case maxContractsPerRoot = "max_contracts_per_root"
+        case maxTotalOpenContracts = "max_total_open_contracts"
+        case allowedRoots = "allowed_roots"
+        case maxGrossLeverage = "max_gross_leverage"
+        case maxDailyLossStop = "max_daily_loss_stop"
+        case maxHwmLockDd = "max_hwm_lock_dd"
+        case allowLiveOrders = "allow_live_orders"
+    }
+}
+
+struct BurnInStatusView: Codable, Sendable {
+    var status: String
+    var runId: String?
+    var sandbox: String?
+    var stagePurpose: String?
+    var thresholdsDigest: String?
+    var sessionsPassed: Int?
+    var sessionsExcused: Int?
+    var sessionsCredited: Int?
+    var sessionsTarget: Int?
+    var killDrillsPassed: Int?
+    var killDrillsRequired: Int?
+    var halts: Int?
+    var maxHalts: Int?
+    var pendingRootCause: Bool?
+    var exitCriteriaMet: Bool?
+    var pilotStage: Int?
+    var pilotName: String?
+    var pilotPurpose: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, sandbox, halts
+        case runId = "run_id"
+        case stagePurpose = "stage_purpose"
+        case thresholdsDigest = "thresholds_digest"
+        case sessionsPassed = "sessions_passed"
+        case sessionsExcused = "sessions_excused"
+        case sessionsCredited = "sessions_credited"
+        case sessionsTarget = "sessions_target"
+        case killDrillsPassed = "kill_drills_passed"
+        case killDrillsRequired = "kill_drills_required"
+        case maxHalts = "max_halts"
+        case pendingRootCause = "pending_root_cause"
+        case exitCriteriaMet = "exit_criteria_met"
+        case pilotStage = "pilot_stage"
+        case pilotName = "pilot_name"
+        case pilotPurpose = "pilot_purpose"
+    }
+}
+
+struct PilotStatusView: Codable, Sendable {
+    var executionAdapter: String
+    var isLive: Bool
+    var requestedStage: Int
+    var stagePurpose: String?
+    var activeLimits: PilotStageLimitsView
+    var hasUncertainOrders: Bool?
+    var securityFindings: [String]?
+    var burnin: BurnInStatusView?
+
+    enum CodingKeys: String, CodingKey {
+        case burnin
+        case executionAdapter = "execution_adapter"
+        case isLive = "is_live"
+        case requestedStage = "requested_stage"
+        case stagePurpose = "stage_purpose"
+        case activeLimits = "active_limits"
+        case hasUncertainOrders = "has_uncertain_orders"
+        case securityFindings = "security_findings"
+    }
+}
+
+struct BurnInPreMarketResponse: Codable, Sendable {
+    var ok: Bool
+    var sessionDate: String
+    var realtimeDetail: String?
+    var fails: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, fails
+        case sessionDate = "session_date"
+        case realtimeDetail = "realtime_detail"
+    }
+}
+
+struct BurnInReportResponse: Codable, Sendable {
+    var sha256: String
+    var signatureMode: String
+    var summary: BurnInStatusView
+
+    enum CodingKeys: String, CodingKey {
+        case sha256, summary
+        case signatureMode = "signature_mode"
+    }
+}

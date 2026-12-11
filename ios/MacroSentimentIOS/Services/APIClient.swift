@@ -247,6 +247,34 @@ struct APIClient: Sendable {
         return try await post("/api/alerts/test", payload: Payload(message: message))
     }
 
+    // MARK: - Stage 1 Pilot & 20-Session IBKR Paper Burn-In
+
+    func pilotStatus() async throws -> PilotStatusView {
+        try await get("/api/pilot")
+    }
+
+    func burninStatus() async throws -> BurnInStatusView {
+        try await get("/api/burnin")
+    }
+
+    func startBurnIn(operatorName: String = "ios_operator", sandbox: String = "ibkr_paper") async throws -> BurnInStatusView {
+        struct Payload: Encodable {
+            let `operator`: String
+            let sandbox: String
+        }
+        return try await post("/api/burnin/start", payload: Payload(operator: operatorName, sandbox: sandbox))
+    }
+
+    func runBurnInPremarket(sessionDate: String) async throws -> BurnInPreMarketResponse {
+        struct Payload: Encodable { let session_date: String }
+        return try await post("/api/burnin/premarket", payload: Payload(session_date: sessionDate))
+    }
+
+    func generateBurnInReport(signer: String = "ios_operator") async throws -> BurnInReportResponse {
+        struct Payload: Encodable { let signer: String }
+        return try await post("/api/burnin/report", payload: Payload(signer: signer))
+    }
+
     // MARK: - Request Builders
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {

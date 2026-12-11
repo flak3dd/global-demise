@@ -486,3 +486,54 @@ def test_walk_forward_five_folds_anxiety_ablation_and_stress_suite() -> None:
     assert act.locked is True
     assert act.final_breaker_state == "locked"
     assert act.all_outputs_finite is True
+
+
+def test_ibkr_burnin_preflight_script_blocks_live_account_and_passes_clean_paper_env(tmp_path: Path) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "ibkr_burnin_preflight.py"
+    spec = importlib.util.spec_from_file_location("ibkr_burnin_preflight", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    tok_file = tmp_path / "api.token"
+    tok_file.write_text("super-strong-burnin-token-1234567890abcd\n", encoding="utf-8")
+    tok_file.chmod(0o600)
+
+    # 1. Live account U* MUST fail the paper account guard
+    live_env = {
+        "MSA_EXECUTION_ADAPTER": "ibkr",
+        "MSA_BROKER_ACCOUNT_ID": "U1234567",
+        "MSA_LIVE_PILOT_STAGE": "1",
+        "MSA_ACTIVE_ROOTS": "CL,GC",
+        "MSA_HOST": "127.0.0.1",
+        "MSA_API_TOKEN_FILE": str(tok_file),
+        "MSA_BURNIN_SIGNING_KEY": "hmac-test-key",
+    }
+    rep_live = mod.run_preflight(env=live_env, skip_network=True)
+    assert rep_live["ready_for_session_1"] is False
+    by_name = {c["name"]: c for c in rep_live["checks"]}
+    assert by_name["ibkr_account"]["status"] == "FAIL"
+
+    # 2. Including MHG in Stage 1 without reviewed lot-cap revision MUST fail scope check
+    mhg_env = dict(live_env, MSA_BROKER_ACCOUNT_ID="DU9876543", MSA_ACTIVE_ROOTS="CL,GC,HG")
+    rep_mhg = mod.run_preflight(env=mhg_env, skip_network=True)
+    assert rep_mhg["ready_for_session_1"] is False
+    assert {c["name"]: c for c in rep_mhg["checks"]}["stage1_scope"]["status"] == "FAIL"
+
+    # 3. Clean IBKR Paper Stage 1 env passes all local preflight checks
+    paper_env = dict(live_env, MSA_BROKER_ACCOUNT_ID="DU9876543", MSA_ACTIVE_ROOTS="CL,GC")
+    rep_ok = mod.run_preflight(env=paper_env, skip_network=True)
+    assert rep_ok["ready_for_session_1"] is True
+    assert rep_ok["fail_count"] == 0
+
+    # 4. --write-env-template writes valid template
+    tpl = tmp_path / ".env.ibkr_burnin.example"
+    assert mod.main(["--write-env-template", str(tpl)]) == 0
+    txt = tpl.read_text(encoding="utf-8")
+    assert "INFRASTRUCTURE_ONLY" in txt and "DU0000000" in txt
+

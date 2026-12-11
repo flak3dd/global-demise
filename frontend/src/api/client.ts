@@ -3,6 +3,8 @@ import type {
   AlertsStatusResponse,
   AlertTestResponse,
   BarPoint,
+  BurnInPreMarketResponse,
+  BurnInStatusResponse,
   ConflictsResponse,
   EquityHistory,
   EventView,
@@ -10,6 +12,7 @@ import type {
   HealthResponse,
   NewsItemView,
   OutlookView,
+  PilotStatusResponse,
   ProfileUpdates,
   ServerMessage,
   StateSnapshot,
@@ -113,6 +116,17 @@ export const api = {
   alertsStatus: () => request<AlertsStatusResponse>("/api/alerts/status"),
   sendTestAlert: (message?: string) =>
     post<AlertTestResponse>("/api/alerts/test", message ? { message } : {}),
+
+  pilotStatus: () => request<PilotStatusResponse>("/api/pilot"),
+  burninStatus: () => request<BurnInStatusResponse>("/api/burnin"),
+  burninStart: (operator = "operator", sandbox = "ibkr_paper") =>
+    post<BurnInStatusResponse & { ok: boolean }>("/api/burnin/start", { operator, sandbox }),
+  burninPremarket: (sessionDate: string) =>
+    post<BurnInPreMarketResponse>("/api/burnin/premarket", { session_date: sessionDate }),
+  burninReport: (signer = "operator") =>
+    post<{ sha256: string; signature_mode: string; summary: BurnInStatusResponse }>("/api/burnin/report", {
+      signer,
+    }),
 
   start: () => post("/api/engine/start"),
   pause: () => post("/api/engine/pause"),

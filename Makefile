@@ -1,4 +1,4 @@
-.PHONY: run run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-ablate-anxiety backtest-stress backtest-baseline backtest-status backtest-stop burnin-status test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
+.PHONY: run run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-ablate-anxiety backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
 
 # Plain `make` = `make run` = build the UI and start LIVE paper trading (real CME/CFTC/Cboe data + live
 # news wires, CFR conflicts feeding the capped conflict channel). `make synthetic` = offline replay.
@@ -103,9 +103,12 @@ backtest-ablate-anxiety:
 backtest-stress:
 	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --equity 250000 --whole-lots --stress-test
 
-# 20-session IBKR Paper shadow burn-in status
+# 20-session IBKR Paper shadow burn-in status & Session 1 pre-flight audit
 burnin-status:
 	cd backend && uv run python -m macrosentiment.core.burnin status
+
+burnin-preflight:
+	python3 scripts/ibkr_burnin_preflight.py
 
 test:
 	cd backend && uv run pytest -q

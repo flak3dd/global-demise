@@ -18,6 +18,10 @@ struct ControlsTabView: View {
                 circuitBreakerCard(br)
             }
 
+            if store.pilotStatus != nil || store.burninStatus != nil {
+                stage1BurnInCard
+            }
+
             securityIslandAndAlertsCard
 
             strategySwitchesCard
@@ -193,6 +197,156 @@ struct ControlsTabView: View {
                     .strokeBorder(MSATheme.kill.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
             .padding(.top, 4)
+        }
+    }
+
+    // MARK: - Stage 1 Infrastructure Scope & 20-Session IBKR Paper Burn-In
+
+    private var stage1BurnInCard: some View {
+        let pilot = store.pilotStatus
+        let lim = pilot?.activeLimits
+        let bi = store.burninStatus ?? pilot?.burnin
+        let stageNum = lim?.stage ?? bi?.pilotStage ?? 1
+        let stageName = lim?.name ?? bi?.pilotName ?? "STAGE_1_MICRO_PILOT"
+        let purpose = lim?.purpose ?? pilot?.stagePurpose ?? bi?.pilotPurpose ?? ""
+        let isInfraOnly = purpose.uppercased().contains("INFRASTRUCTURE_ONLY")
+        let biState = bi?.status ?? "NOT_STARTED"
+        let credited = bi?.sessionsCredited ?? 0
+        let target = bi?.sessionsTarget ?? 20
+        let drillsPassed = bi?.killDrillsPassed ?? 0
+        let drillsReq = bi?.killDrillsRequired ?? 4
+        let halts = bi?.halts ?? 0
+        let maxHalts = bi?.maxHalts ?? 3
+        let busy = store.busyKeys.contains("burnin:action")
+        let statusColor: Color = {
+            switch biState {
+            case "PASSED": return MSATheme.calm
+            case "FAILED", "HALTED_PENDING_RCA": return MSATheme.panic
+            case "IN_PROGRESS": return MSATheme.info
+            default: return MSATheme.muted
+            }
+        }()
+        let rootsStr = (lim?.allowedRoots?.isEmpty == false) ? (lim?.allowedRoots?.joined(separator: " / ") ?? "CL / GC") : "All 8"
+
+        return SurfaceCard(padding: 14, accentEdge: isInfraOnly ? MSATheme.anxiety : statusColor) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("STAGE \(stageNum) PILOT & 20-SESSION IBKR BURN-IN")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundStyle(MSATheme.muted)
+                    Text(stageName)
+                        .font(MSATheme.mono(12, weight: .semibold))
+                        .foregroundStyle(MSATheme.text)
+                }
+                Spacer()
+                Text(biState.replacingOccurrences(of: "_", with: " "))
+                    .font(MSATheme.mono(9.5, weight: .bold))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(statusColor.opacity(0.15))
+                    .clipShape(Capsule())
+            }
+
+            if isInfraOnly {
+                HStack(spacing: 6) {
+                    Text("INFRASTRUCTURE ONLY")
+                        .font(MSATheme.mono(9, weight: .bold))
+                        .foregroundStyle(MSATheme.anxiety)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(MSATheme.anxiety.opacity(0.16))
+                        .clipShape(Capsule())
+                    Text("\(rootsStr) · \(lim?.maxContractsPerRoot ?? 1)/root · \(lim?.maxTotalOpenContracts ?? 2) total lots · \(MSAFormat.usd(lim?.maxEffectiveEquityUsd ?? 25_000, decimals: 0)) cap")
+                        .font(MSATheme.mono(10))
+                        .foregroundStyle(MSATheme.text2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
+                Text("Validates broker order routing, reconciliation, audit & kill-switch — NOT alpha or copper diversification. Adding MHG requires a signed lot-cap review.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(MSATheme.muted)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                MetricTile(
+                    label: "Sessions",
+                    value: "\(credited)/\(target)",
+                    valueColor: biState == "PASSED" ? MSATheme.calm : MSATheme.text,
+                    detail: "\(bi?.sessionsPassed ?? 0) pass · \(bi?.sessionsExcused ?? 0) exc"
+                )
+                MetricTile(
+                    label: "Kill Drills",
+                    value: "\(drillsPassed)/\(drillsReq)",
+                    detail: "< 2,000 ms"
+                )
+                MetricTile(
+                    label: "Halts",
+                    value: "\(halts)/\(maxHalts)",
+                    valueColor: halts > 0 ? MSATheme.panic : MSATheme.calm,
+                    detail: "3 halts = FAIL"
+                )
+            }
+
+            if let dig = bi?.thresholdsDigest, !dig.isEmpty {
+                Text("Frozen thresholds (\(bi?.sandbox ?? "ibkr_paper")): sha256 \(dig.prefix(16))…")
+                    .font(MSATheme.mono(9.5))
+                    .foregroundStyle(MSATheme.muted)
+            } else {
+                Text("Requires paid CME non-pro Level 1 real-time data on IBKR Paper (delayed 15m data fails pre-market gate).")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(MSATheme.muted)
+            }
+
+            HStack(spacing: 8) {
+                if biState == "NOT_STARTED" || biState == "FAILED" {
+                    Button {
+                        MSAHaptics.selection()
+                        store.startBurnInRun()
+                    } label: {
+                        Text(busy ? "Starting…" : "Start 20-Session Run")
+                            .font(MSATheme.mono(11, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(MSATheme.bg)
+                            .background(MSATheme.info)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                } else if biState == "IN_PROGRESS" {
+                    Button {
+                        MSAHaptics.selection()
+                        store.runBurnInPremarketToday()
+                    } label: {
+                        Text(busy ? "Checking…" : "Run Pre-Market Check")
+                            .font(MSATheme.mono(11, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(MSATheme.bg)
+                            .background(MSATheme.calm)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                } else if biState == "PASSED" {
+                    Button {
+                        MSAHaptics.selection()
+                        store.generateBurnInSignedReport()
+                    } label: {
+                        Text(busy ? "Signing…" : "Signed Audit Report")
+                            .font(MSATheme.mono(11, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(MSATheme.bg)
+                            .background(MSATheme.calm)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+            }
         }
     }
 

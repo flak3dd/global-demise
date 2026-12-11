@@ -52,6 +52,8 @@ final class ConsoleStore: ObservableObject {
     @Published private(set) var pumpTrades: PumpTradesResponse?
     @Published var pumpModeFilter: String = "all"
     @Published private(set) var sentinelStatus: SentinelStatusResponse?
+    @Published private(set) var pilotStatus: PilotStatusView?
+    @Published private(set) var burninStatus: BurnInStatusView?
 
     // MARK: - Live Activity & Alert Monitor Services
     let liveActivity = LiveActivityManager()
@@ -536,9 +538,75 @@ final class ConsoleStore: ObservableObject {
 
     func refreshSentinelOnce() async {
         guard let api = client else { return }
-        if let s = try? await api.sentinelStatus() {
+        async let sentTask = try? api.sentinelStatus()
+        async let pilotTask = try? api.pilotStatus()
+        async let burninTask = try? api.burninStatus()
+        let (s, p, b) = await (sentTask, pilotTask, burninTask)
+        if let s {
             sentinelStatus = s
             alerts.evaluateSentinel(s)
+        }
+        if let p { pilotStatus = p }
+        if let b { burninStatus = b }
+    }
+
+    func startBurnInRun() {
+        guard let api = client else { return }
+        let key = "burnin:action"
+        guard !busyKeys.contains(key) else { return }
+        busyKeys.insert(key)
+        Task {
+            defer { busyKeys.remove(key) }
+            do {
+                let res = try await api.startBurnIn()
+                burninStatus = res
+                await refreshSentinelOnce()
+                showToast("Burn-In Started", subtitle: "20-session IBKR Paper run frozen (\(res.runId ?? ""))")
+            } catch {
+                showToast("Burn-In Start Failed", subtitle: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func runBurnInPremarketToday() {
+        guard let api = client else { return }
+        let key = "burnin:action"
+        guard !busyKeys.contains(key) else { return }
+        busyKeys.insert(key)
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        let today = df.string(from: Date())
+        Task {
+            defer { busyKeys.remove(key) }
+            do {
+                let res = try await api.runBurnInPremarket(sessionDate: today)
+                await refreshSentinelOnce()
+                if res.ok {
+                    showToast("Pre-Market PASS", subtitle: "\(res.sessionDate) · \(res.realtimeDetail ?? "verified")")
+                } else {
+                    showToast("Pre-Market BLOCKED", subtitle: res.fails.joined(separator: "; "), isError: true)
+                }
+            } catch {
+                showToast("Pre-Market Check Failed", subtitle: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func generateBurnInSignedReport() {
+        guard let api = client else { return }
+        let key = "burnin:action"
+        guard !busyKeys.contains(key) else { return }
+        busyKeys.insert(key)
+        Task {
+            defer { busyKeys.remove(key) }
+            do {
+                let res = try await api.generateBurnInReport()
+                burninStatus = res.summary
+                showToast("Audit Report Signed", subtitle: "\(res.signatureMode) · \(res.sha256.prefix(12))…")
+            } catch {
+                showToast("Report Failed", subtitle: error.localizedDescription, isError: true)
+            }
         }
     }
 

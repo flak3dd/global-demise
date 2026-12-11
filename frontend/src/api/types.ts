@@ -696,6 +696,65 @@ export interface AlertTestResponse {
   note: string;
 }
 
+export interface PilotStageLimitsView {
+  stage: number;
+  name: string;
+  max_effective_equity_usd: number | null;
+  max_contracts_per_root: number | null;
+  max_total_open_contracts: number | null;
+  allowed_roots: string[] | null;
+  max_gross_leverage: number;
+  max_daily_loss_stop: number;
+  max_hwm_lock_dd: number;
+  name_cap_frac: number;
+  sector_cap_frac: number;
+  allow_live_orders: boolean;
+  purpose?: string;
+  validates?: string[];
+  does_not_validate?: string[];
+}
+
+export interface BurnInStatusResponse {
+  status: "NOT_STARTED" | "IN_PROGRESS" | "HALTED_PENDING_RCA" | "PASSED" | "FAILED" | string;
+  run_id?: string;
+  sandbox?: string;
+  stage_purpose?: string;
+  thresholds_digest?: string;
+  sessions_passed?: number;
+  sessions_excused?: number;
+  sessions_credited?: number;
+  sessions_target?: number;
+  kill_drills_passed?: number;
+  kill_drills_required?: number;
+  halts?: number;
+  max_halts?: number;
+  pending_root_cause?: boolean;
+  exit_criteria_met?: boolean;
+  pilot_stage?: number;
+  pilot_name?: string;
+  pilot_purpose?: string;
+  thresholds?: Record<string, unknown>;
+}
+
+export interface PilotStatusResponse {
+  execution_adapter: string;
+  is_live: boolean;
+  requested_stage: number;
+  stage_purpose?: string;
+  active_limits: PilotStageLimitsView;
+  stage_notes: string[];
+  has_uncertain_orders: boolean;
+  security_findings: string[];
+  burnin?: BurnInStatusResponse;
+}
+
+export interface BurnInPreMarketResponse {
+  ok: boolean;
+  session_date: string;
+  realtime_detail?: string;
+  fails: string[];
+}
+
 export type ServerMessage =
   | { type: "hello"; state: StateSnapshot }
   | {
