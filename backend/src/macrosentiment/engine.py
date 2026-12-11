@@ -47,7 +47,9 @@ from macrosentiment.api.schemas import (
     WorldSummaryView,
 )
 from macrosentiment.broker.execution_adapter import (
+    CalendarSpreadRollRequest,
     ExecutionAdapter,
+    OrderSide,
     ReconciliationReport,
     create_execution_adapter,
 )
@@ -60,6 +62,12 @@ from macrosentiment.broker.futures_paper import (
     gate_increase,
     stressed_margin,
 )
+from macrosentiment.broker.order_router import (
+    KillSwitchLatencyReport,
+    OrderRouter,
+    make_client_order_id,
+)
+from macrosentiment.broker.parity import ParityTracker
 from macrosentiment.config import (
     PROFILE_BOUNDS,
     PROFILE_NULLABLE,
@@ -102,6 +110,12 @@ from macrosentiment.core.features import (
     validate_commodity_bar,
 )
 from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed
+from macrosentiment.core.ops_resilience import (
+    ClockSyncStatus,
+    audit_runtime_security,
+    check_clock_sync,
+    check_market_sanity,
+)
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
 from macrosentiment.core.pit import scheduled_event_state
@@ -137,6 +151,12 @@ from macrosentiment.core.sizing_c import (
     min_equity_for_one_lot,
     sector_corr_multiplier,
     target_contracts_detailed,
+)
+from macrosentiment.core.staged_pilot import (
+    PilotStageLimits,
+    StageReviewApproval,
+    apply_staged_pilot_cap,
+    resolve_pilot_limits,
 )
 from macrosentiment.data.commodities_feed import LiveCommodityFeed, RawPriceTick, SyntheticCommodityFeed
 from macrosentiment.data.sentiment_live import NarrativeClusterTracker, ScoredNewsItem
@@ -257,7 +277,14 @@ def _apply_profile(cand: Candidate, prof: StrategyProfile) -> Candidate:
 class Engine:
     """MacroSentiment Alpha v3.2 multi-commodity engine."""
 
-    def __init__(self, settings: Settings, store: Store, hub: Hub | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        hub: Hub | None = None,
+        *,
+        execution_adapter: ExecutionAdapter | None = None,
+    ) -> None:
         self.settings = settings
         self.store = store
         self.hub = hub or Hub()
@@ -325,14 +352,44 @@ class Engine:
             tbill_rate=settings.tbill_rate,
             lot_step=self.lot_step,
             margin_model=settings.margin_model,
+            cfd_max_portfolio_leverage=settings.cfd_max_portfolio_leverage,
+            cfd_min_mco_buffer=settings.cfd_min_mco_buffer,
+            cfd_dated=settings.cfd_dated,
         )
-        self.execution_adapter: ExecutionAdapter = create_execution_adapter(
-            settings.execution_adapter,
-            broker=self.broker,
-            account_id=settings.broker_account_id,
+        self.execution_adapter: ExecutionAdapter = (
+            execution_adapter
+            if execution_adapter is not None
+            else create_execution_adapter(
+                settings.execution_adapter,
+                broker=self.broker,
+                account_id=settings.broker_account_id,
+            )
+        )
+        self.pilot_approval: StageReviewApproval | None = StageReviewApproval.load(settings.stage_approval_path)
+        self.pilot_limits: PilotStageLimits
+        self.pilot_notes: list[str]
+        self.pilot_limits, self.pilot_notes = resolve_pilot_limits(
+            settings.live_pilot_stage,
+            approval=self.pilot_approval,
         )
         self.breaker = CircuitBreaker()
+        if is_live_adapter:
+            # Staged live pilot imposes strictly tighter loss ceilings than research defaults.
+            self.breaker.daily_loss_stop = min(self.breaker.daily_loss_stop, self.pilot_limits.max_daily_loss_stop)
+            self.breaker.lock_dd_hwm = min(self.breaker.lock_dd_hwm, self.pilot_limits.max_hwm_lock_dd)
         self.breaker.new_session(settings.starting_equity)
+        self.order_router = OrderRouter(
+            self.execution_adapter,
+            self.store,
+            max_orders_per_min=settings.max_orders_per_min,
+        )
+        self.parity = ParityTracker()
+        self.last_clock_sync: ClockSyncStatus | None = None
+        self.security_findings: list[str] = audit_runtime_security(
+            host=settings.host,
+            api_token=settings.api_token,
+            execution_adapter=settings.execution_adapter,
+        )
         self._eq_20d: deque[float] = deque([settings.starting_equity], maxlen=20 * 78)
         self._last_cme_session_date: date | None = None
 
@@ -408,6 +465,20 @@ class Engine:
                 "code_version": self._code_version,
             }
         )
+        self.store.append_audit(
+            ts=datetime.now(UTC).isoformat(),
+            kind="config",
+            payload={
+                "config_hash": self.config_hash,
+                "execution_adapter": settings.execution_adapter,
+                "pilot_stage": self.pilot_limits.name,
+                "pilot_notes": list(self.pilot_notes),
+                "security_findings": list(self.security_findings),
+                "config": self.config_snapshot,
+            },
+            config_hash=self.config_hash,
+        )
+        self.store.commit()
 
     def _sizing_overrides(self) -> dict[str, Any]:
         ov: dict[str, Any] = {}
@@ -1085,6 +1156,15 @@ class Engine:
         if root not in self.active_roots:
             return 0, 0.0, "watch_only", m_corr, ev_state.m_event
 
+        if (
+            self.execution_adapter.is_live
+            and self.pilot_limits.allowed_roots is not None
+            and root not in self.pilot_limits.allowed_roots
+        ):
+            cur_blocked = self.broker.direction_position(root)
+            if cur_blocked == 0:
+                return 0, 0.0, f"pilot_stage{self.pilot_limits.stage}_root_blocked", m_corr, ev_state.m_event
+
         px_live = self._mark_price_for(root)
         px = px_live if px_live > 0 else bar.close
 
@@ -1102,8 +1182,14 @@ class Engine:
             tr0 = pos0.trimmed_qty if pos0 is not None else 0
             hold_qty = cur0 + tr0 if cur0 != 0 else 0  # pre-trim size (signed trims are re-applied below)
 
+        sizing_equity = (
+            min(equity, self.pilot_limits.max_effective_equity_usd)
+            if (self.execution_adapter.is_live and self.pilot_limits.max_effective_equity_usd is not None)
+            else equity
+        )
+
         whole, frac, binding = target_contracts_detailed(
-            equity=equity,
+            equity=sizing_equity,
             direction=d_eff,
             sigma_target_ann=self.settings.eff_sigma_target,
             sigma_fc_ann=max(feats.vol_fc_ann, 0.05),
@@ -1183,7 +1269,13 @@ class Engine:
                     root=root,
                     sector_of={r: s.sector for r, s in SPECS.items()},
                     root_risk=held_risk,
-                    risk_budget=equity * self.settings.eff_book_risk_frac * max(n_eff_val, 1.0),
+                    risk_budget=sizing_equity * self.settings.eff_book_risk_frac * max(n_eff_val, 1.0),
+                    sector_cap_frac=(
+                        self.pilot_limits.sector_cap_frac if self.execution_adapter.is_live else 0.40
+                    ),
+                    name_cap_frac=(
+                        self.pilot_limits.name_cap_frac if self.execution_adapter.is_live else 0.20
+                    ),
                 )
                 if allowed_risk < proposed_risk:
                     cap_n = self.broker.quantize(allowed_risk / stop_risk_per_contract)
@@ -1193,6 +1285,22 @@ class Engine:
                         binding = "sector_or_name_cap"
 
         cur_pos = self.broker.direction_position(root)
+        if self.execution_adapter.is_live:
+            other_contracts = sum(abs(p.qty) for p in self.broker.positions.values() if p.root != root)
+            whole_pilot, pilot_reason = apply_staged_pilot_cap(
+                limits=self.pilot_limits,
+                root=root,
+                cur_qty=cur_pos,
+                proposed_qty=whole,
+                other_open_contracts=other_contracts,
+                price=px,
+                point_value=pv,
+                other_notional_usd=other_notional,
+                equity=equity,
+            )
+            if pilot_reason is not None:
+                whole = whole_pilot
+                binding = pilot_reason
         pos_obj = self.broker.positions.get(f"direction:{root}")
         active_trim = pos_obj.trimmed_qty if pos_obj is not None else 0
         adjusted_whole = whole - active_trim if (whole != 0 and (whole > 0) == (cur_pos >= 0)) else whole
@@ -1312,13 +1420,109 @@ class Engine:
                 else:
                     slot.edge_suppress_sig = ""
 
+            # Market sanity check (crossed/inverted OHLC or fat-finger print) before submitting orders
+            delta_qty = timed - cur_qty
+            if abs(delta_qty) > 1e-9:
+                sanity = check_market_sanity(b, prev_close=slot.prev_day_close)
+                if not sanity.ok:
+                    self._emit_event(
+                        ts,
+                        "market_sanity_fault",
+                        "error",
+                        f"{root}: order blocked by market sanity guard ({', '.join(sanity.faults)})",
+                        {"root": root, "faults": sanity.faults},
+                    )
+                    self.store.append_audit(
+                        ts=ts.isoformat(),
+                        kind="risk_check",
+                        payload={"root": root, "check": "market_sanity", "ok": False, "faults": sanity.faults},
+                    )
+                    continue
+
+            exec_target = timed
+            exec_ref_price = b.close
+            cid: str | None = None
+            if abs(delta_qty) > 1e-9:
+                order_side: OrderSide = "BUY" if delta_qty > 0 else "SELL"
+                cid = make_client_order_id(
+                    ts=ts,
+                    root=root,
+                    contract=b.held_contract,
+                    sleeve="direction",
+                    hypothesis="H5+H6",
+                    side=order_side,
+                    qty=abs(delta_qty),
+                    tag=reason,
+                )
+                self.parity.record_intended(
+                    client_order_id=cid,
+                    ts=ts,
+                    root=root,
+                    exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
+                    contract=exec_contract_code(slot.spec, b.held_contract, self.settings.prefer_micro),
+                    sleeve="direction",
+                    hypothesis="H5+H6",
+                    side=order_side,
+                    intended_qty=abs(delta_qty),
+                    intended_price=b.close,
+                    intended_cost_usd=ec.total_cost_usd if ec is not None else 0.0,
+                )
+                if self.execution_adapter.is_live:
+                    stop_dist = self.profile.dir_k_stop * atr_map[root]
+                    stop_px = max(slot.spec.tick, b.close - stop_dist if order_side == "BUY" else b.close + stop_dist)
+                    ord_rec, brk_res, ack_ms = self.order_router.submit_bracket(
+                        client_order_id=cid,
+                        root=root,
+                        exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
+                        contract=exec_contract_code(slot.spec, b.held_contract, self.settings.prefer_micro),
+                        sleeve="direction",
+                        hypothesis="H5+H6",
+                        side=order_side,
+                        qty=int(round(abs(delta_qty))),
+                        stop_price=stop_px,
+                        ref_price=b.close,
+                    )
+                    self.parity.record_broker(
+                        cid,
+                        qty=ord_rec.filled_qty,
+                        price=ord_rec.avg_fill_price,
+                        cost_usd=float(brk_res.raw.get("commission", 0.0)) if brk_res is not None else 0.0,
+                        status=ord_rec.status,
+                        ack_latency_ms=ack_ms,
+                    )
+                    if ord_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN"):
+                        self._emit_event(
+                            ts,
+                            "live_order_fault",
+                            "error",
+                            f"{root}: live adapter order {ord_rec.status} ({ord_rec.reject_reason or cid})",
+                            ord_rec.as_dict(),
+                        )
+                        if ord_rec.status == "UNKNOWN" or ord_rec.reject_reason == "runaway_order_rate_limit":
+                            self._halt_on_control_breach(
+                                ts,
+                                f"Live order control halt on {root}: {ord_rec.status} ({ord_rec.reject_reason})",
+                                ord_rec.as_dict(),
+                            )
+                        slot.last_rebalance_day = d_et
+                        continue
+                    if ord_rec.filled_qty <= 0:
+                        # Working order awaiting async fill — do not mutate local position until filled
+                        slot.last_rebalance_day = d_et
+                        continue
+                    exec_target = cur_qty + (ord_rec.filled_qty if delta_qty > 0 else -ord_rec.filled_qty)
+                    if ord_rec.avg_fill_price > 0.0:
+                        exec_ref_price = ord_rec.avg_fill_price
+                    if brk_res is not None and brk_res.raw.get("fill_id"):
+                        self.order_router.known_fill_ids.add(str(brk_res.raw["fill_id"]))
+
             prev_fills_len = len(self.broker.fills)
             fill, c_cnt = self.broker.rebalance_direction_book(
                 ts=ts,
                 root=root,
                 contract=b.held_contract,
-                target_qty=timed,
-                ref_price=b.close,
+                target_qty=exec_target,
+                ref_price=exec_ref_price,
                 atr_1d=atr_map[root],
                 regime=slot.regime.state,
                 limit_locked=b.limit_locked,
@@ -1326,6 +1530,27 @@ class Engine:
             )
             closed_for_prob += c_cnt
             if fill is not None:
+                if cid is not None:
+                    self.parity.record_simulated(
+                        cid,
+                        qty=abs(fill.qty),
+                        price=fill.price,
+                        cost_usd=fill.commission,
+                    )
+                    self.store.append_audit(
+                        ts=ts.isoformat(),
+                        kind="order_fill",
+                        payload={
+                            "client_order_id": cid,
+                            "root": root,
+                            "contract": fill.contract,
+                            "qty": fill.qty,
+                            "price": fill.price,
+                            "commission": fill.commission,
+                            "sleeve": "direction",
+                            "live_routed": self.execution_adapter.is_live,
+                        },
+                    )
                 if len(self.broker.fills) - prev_fills_len >= 2:
                     self._record_fill(self.broker.fills[prev_fills_len], None, pos_qty_after=0)
                 self._record_fill(fill, sig_rep, pos_qty_after=self.broker.direction_position(root))
@@ -1508,6 +1733,20 @@ class Engine:
                         if (slot.last_feats and slot.last_feats.atr_1d)
                         else max(bar.close * 0.018, slot.spec.tick * 10)
                     )
+                    if self.execution_adapter.is_live:
+                        self.order_router.submit_roll(
+                            CalendarSpreadRollRequest(
+                                root=root,
+                                exec_symbol=pos_dir.exec_symbol,
+                                from_contract=exec_contract_code(
+                                    slot.spec, pos_dir.contract, self.settings.prefer_micro
+                                ),
+                                to_contract=exec_contract_code(
+                                    slot.spec, bar.held_contract, self.settings.prefer_micro
+                                ),
+                                qty=int(round(pos_dir.qty)),
+                            )
+                        )
                     roll_rec = self.broker.execute_calendar_roll(
                         ts=bar.ts,
                         root=root,
@@ -2088,14 +2327,76 @@ class Engine:
                     continue
                 self.locks.reserve(cand.hypothesis, cand.lock_key)
                 cid = cand.lock_key.split(":cluster:")[1] if ":cluster:" in cand.lock_key else None
+                tac_qty = signed_u
+                tac_px = ref_px
+                tac_order_id = make_client_order_id(
+                    ts=bar.ts,
+                    root=root,
+                    contract=cand.contract,
+                    sleeve="tactical",
+                    hypothesis=cand.hypothesis,
+                    side="BUY" if signed_u > 0 else "SELL",
+                    qty=abs(signed_u),
+                    tag=cand.lock_key,
+                )
+                self.parity.record_intended(
+                    client_order_id=tac_order_id,
+                    ts=bar.ts,
+                    root=root,
+                    exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
+                    contract=exec_contract_code(slot.spec, cand.contract, self.settings.prefer_micro),
+                    sleeve="tactical",
+                    hypothesis=cand.hypothesis,
+                    side="BUY" if signed_u > 0 else "SELL",
+                    intended_qty=abs(signed_u),
+                    intended_price=ref_px,
+                    intended_cost_usd=tac_ec.total_cost_usd,
+                )
+                if self.execution_adapter.is_live:
+                    t_side: OrderSide = "BUY" if signed_u > 0 else "SELL"
+                    s_dist = cand.k_stop * cand.stop_atr
+                    s_px = max(slot.spec.tick, ref_px - s_dist if t_side == "BUY" else ref_px + s_dist)
+                    t_px = (
+                        ref_px + cand.target_r * s_dist
+                        if t_side == "BUY"
+                        else max(slot.spec.tick, ref_px - cand.target_r * s_dist)
+                    )
+                    t_rec, _, t_lat = self.order_router.submit_bracket(
+                        client_order_id=tac_order_id,
+                        root=root,
+                        exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
+                        contract=exec_contract_code(slot.spec, cand.contract, self.settings.prefer_micro),
+                        sleeve="tactical",
+                        hypothesis=cand.hypothesis,
+                        side=t_side,
+                        qty=int(round(abs(signed_u))),
+                        stop_price=s_px,
+                        target_price=t_px,
+                        ref_price=ref_px,
+                    )
+                    self.parity.record_broker(
+                        tac_order_id,
+                        qty=t_rec.filled_qty,
+                        price=t_rec.avg_fill_price,
+                        cost_usd=0.0,
+                        status=t_rec.status,
+                        ack_latency_ms=t_lat,
+                    )
+                    if t_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN") or t_rec.filled_qty <= 0:
+                        self.locks.release(cand.hypothesis, cand.lock_key)
+                        continue
+                    tac_qty = t_rec.filled_qty if signed_u > 0 else -t_rec.filled_qty
+                    if t_rec.avg_fill_price > 0.0:
+                        tac_px = t_rec.avg_fill_price
+
                 fill = self.broker.open_tactical(
                     ts=bar.ts,
                     root=root,
                     contract=cand.contract,
                     hypothesis=cand.hypothesis,
                     lock_key=cand.lock_key,
-                    qty=signed_u,
-                    ref_price=ref_px,
+                    qty=tac_qty,
+                    ref_price=tac_px,
                     stop_atr=cand.stop_atr,
                     k_stop=cand.k_stop,
                     target_r=cand.target_r,
@@ -2104,6 +2405,9 @@ class Engine:
                     cluster_id=cid,
                 )
                 if fill is not None:
+                    self.parity.record_simulated(
+                        tac_order_id, qty=abs(fill.qty), price=fill.price, cost_usd=fill.commission
+                    )
                     self.locks.consume(cand.hypothesis, cand.lock_key)
                     self._record_fill(fill, tac_rep)
                     self._emit_event(
@@ -2254,6 +2558,12 @@ class Engine:
                                     data={"age_min": round(age_m, 1)},
                                 )
                     tick_sleep = max(0.5, min(self.settings.live_tick_s, self.settings.live_poll_s))
+                    if (
+                        self.execution_adapter.is_live
+                        and (time.monotonic() - self.order_router.last_reconcile_mono)
+                        >= self.settings.reconcile_interval_s
+                    ):
+                        await asyncio.to_thread(self.reconcile)
                     await asyncio.sleep(tick_sleep)
                 else:
                     assert self._syn_feed is not None
@@ -2426,33 +2736,193 @@ class Engine:
                 if slot_f.ticks:
                     slot_f.append_tick(replace_tick_equity(slot_f.ticks[-1], ts, eq_now))
         self._emit_event(ts, "operator_flatten", "warn", f"Operator flattened {len(fills)} open position(s)")
+        self.store.append_audit(
+            ts=ts.isoformat(),
+            kind="operator_intervention",
+            payload={"action": "flatten", "flattened": len(fills)},
+        )
         self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
         return len(fills)
 
-    def kill(self) -> None:
+    def _halt_on_control_breach(self, ts: datetime, reason: str, data: dict[str, Any] | None = None) -> None:
+        """Automatically halt trading on unresolved reconciliation, runaway-order, or clock-skew breach."""
+        self.breaker.state = BreakerState.HALTED
+        self.status = "paused"
+        self._emit_event(ts, "control_halt", "error", reason, data or {})
+        self.store.append_audit(ts=ts.isoformat(), kind="control_halt", payload={"reason": reason, **(data or {})})
+        self._dispatch_alert(
+            kind="breaker_transition",
+            severity="critical",
+            title="AUTOMATIC CONTROL HALT",
+            message=reason,
+            dedup_key=f"control_halt:{reason[:48]}",
+            data=data or {},
+        )
+        self._persist_state(force=True)
+        self.store.commit()
+        self._broadcast_status()
+
+    def reconcile(self, *, halt_on_breach: bool = True) -> ReconciliationReport:
+        """Run independent position, open-order, fill, cash, margin, fee & drop-copy reconciliation."""
+        regimes = self._regimes_map()
+        rep = self.order_router.reconcile_now(
+            local_positions=self.broker.positions,
+            local_equity=self.broker.equity(),
+            local_margin_used=self.broker.initial_margin_used(regimes),
+            local_cash=self.broker.cash,
+            local_fees=self.broker.cumulative_fees,
+        )
+        if not rep.is_clean and halt_on_breach:
+            ts = self.market_time or datetime.now(UTC)
+            self._halt_on_control_breach(
+                ts,
+                f"Reconciliation mismatch halted engine: {'; '.join(rep.breaches)}",
+                rep.as_dict(),
+            )
+        return rep
+
+    def reconnect_broker(self, *, halt_on_breach: bool = True) -> ReconciliationReport:
+        """Reconnect broker adapter, recover any UNKNOWN/PARTIAL orders, and reconcile before resuming."""
+        regimes = self._regimes_map()
+        rep = self.order_router.reconnect_and_recover(
+            local_positions=self.broker.positions,
+            local_equity=self.broker.equity(),
+            local_margin_used=self.broker.initial_margin_used(regimes),
+            local_cash=self.broker.cash,
+            local_fees=self.broker.cumulative_fees,
+        )
+        if not rep.is_clean and halt_on_breach:
+            ts = self.market_time or datetime.now(UTC)
+            self._halt_on_control_breach(
+                ts,
+                f"Post-reconnect reconciliation mismatch: {'; '.join(rep.breaches)}",
+                rep.as_dict(),
+            )
+        return rep
+
+    def check_clock(self, reference_utc: datetime, *, source: str = "broker_server") -> ClockSyncStatus:
+        """Verify local wall clock against authoritative broker/exchange UTC timestamp."""
+        st = check_clock_sync(
+            reference_utc=reference_utc,
+            reference_source=source,
+            max_allowed_ms=self.settings.max_clock_skew_ms,
+        )
+        self.last_clock_sync = st
+        self.store.append_audit(ts=st.checked_at, kind="clock_sync", payload=st.as_dict())
+        if not st.ok:
+            self.data_fault = True
+            self._halt_on_control_breach(
+                datetime.now(UTC),
+                f"Clock skew {st.skew_ms:+.1f}ms exceeds +/-{st.max_allowed_ms:.0f}ms ({source})",
+                st.as_dict(),
+            )
+        else:
+            self.store.commit()
+        return st
+
+    def capital_tier_plan(self) -> CapitalTierPlan:
+        """Compute exact integer-lot capital-tier allocations across active roots."""
+        eq = self.broker.equity()
+        regimes = self._regimes_map()
+        active_list = [r for r in UNIVERSE_ORDER if r in self.active_roots]
+        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_list))
+        cands: list[RootCandidate] = []
+        for root in active_list:
+            slot = self.slots[root]
+            b, f = slot.last_bar, slot.last_feats
+            if b is None or f is None or b.close <= 0.0:
+                continue
+            spec = slot.spec
+            atr = f.atr_1d or max(b.close * 0.018, spec.tick * 10)
+            mpc = stressed_margin(
+                spec,
+                slot.regime.state,
+                self.settings.prefer_micro,
+                price=b.close,
+                margin_model=self.settings.margin_model,
+            )
+            cands.append(
+                RootCandidate(
+                    root=root,
+                    exec_symbol=spec.exec_symbol(self.settings.prefer_micro),
+                    direction=f.direction,
+                    price=b.close,
+                    point_value=spec.exec_point_value(self.settings.prefer_micro),
+                    sigma_target_ann=self.settings.eff_sigma_target,
+                    sigma_fc_ann=max(f.vol_fc_ann, 0.05),
+                    n_eff=n_eff_val,
+                    stop_atr=atr,
+                    k_stop=self.profile.dir_k_stop,
+                    daily_atr=atr,
+                    risk_frac=self.settings.eff_book_risk_frac,
+                    margin_per_contract=mpc,
+                    m_fear_c=m_fear(f.f_tilde, kappa=self.fear_kappa),
+                    m_regime=self._regime_mult(slot.regime.state),
+                    m_cb=self.breaker.risk_scale(),
+                    max_gap_loss_frac=self.profile.max_gap_loss_frac,
+                    gap_sigma=grain_gap_sigma(spec, atr),
+                )
+            )
+        return optimize_capital_tiers(
+            equity=eq,
+            margin_available=self.broker.margin_free_for_book(regimes),
+            candidates=cands,
+        )
+
+    def pilot_status(self) -> dict[str, Any]:
+        """Current staged capital limits, approval state, and operational resilience checks."""
+        return {
+            "execution_adapter": self.settings.execution_adapter,
+            "is_live": self.execution_adapter.is_live,
+            "requested_stage": self.settings.live_pilot_stage,
+            "active_limits": self.pilot_limits.as_dict(),
+            "stage_notes": list(self.pilot_notes),
+            "approval": asdict(self.pilot_approval) if self.pilot_approval is not None else None,
+            "has_uncertain_orders": self.order_router.has_uncertain_orders,
+            "duplicate_blocks": self.order_router.duplicate_blocks,
+            "runaway_blocks": self.order_router.runaway_blocks,
+            "reconnect_count": self.order_router.reconnect_count,
+            "last_clock_sync": self.last_clock_sync.as_dict() if self.last_clock_sync is not None else None,
+            "security_findings": list(self.security_findings),
+            "last_kill_report": (
+                self.order_router.last_kill_report.as_dict()
+                if self.order_router.last_kill_report is not None
+                else None
+            ),
+        }
+
+    def kill(self) -> KillSwitchLatencyReport:
         ts = self.market_time or datetime.now(UTC)
-        n = self.flatten()
+        # Lock breaker & mark killed FIRST so no concurrent decision can submit an order under impaired connectivity.
         self.breaker.lock()
         self.status = "killed"
+        kill_rep = self.order_router.emergency_cancel_and_flatten(local_positions=self.broker.positions)
+        n = self.flatten()
         self._emit_event(
             ts,
             "kill_switch",
             "error",
-            f"KILL SWITCH ENGAGED: flattened {n} position(s) and LOCKED circuit breaker.",
+            f"KILL SWITCH ENGAGED: cancelled {kill_rep.orders_cancelled} order(s), flattened {n} position(s) "
+            f"in {kill_rep.total_latency_ms:.1f}ms and LOCKED circuit breaker.",
+            kill_rep.as_dict(),
         )
         self._dispatch_alert(
             kind="breaker_transition",
             severity="critical",
             title="KILL SWITCH ENGAGED · Breaker LOCKED",
-            message=f"Flattened {n} open position(s); engine killed and circuit breaker LOCKED.",
+            message=(
+                f"Cancelled {kill_rep.orders_cancelled} order(s), flattened {n} position(s) "
+                f"({kill_rep.total_latency_ms:.1f}ms); engine killed and circuit breaker LOCKED."
+            ),
             dedup_key=f"kill_switch:{ts.isoformat()}",
-            data={"flattened": n, "state": "locked"},
+            data={**kill_rep.as_dict(), "flattened": n, "state": "locked"},
         )
         self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
+        return kill_rep
 
     def reset_breaker(self, note: str, reviewer: str = "operator") -> None:
         ts = self.market_time or datetime.now(UTC)
@@ -2466,6 +2936,11 @@ class Engine:
             "warn",
             f"Breaker manually reset to PROBATION by {reviewer} (anchor ${eq:,.2f}): {note or 'no note'}",
             {"reviewer": reviewer, "anchor": round(eq, 2), "note": note},
+        )
+        self.store.append_audit(
+            ts=ts.isoformat(),
+            kind="operator_intervention",
+            payload={"action": "breaker_reset", "reviewer": reviewer, "anchor": round(eq, 2), "note": note},
         )
         self._dispatch_alert(
             kind="breaker_transition",
@@ -3418,6 +3893,9 @@ class Engine:
                     else None
                 ),
                 margin_model=self.settings.margin_model,
+                cfd_max_portfolio_leverage=self.settings.cfd_max_portfolio_leverage,
+                cfd_min_mco_buffer=self.settings.cfd_min_mco_buffer,
+                cfd_dated=self.settings.cfd_dated,
             ),
             commodities=comm_snaps,
             world=self._world_summary(),

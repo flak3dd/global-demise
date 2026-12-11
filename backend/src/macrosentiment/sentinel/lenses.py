@@ -19,10 +19,11 @@ from .readonly import ro_query
 log = logging.getLogger("sentinel.lenses")
 
 CORE_LEDGERS = ("full_v32", "no_fear_twin", "no_trim_twin", "passive_roll", "fractional_shadow", "tbill_cash")
-# Strategy-profile shadows (added with MSA_STRATEGY_PROFILE). Optional: older engine runs do not carry them,
-# so alignment uses CORE_LEDGERS and a profile book is scored only when it is present at every aligned mark.
+# Optional shadows (added after initial schema): older engine runs do not carry them, so alignment uses
+# CORE_LEDGERS and each optional book is scored only when present at every aligned mark.
 PROFILE_LEDGERS = ("profile_active", "profile_patient")
-LEDGERS = (*CORE_LEDGERS, *PROFILE_LEDGERS)
+REALISTIC_LEDGERS = ("cfd_realistic", "whole_contract_realistic")
+LEDGERS = (*CORE_LEDGERS, *PROFILE_LEDGERS, *REALISTIC_LEDGERS)
 
 
 def load_forecasts(settings: SentinelSettings) -> list[A.ForecastRow]:

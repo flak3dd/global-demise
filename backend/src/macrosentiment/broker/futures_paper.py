@@ -7,7 +7,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from macrosentiment.config import STRATEGY_PROFILES, StrategyProfile
+from macrosentiment.config import (
+    DEFAULT_CFD_MIN_MCO_BUFFER,
+    DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP,
+    STRATEGY_PROFILES,
+    StrategyProfile,
+    max_gross_leverage,
+)
 from macrosentiment.core.commodity import SPECS, ContractSpec, round_to_tick
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import REGIME_MULTIPLIER, floor_to_step
@@ -25,6 +31,19 @@ SLIPPAGE_TICKS: dict[Regime, float] = {
     Regime.ANXIETY: 1.5,
     Regime.PANIC: 3.0,
 }
+
+# OTC CFD bid-ask spread widening multipliers across volatility regimes (full spread = calm_bps * mult).
+CFD_SPREAD_REGIME_MULT: dict[Regime, float] = {
+    Regime.CALM: 1.0,
+    Regime.EUPHORIA: 1.25,
+    Regime.ANXIETY: 2.25,
+    Regime.PANIC: 4.5,
+}
+
+
+def cfd_spread_bps(spec: ContractSpec, regime: Regime) -> float:
+    """Full OTC CFD bid-ask spread in basis points for ``spec`` in ``regime``."""
+    return spec.cfd_spread_bps_calm * CFD_SPREAD_REGIME_MULT.get(regime, 1.5)
 
 
 def fee_per_contract(spec: ContractSpec, prefer_micro: bool = True) -> float:
@@ -967,6 +986,12 @@ class ShadowSleeveBook:
     # Minimum slippage per fill in ticks (default 0 = regime table only). The realistic-cost shadow sets this so a
     # calm-market fill never assumes better than a full tick of slippage.
     slip_floor_ticks: float = 0.0
+    # Realistic OTC CFD simulation flags & telemetry (off for all CME/futures shadow books).
+    cfd_mode: bool = False
+    cfd_dated: bool = False
+    cumulative_swap_cost: float = 0.0
+    cumulative_spread_cost: float = 0.0
+    mco_liquidations: int = 0
 
     def __post_init__(self) -> None:
         self.peak_equity = self.cash
@@ -991,8 +1016,14 @@ class ShadowSleeveBook:
         if qty != 0.0 and prev_px is not None and prev_c == contract:
             self.cash += (price - prev_px) * qty * pv
         elif qty != 0.0 and prev_c is not None and prev_c != contract:
-            # Calendar roll cost in twin ledger
-            self.cash -= abs(qty) * (2.0 * fee_per_contract(spec, prefer_micro) + spec.tick * pv)
+            # Calendar roll cost in twin ledger (undated CFDs roll cash-neutrally via daily swap instead)
+            if self.cfd_mode:
+                if self.cfd_dated:
+                    sp_cost = abs(qty) * max(price, 0.0) * pv * (cfd_spread_bps(spec, Regime.CALM) / 10_000.0)
+                    self.cash -= sp_cost + abs(qty) * spec.tick * pv
+                    self.cumulative_spread_cost += sp_cost
+            else:
+                self.cash -= abs(qty) * (2.0 * fee_per_contract(spec, prefer_micro) + spec.tick * pv)
         self.last_prices[root] = price
         self.contracts[root] = contract
         self._update_dd()
@@ -1016,7 +1047,14 @@ class ShadowSleeveBook:
         if abs(delta) < thr and not closing:
             return
         slip_pts = max(SLIPPAGE_TICKS.get(regime, 1.0), self.slip_floor_ticks) * spec.tick
-        cost = abs(delta) * (fee_per_contract(spec, prefer_micro) + slip_pts * pv)
+        if self.cfd_mode:
+            # OTC CFD execution: half of regime-widened bid-ask spread + slippage (no separate exchange commission).
+            notional = abs(delta) * max(price, 0.0) * pv
+            half_spread_cost = 0.5 * (cfd_spread_bps(spec, regime) / 10_000.0) * notional
+            cost = half_spread_cost + abs(delta) * slip_pts * pv
+            self.cumulative_spread_cost += half_spread_cost
+        else:
+            cost = abs(delta) * (fee_per_contract(spec, prefer_micro) + slip_pts * pv)
         self.cash -= cost
         self.positions[root] = target_qty
         self.last_prices[root] = price
@@ -1028,6 +1066,76 @@ class ShadowSleeveBook:
         if self.cash > 0.0:
             self.cash += self.cash * (rate / 252.0)
             self._update_dd()
+
+    def accrue_cfd_swap(
+        self,
+        prices: dict[str, float],
+        prefer_micro: bool = True,
+        days: float = 1.0,
+    ) -> float:
+        """Debit daily dealer overnight swap markup on open undated CFD notional (0 for dated CFDs)."""
+        if not self.cfd_mode or self.cfd_dated or days <= 0.0:
+            return 0.0
+        total_debit = 0.0
+        for root, qty in self.positions.items():
+            if abs(qty) <= 1e-12:
+                continue
+            px = prices.get(root, self.last_prices.get(root, 0.0))
+            if not (math.isfinite(px) and px > 0.0):
+                continue
+            spec = SPECS[root]
+            pv = spec.exec_point_value(prefer_micro)
+            total_debit += abs(qty) * px * pv * (spec.cfd_financing_markup_ann * (days / 252.0))
+        if total_debit > 0.0:
+            self.cash -= total_debit
+            self.cumulative_swap_cost += total_debit
+            self._update_dd()
+        return total_debit
+
+    def cfd_margin_used(self, prices: dict[str, float] | None = None, prefer_micro: bool = True) -> float:
+        """Total broker initial margin across open positions under CFD percentage margin."""
+        total = 0.0
+        px_map = prices or self.last_prices
+        for root, qty in self.positions.items():
+            if abs(qty) <= 1e-12:
+                continue
+            px = px_map.get(root, self.last_prices.get(root, 0.0))
+            if not (math.isfinite(px) and px > 0.0):
+                continue
+            total += abs(qty) * SPECS[root].margin_for_price(px, prefer_micro, margin_model="cfd")
+        return total
+
+    def enforce_cfd_mco(
+        self,
+        prices: dict[str, float] | None = None,
+        prefer_micro: bool = True,
+        closeout_ratio: float = 0.50,
+    ) -> bool:
+        """Enforce statutory retail CFD Margin Close-Out (50% of initial margin) with Panic liquidation friction."""
+        if not self.cfd_mode:
+            return False
+        px_map = prices or self.last_prices
+        margin_used = self.cfd_margin_used(px_map, prefer_micro)
+        if margin_used <= 0.0 or self.cash >= closeout_ratio * margin_used:
+            return False
+        for root, qty in list(self.positions.items()):
+            if abs(qty) <= 1e-12:
+                continue
+            spec = SPECS[root]
+            pv = spec.exec_point_value(prefer_micro)
+            px = px_map.get(root, self.last_prices.get(root, 0.0))
+            notional = abs(qty) * max(px, 0.0) * pv
+            half_spread = 0.5 * (cfd_spread_bps(spec, Regime.PANIC) / 10_000.0) * notional
+            slip_pts = max(SLIPPAGE_TICKS[Regime.PANIC], self.slip_floor_ticks) * spec.tick
+            self.cash -= half_spread + abs(qty) * slip_pts * pv
+            self.cumulative_spread_cost += half_spread
+            self.positions[root] = 0.0
+            self.trades += 1
+        if self.cash < 0.0:
+            self.cash = 0.0  # Regulated retail CFD negative-balance protection floor
+        self.mco_liquidations += 1
+        self._update_dd()
+        return True
 
     def _update_dd(self) -> None:
         self.peak_equity = max(self.peak_equity, self.cash)
@@ -1042,6 +1150,12 @@ PROFILE_LEDGERS: tuple[str, ...] = ("active", "patient")
 # slippage per fill even in calm regimes (regime table: calm 0.5 / anxiety 1.5 / panic 3.0 ticks).
 REALISTIC_SLIP_FLOOR_TICKS = 1.0
 REALISTIC_LEDGER_ID = "whole_contract_realistic"
+
+# "cfd_realistic": realistic retail CFD shadow twin — 0% cash T-bill interest, OTC variable bid-ask spreads +
+# slippage, 3% p.a. dealer overnight swap markup (undated CFDs), hardened 5x leverage cap & 2x MCO buffer,
+# pre-trade CFD edge-vs-cost suppression, and statutory 50% Margin Close-Out forced liquidation.
+CFD_REALISTIC_LEDGER_ID = "cfd_realistic"
+CFD_MCO_CLOSEOUT_RATIO = 0.50
 
 # Defining book names for the 8 parallel ledgers (Portfolio Book panel). The technical
 # parameters each book isolates live in the frontend description line; the label is the name.
@@ -1121,10 +1235,16 @@ class ParallelLedgerSuite:
         tbill_rate: float = 0.0425,
         lot_step: float | None = None,
         margin_model: str = "cfd",
+        cfd_max_portfolio_leverage: float = DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP,
+        cfd_min_mco_buffer: float = DEFAULT_CFD_MIN_MCO_BUFFER,
+        cfd_dated: bool = False,
     ) -> None:
         self.starting_equity = starting_equity
         self.prefer_micro = prefer_micro
         self.margin_model = margin_model
+        self.cfd_max_portfolio_leverage = cfd_max_portfolio_leverage
+        self.cfd_min_mco_buffer = cfd_min_mco_buffer
+        self.cfd_dated = cfd_dated
         # Fractional-contract mode: the strategy-profile shadows size in ``lot_step`` units like the live book
         # (whole lots otherwise). ``fractional_shadow`` is unchanged — in fractional mode it largely duplicates
         # the live book (it keeps its own 0.02-contract no-trade threshold and fixed 30% margin budget).
@@ -1168,6 +1288,20 @@ class ParallelLedgerSuite:
         self.tbill_cash = ShadowSleeveBook("tbill_cash", "The Cash Hurdle", starting_equity)
         self.fractional_shadow = ShadowSleeveBook(
             "fractional_shadow", "The Pure Signal", starting_equity, fractional=True
+        )
+        # Realistic CFD twin: fractional retail CFD account with 0% T-bill yield on idle cash, OTC variable spreads,
+        # overnight swap markup (when undated), hardened 5x portfolio leverage cap, 2x MCO buffer, and 50% MCO stop-out.
+        cfd_step = lot_step or 0.001
+        self.cfd_realistic = ShadowSleeveBook(
+            CFD_REALISTIC_LEDGER_ID,
+            "The CFD Reality Check",
+            starting_equity,
+            fractional=True,
+            min_delta=cfd_step * 5,
+            lot_step=cfd_step,
+            slip_floor_ticks=REALISTIC_SLIP_FLOOR_TICKS,
+            cfd_mode=True,
+            cfd_dated=cfd_dated,
         )
         # NEW ledger (does not touch any existing one): whole contracts + realistic costs, always, even when the live
         # book trades fractionally. On a small account this is expected to sit in cash when one lot is too big.
@@ -1282,9 +1416,19 @@ class ParallelLedgerSuite:
         self.full_peak = max(self.full_peak, full_equity)
         if self.full_peak > 0:
             self.full_max_dd = max(self.full_max_dd, (self.full_peak - full_equity) / self.full_peak)
-        twins = (self.no_fear, self.no_trim, self.passive_roll, self.fractional_shadow, self.whole_realistic)
+        twins = (
+            self.no_fear,
+            self.no_trim,
+            self.passive_roll,
+            self.fractional_shadow,
+            self.cfd_realistic,
+            self.whole_realistic,
+        )
         for book in (*twins, *self.profile_books.values(), *(sl.book for sl in self.managed_sleeves.values())):
             book.mark(root, contract, price, self.prefer_micro)
+        self.cfd_realistic.enforce_cfd_mco(
+            self.cfd_realistic.last_prices, self.prefer_micro, closeout_ratio=CFD_MCO_CLOSEOUT_RATIO
+        )
 
     def _twin_target(self, **kw: Any) -> float:
         """Size a §11.1 twin in the same units as the live book (whole lots, or ``lot_step`` fractions).
@@ -1337,6 +1481,9 @@ class ParallelLedgerSuite:
             *(sl.book for sl in self.managed_sleeves.values()),
         ):
             book.accrue_tbill(self.tbill_rate)
+        # Retail CFD accounts earn 0% T-bill cash yield and pay daily overnight swap on open undated notionals.
+        self.cfd_realistic.accrue_cfd_swap(prices, self.prefer_micro)
+        self.cfd_realistic.enforce_cfd_mco(prices, self.prefer_micro, closeout_ratio=CFD_MCO_CLOSEOUT_RATIO)
         b_sigma = sigma_target if base_sigma_target is None else base_sigma_target
         b_risk = book_risk_frac if base_book_risk_frac is None else base_book_risk_frac
 
@@ -1484,6 +1631,90 @@ class ParallelLedgerSuite:
             wr_timed = apply_timing(wr_cur, int(wr_tgt), fear_risings.get(root, False))
             self.whole_realistic.set_target(root, contract, float(int(wr_timed)), px, reg, self.prefer_micro)
 
+            # 4c. Realistic CFD twin: fractional retail CFD with 0% T-bill yield, OTC variable spread + slippage,
+            #     daily swap debit (when undated), 5x portfolio cap, 2x internal MCO buffer, and CFD friction gate.
+            cfd_eq = self.cfd_realistic.cash
+            if cfd_eq <= 1.0:
+                if abs(self.cfd_realistic.positions.get(root, 0.0)) > 1e-12:
+                    self.cfd_realistic.set_target(root, contract, 0.0, px, reg, self.prefer_micro)
+            else:
+                cfd_mpc = spec.margin_for_price(px, self.prefer_micro, margin_model="cfd")
+                cfd_port_cap_x = max_gross_leverage("cfd", self.cfd_max_portfolio_leverage)
+                cfd_mco_buf = max(1.0, self.cfd_min_mco_buffer)
+                cfd_other_notional = sum(
+                    abs(q)
+                    * prices.get(r, self.cfd_realistic.last_prices.get(r, 0.0))
+                    * SPECS[r].exec_point_value(self.prefer_micro)
+                    for r, q in self.cfd_realistic.positions.items()
+                    if r != root and abs(q) > 1e-12
+                )
+                cfd_other_margin = sum(
+                    abs(q)
+                    * SPECS[r].margin_for_price(
+                        prices.get(r, self.cfd_realistic.last_prices.get(r, 0.0)),
+                        self.prefer_micro,
+                        margin_model="cfd",
+                    )
+                    for r, q in self.cfd_realistic.positions.items()
+                    if r != root and abs(q) > 1e-12
+                )
+                cfd_rem_mco_margin = max(0.0, (cfd_eq / cfd_mco_buf) - cfd_other_margin)
+                cfd_margin_avail = min(0.30 * cfd_eq, cfd_rem_mco_margin)
+                cfd_step = self.cfd_realistic.lot_step or 0.001
+                _, cfd_raw_f, _ = target_contracts_detailed(
+                    equity=cfd_eq,
+                    direction=d_c,
+                    sigma_target_ann=sigma_target,
+                    sigma_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                    price=px,
+                    point_value=pv,
+                    n_eff=n_eff,
+                    stop_atr=atr,
+                    k_stop=3.0,
+                    daily_atr=atr,
+                    risk_frac=book_risk_frac,
+                    margin_per_contract=cfd_mpc,
+                    margin_available=cfd_margin_avail,
+                    m_fear_c=mf,
+                    m_regime=m_reg,
+                    m_cb=m_cb,
+                    m_corr=m_corrs.get(root, 1.0),
+                    m_event=m_events.get(root, 1.0),
+                    gap_sigma=gap_sig,
+                    lot_step=cfd_step,
+                )
+                cfd_q = floor_to_step(cfd_raw_f, cfd_step)
+                cfd_root_cap_x = min(spec.cfd_max_leverage, cfd_port_cap_x)
+                cfd_max_notional_rem = max(
+                    0.0, min(cfd_port_cap_x * cfd_eq - cfd_other_notional, cfd_root_cap_x * cfd_eq)
+                )
+                if abs(cfd_q) * px * pv > cfd_max_notional_rem:
+                    cap_q = floor_to_step(cfd_max_notional_rem / (px * pv), cfd_step)
+                    cfd_q = cap_q if cfd_q > 0 else -cap_q
+                cfd_cur = self.cfd_realistic.positions.get(root, 0.0)
+                cfd_ok = entry_ok is None or entry_ok.get(root, True)
+                cfd_tgt = gate_increase(cfd_cur, cfd_q, cfd_ok)
+                cfd_timed = apply_timing(cfd_cur, cfd_tgt, fear_risings.get(root, False), min_change=cfd_step)
+                from macrosentiment.core.edge_cost import estimate_direction_edge_cost
+
+                cfd_ec = estimate_direction_edge_cost(
+                    spec=spec,
+                    regime=reg,
+                    price=px,
+                    vol_fc_ann=max(vol_fc_anns.get(root, 0.20), 0.05),
+                    direction=d_c,
+                    cur_qty=cfd_cur,
+                    target_qty=cfd_timed,
+                    prefer_micro=self.prefer_micro,
+                    lot_step=cfd_step,
+                    gate_enabled=True,
+                    margin_model="cfd",
+                    cfd_dated=self.cfd_dated,
+                )
+                if cfd_ec.suppressed:
+                    cfd_timed = gate_increase(cfd_cur, cfd_timed, False)
+                self.cfd_realistic.set_target(root, contract, float(cfd_timed), px, reg, self.prefer_micro)
+
             # 5. Strategy-profile shadows (whole lots, or lot-step fractions in fractional mode; direction book only —
             #    no tactical sleeve, no trims)
             for key, prof in self.profile_specs.items():
@@ -1619,18 +1850,22 @@ class ParallelLedgerSuite:
             self.tbill_cash,
             self.fractional_shadow,
             *self.profile_books.values(),
+            self.cfd_realistic,
             self.whole_realistic,
         ):
-            rows.append(
-                {
-                    "id": b.name,
-                    "label": b.label,
-                    "equity": round(b.cash, 2),
-                    "return_pct": round((b.cash / self.starting_equity - 1.0) * 100.0, 3),
-                    "max_dd_pct": round(b.max_drawdown * 100.0, 3),
-                    "trades": b.trades,
-                }
-            )
+            row: dict[str, Any] = {
+                "id": b.name,
+                "label": b.label,
+                "equity": round(b.cash, 2),
+                "return_pct": round((b.cash / self.starting_equity - 1.0) * 100.0, 3),
+                "max_dd_pct": round(b.max_drawdown * 100.0, 3),
+                "trades": b.trades,
+            }
+            if b.cfd_mode:
+                row["swap_cost"] = round(b.cumulative_swap_cost, 2)
+                row["spread_cost"] = round(b.cumulative_spread_cost, 2)
+                row["mco_liquidations"] = b.mco_liquidations
+            rows.append(row)
         for sl in self.managed_sleeves.values():
             base_eq = sl.starting_equity if sl.starting_equity > 0 else self.starting_equity
             rows.append(

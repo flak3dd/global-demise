@@ -273,7 +273,9 @@ def test_10k_account_trades_all_eight_markets_only_in_fractional_mode(tmp_path):
         if abs(sf.fractional_target) >= 0.001:
             assert sf.target_contracts != 0, root
             assert (sf.target_contracts > 0) == (sf.fractional_target > 0)
-            assert abs(sf.target_contracts) <= abs(sf.fractional_target) + 1e-9  # never above the caps
+            # Held position inside the symmetric rebalance_band may stay within 1/(1-band) of current raw target
+            band_bound = abs(sf.fractional_target) / max(1e-6, 1.0 - frac.profile.rebalance_band) + frac.lot_step
+            assert abs(sf.target_contracts) <= band_bound + 1e-9  # never above caps + no-trade band
     held = {r for r in UNIVERSE_ORDER if frac.broker.direction_position(r) != 0}
     assert held == set(UNIVERSE_ORDER)
     assert whole.broker.positions == {} and whole.broker.fills == []

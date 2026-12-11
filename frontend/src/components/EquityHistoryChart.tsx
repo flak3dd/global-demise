@@ -129,6 +129,12 @@ const EQ_RANGES: readonly { key: EqRangeKey; label: string; secs: number | null;
 /** Twin ledgers that can be overlaid in `Run Equity` mode. */
 const COMPARE: readonly { id: string; label: string; color: string; tip: string }[] = [
   { id: "tbill_cash", label: "T-Bill cash", color: "#8490a3", tip: "100% cash earning the risk-free T-Bill yield (the hurdle)" },
+  {
+    id: "cfd_realistic",
+    label: "CFD reality",
+    color: "#fb7185",
+    tip: "Fractional undated CFD twin — 0% T-bill yield, OTC variable spreads, 3% p.a. swap markup, 5× cap & 50% MCO",
+  },
   { id: "passive_roll", label: "Passive roll", color: INFO, tip: "Equal-risk buy-and-hold commodity benchmark" },
   { id: "fractional_shadow", label: "Pure signal", color: "#c084fc", tip: "Same strategy without whole-contract rounding" },
   { id: "no_fear_twin", label: "No-fear twin", color: "#f59e0b", tip: "Carry + Trend without Fear/Mood risk scaling" },
@@ -827,7 +833,7 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
           {
             color: hexA(c.color, 0.82),
             lineWidth: 1,
-            lineStyle: c.id === "tbill_cash" ? LineStyle.Dashed : LineStyle.Solid,
+            lineStyle: c.id === "tbill_cash" || c.id === "cfd_realistic" ? LineStyle.Dashed : LineStyle.Solid,
             priceLineVisible: false,
             lastValueVisible: false,
             crosshairMarkerVisible: false,

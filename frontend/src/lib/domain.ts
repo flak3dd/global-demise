@@ -257,6 +257,7 @@ export function humanizeBindingCap(raw: string, activeTrading: boolean, fraction
     return "Signal < 1 whole contract (Shadow book)";
   }
   if (k === "edge_below_cost") return "Suppressed — expected edge < execution friction";
+  if (k === "cfd_mco_buffer_cap") return "Capped by 2× CFD MCO safety buffer";
   if (k.startsWith("lot_step")) return "Below the minimum fractional lot";
   if (k.includes("watch") || k.includes("inactive")) return "Watching only (orders off)";
   if (k.includes("round") || k.includes("zero") || k.includes("min_lot") || k.includes("floor")) {
@@ -266,6 +267,7 @@ export function humanizeBindingCap(raw: string, activeTrading: boolean, fraction
   if (k.includes("margin")) return "Capped by available margin";
   if (k.includes("20x")) return "Capped by 20× Gold leverage limit";
   if (k.includes("10x")) return "Capped by 10× commodity leverage limit";
+  if (k.includes("5x")) return "Capped by 5× CFD portfolio leverage limit";
   if (k.includes("notional")) return "Capped by portfolio exposure limit";
   if (k.includes("vol")) return "Scaled by market volatility";
   if (k.includes("breaker") || k.includes("halt") || k.includes("lock")) return "Paused by circuit breaker";

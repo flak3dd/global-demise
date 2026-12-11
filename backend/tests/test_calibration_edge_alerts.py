@@ -288,7 +288,11 @@ def test_engine_edge_cost_gate_suppresses_weak_entries_and_surfaces_meter(tmp_pa
     cl_snap = snap.commodities["CL"]
     assert cl_snap.edge_cost is not None
     assert cl_snap.edge_cost.total_cost_ticks > 0
-    assert cl_snap.edge_cost.commission_usd > 0
+    if cl_snap.edge_cost.margin_model == "cfd":
+        assert cl_snap.edge_cost.spread_usd > 0
+        assert cl_snap.edge_cost.financing_usd >= 0
+    else:
+        assert cl_snap.edge_cost.commission_usd > 0
     assert cl_snap.edge_cost.slippage_ticks > 0
 
     # Settings.from_env() defaults edge_cost_gate_enabled to True

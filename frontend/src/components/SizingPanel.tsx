@@ -150,7 +150,13 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
           <span className={`num lot-val ${signClass(c.target_contracts, 0.0005)}`}>
             {fmtSignedQty(c.target_contracts)} <small>{c.exec_symbol}</small>
           </span>
-          <span className="lot-sub muted">Discrete Globex order</span>
+          <span className="lot-sub muted">
+            {snap.engine.margin_model === "cfd"
+              ? snap.engine.cfd_dated
+                ? "CFD dated order"
+                : "CFD fractional order"
+              : "Discrete Globex order"}
+          </span>
         </div>
         <div className="lot-cell">
           <span className="lot-lbl">Currently Held</span>
@@ -211,7 +217,9 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
                   </span>
                 </div>
                 <div className="ec-bar-row">
-                  <span className="ec-bar-lbl muted">Comm + Slip ({ec.regime})</span>
+                  <span className="ec-bar-lbl muted">
+                    {ec.margin_model === "cfd" ? `Spread + Swap + Slip (${ec.regime})` : `Comm + Slip (${ec.regime})`}
+                  </span>
                   <div className="ec-track">
                     <span className="ec-fill-cost" style={{ width: `${costPct}%` }} />
                   </div>
@@ -230,7 +238,9 @@ export function SizingPanel({ view }: { view: ConsoleView }) {
                   </b>
                 </span>
                 <span className="muted">
-                  Comm {ec.commission_ticks.toFixed(2)}t + Slip {ec.slippage_ticks.toFixed(2)}t
+                  {ec.margin_model === "cfd"
+                    ? `Spread ${(ec.spread_ticks ?? 0).toFixed(2)}t + Swap ${(ec.financing_ticks ?? 0).toFixed(2)}t + Slip ${ec.slippage_ticks.toFixed(2)}t`
+                    : `Comm ${ec.commission_ticks.toFixed(2)}t + Slip ${ec.slippage_ticks.toFixed(2)}t`}
                   {ec.edge_to_cost_ratio != null ? ` · ${ec.edge_to_cost_ratio.toFixed(2)}×` : ""}
                   {(c.edge_suppressed_count ?? 0) > 0 ? ` · ${c.edge_suppressed_count} suppressed` : ""}
                 </span>

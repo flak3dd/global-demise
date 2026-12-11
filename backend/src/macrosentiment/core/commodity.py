@@ -61,6 +61,11 @@ class ContractSpec:
     def cfd_max_leverage(self) -> float:
         return 1.0 / self.cfd_margin_rate if self.cfd_margin_rate > 0.0 else 1.0
 
+    @property
+    def provider_symbol(self) -> str:
+        """CNBC continuous front-month symbol (e.g. @CL.1, @C.1)."""
+        return f"@{self.cnbc_root or self.root}.1"
+
     def margin_for_price(
         self, price: float, prefer_micro: bool = True, margin_model: str = "cfd"
     ) -> float:

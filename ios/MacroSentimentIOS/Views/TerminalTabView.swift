@@ -303,6 +303,10 @@ struct TerminalTabView: View {
                         Text("T-Bill \(MSAFormat.usd(tb, decimals: 0))")
                             .foregroundStyle(MSATheme.muted)
                     }
+                    if let cfd = nearest.3 {
+                        Text("CFD \(MSAFormat.usd(cfd, decimals: 0))")
+                            .foregroundStyle(MSATheme.negative)
+                    }
                     Spacer()
                 }
                 .font(MSATheme.mono(10, weight: .semibold))
@@ -362,10 +366,10 @@ struct TerminalTabView: View {
         return df.string(from: d)
     }
 
-    private var filteredEquityPoints: [(Date, Double, Double?)] {
-        let all = (store.equityHistory?.points ?? []).compactMap { p -> (Date, Double, Double?)? in
+    private var filteredEquityPoints: [(Date, Double, Double?, Double?)] {
+        let all = (store.equityHistory?.points ?? []).compactMap { p -> (Date, Double, Double?, Double?)? in
             guard let d = p.date else { return nil }
-            return (d, p.equity, p.ledgers?["tbill_cash"])
+            return (d, p.equity, p.ledgers?["tbill_cash"], p.ledgers?["cfd_realistic"])
         }
         switch equityWindow {
         case .all:
@@ -393,7 +397,7 @@ struct TerminalTabView: View {
         let pts = filteredEquityPoints
 
         if pts.count >= 2 {
-            let values = pts.map(\.1) + (showBenchmarks ? pts.compactMap(\.2) : [])
+            let values = pts.map(\.1) + (showBenchmarks ? (pts.compactMap(\.2) + pts.compactMap(\.3)) : [])
             let minV = values.min() ?? 0
             let maxV = values.max() ?? 1
             let span = max(1.0, maxV - minV)
@@ -457,6 +461,16 @@ struct TerminalTabView: View {
                         )
                         .foregroundStyle(MSATheme.muted.opacity(0.75))
                         .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    }
+
+                    if showBenchmarks, let cfd = item.3 {
+                        LineMark(
+                            x: .value("Time", item.0),
+                            y: .value("CFD Reality", cfd),
+                            series: .value("Book", "CFD Reality")
+                        )
+                        .foregroundStyle(MSATheme.negative.opacity(0.8))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
                     }
                 }
 

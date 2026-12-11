@@ -266,6 +266,7 @@ def test_parallel_ledger_suite_runs_all_six_ledgers():
         "fractional_shadow",
         "profile_active",
         "profile_patient",
+        "cfd_realistic",
         "whole_contract_realistic",
     ]
     assert suite.tbill_cash.cash > 250_000.0

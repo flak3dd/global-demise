@@ -17,7 +17,40 @@ from typing import Any, Literal
 
 OrderSide = Literal["BUY", "SELL"]
 OrderType = Literal["MARKET", "LIMIT", "STOP", "STOP_LIMIT"]
-OrderStatus = Literal["PENDING", "WORKING", "FILLED", "PARTIAL", "CANCELLED", "REJECTED"]
+OrderStatus = Literal[
+    "NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL", "FILLED", "CANCELLED", "REJECTED", "UNKNOWN"
+]
+_VALID_ORDER_STATUSES: frozenset[str] = frozenset(
+    {"NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL", "FILLED", "CANCELLED", "REJECTED", "UNKNOWN"}
+)
+
+
+@dataclass(frozen=True)
+class BrokerOpenOrder:
+    order_id: str
+    exec_symbol: str
+    contract: str
+    side: OrderSide
+    qty: int
+    filled_qty: int = 0
+    status: OrderStatus = "WORKING"
+    order_type: OrderType = "MARKET"
+    price: float | None = None
+    stop_price: float | None = None
+    client_order_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ReconciliationTolerances:
+    qty_tol: float = 1e-4
+    cash_tol_usd: float = 25.0
+    cash_tol_frac: float = 0.0005  # 5 bps of equity
+    equity_tol_usd: float = 50.0
+    equity_tol_frac: float = 0.001  # 10 bps of equity
+    margin_tol_usd: float = 100.0
+    margin_tol_frac: float = 0.01  # 1% of initial margin
+    fee_tol_usd: float = 5.0
+    fee_tol_frac: float = 0.01  # 1% of cumulative fees
 
 
 @dataclass(frozen=True)
@@ -138,10 +171,49 @@ class ReconciliationReport:
     position_mismatches: list[PositionMismatch]
     untracked_fills: list[BrokerFill]
     missing_stops: list[str]
+    cash_diff: float = 0.0
+    fee_diff: float = 0.0
+    orphan_broker_orders: list[str] = field(default_factory=list)
+    missing_broker_orders: list[str] = field(default_factory=list)
+    drop_copy_mismatches: list[str] = field(default_factory=list)
+    breaches: list[str] = field(default_factory=list)
 
     @property
     def is_clean(self) -> bool:
-        return not self.position_mismatches and not self.untracked_fills and not self.missing_stops
+        return (
+            not self.position_mismatches
+            and not self.untracked_fills
+            and not self.missing_stops
+            and not self.orphan_broker_orders
+            and not self.missing_broker_orders
+            and not self.drop_copy_mismatches
+            and not self.breaches
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "timestamp": self.timestamp.isoformat(),
+            "is_clean": self.is_clean,
+            "equity_diff": self.equity_diff,
+            "cash_diff": self.cash_diff,
+            "margin_diff": self.margin_diff,
+            "fee_diff": self.fee_diff,
+            "position_mismatches": [
+                {
+                    "exec_symbol": m.exec_symbol,
+                    "local_qty": m.local_qty,
+                    "broker_qty": m.broker_qty,
+                    "reason": m.reason,
+                }
+                for m in self.position_mismatches
+            ],
+            "untracked_fills": [f.fill_id for f in self.untracked_fills],
+            "missing_stops": list(self.missing_stops),
+            "orphan_broker_orders": list(self.orphan_broker_orders),
+            "missing_broker_orders": list(self.missing_broker_orders),
+            "drop_copy_mismatches": list(self.drop_copy_mismatches),
+            "breaches": list(self.breaches),
+        }
 
 
 class ExecutionAdapter(ABC):
@@ -186,6 +258,45 @@ class ExecutionAdapter(ABC):
     def execute_calendar_spread_roll(self, req: CalendarSpreadRollRequest) -> CalendarSpreadRollResult:
         """Execute an automated calendar-spread roll (front -> next contract)."""
 
+    @property
+    def is_connected(self) -> bool:
+        return bool(getattr(self, "_connected", False))
+
+    def get_open_orders(self) -> list[BrokerOpenOrder]:
+        """Fetch currently working/partial broker orders (default empty for adapters without open-order feed)."""
+        return []
+
+    def cancel_all_orders(self) -> int:
+        """Cancel every working broker order; returns count of orders cancelled."""
+        cancelled = 0
+        for order in self.get_open_orders():
+            if self.cancel_order(order.order_id):
+                cancelled += 1
+        return cancelled
+
+    def place_market_order(
+        self,
+        *,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        side: OrderSide,
+        qty: int,
+        client_order_id: str | None = None,
+        reduce_only: bool = False,
+    ) -> BracketOrderResult:
+        """Submit a standalone market order (e.g., trim, reduction, or emergency flatten)."""
+        req = BracketOrderRequest(
+            root=root,
+            exec_symbol=exec_symbol,
+            contract=contract,
+            side=side,
+            qty=qty,
+            stop_price=0.01,
+            client_order_id=client_order_id,
+        )
+        return self.place_bracket_order(req)
+
     def reconcile(
         self,
         local_positions: dict[str, Any],
@@ -193,8 +304,15 @@ class ExecutionAdapter(ABC):
         local_margin_used: float,
         known_fill_ids: set[str] | None = None,
         since: datetime | None = None,
+        *,
+        local_cash: float | None = None,
+        local_fees: float | None = None,
+        local_open_order_ids: set[str] | None = None,
+        drop_copy_fills: list[BrokerFill] | None = None,
+        tolerances: ReconciliationTolerances | None = None,
     ) -> ReconciliationReport:
-        """Compare local ledger state against real-time broker account, positions, and fills."""
+        """Compare local ledger state against broker account, positions, open orders, fills, cash, fees & drop-copy."""
+        tol = tolerances or ReconciliationTolerances()
         acct = self.get_account_state()
         broker_pos_list = self.get_positions()
         fills = self.get_recent_fills(since=since)
@@ -213,7 +331,7 @@ class ExecutionAdapter(ABC):
             l_qty = local_by_sym.get(sym, 0.0)
             b_pos = broker_by_sym.get(sym)
             b_qty = b_pos.qty if b_pos is not None else 0
-            if round(l_qty) != b_qty:
+            if abs(l_qty - b_qty) > tol.qty_tol:
                 mismatches.append(
                     PositionMismatch(
                         exec_symbol=sym,
@@ -228,13 +346,76 @@ class ExecutionAdapter(ABC):
         known = known_fill_ids or set()
         untracked = [f for f in fills if f.fill_id not in known]
 
+        orphan_orders: list[str] = []
+        missing_orders: list[str] = []
+        if local_open_order_ids is not None:
+            broker_open = {
+                o.order_id
+                for o in self.get_open_orders()
+                if o.status in ("NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL")
+            }
+            orphan_orders = sorted(broker_open - local_open_order_ids)
+            missing_orders = sorted(local_open_order_ids - broker_open)
+
+        eq_diff = round(acct.equity - local_equity, 2)
+        margin_diff = round(acct.initial_margin - local_margin_used, 2)
+        cash_diff = round(acct.cash - local_cash, 2) if local_cash is not None else 0.0
+        broker_fees = sum(f.commission for f in fills)
+        fee_diff = round(broker_fees - local_fees, 2) if local_fees is not None else 0.0
+
+        drop_copy_issues: list[str] = []
+        if drop_copy_fills is not None:
+            broker_fill_map = {f.fill_id: f for f in fills}
+            dc_map = {f.fill_id: f for f in drop_copy_fills}
+            for fid in sorted(set(dc_map) - set(broker_fill_map)):
+                drop_copy_issues.append(f"drop_copy_only:{fid}")
+            for fid in sorted(set(dc_map) - known):
+                if fid in broker_fill_map:
+                    drop_copy_issues.append(f"drop_copy_unbooked_locally:{fid}")
+            for fid in sorted(set(dc_map) & set(broker_fill_map)):
+                df, bf = dc_map[fid], broker_fill_map[fid]
+                if df.qty != bf.qty or abs(df.price - bf.price) > 1e-6 or df.side != bf.side:
+                    drop_copy_issues.append(f"drop_copy_field_drift:{fid}")
+
+        breaches: list[str] = []
+        eq_limit = max(tol.equity_tol_usd, abs(local_equity) * tol.equity_tol_frac)
+        if abs(eq_diff) > eq_limit:
+            breaches.append(f"equity_diff={eq_diff:+.2f} exceeds tol {eq_limit:.2f}")
+        if local_cash is not None:
+            cash_limit = max(tol.cash_tol_usd, abs(local_equity) * tol.cash_tol_frac)
+            if abs(cash_diff) > cash_limit:
+                breaches.append(f"cash_diff={cash_diff:+.2f} exceeds tol {cash_limit:.2f}")
+        m_limit = max(tol.margin_tol_usd, max(abs(local_margin_used), abs(acct.initial_margin)) * tol.margin_tol_frac)
+        if abs(margin_diff) > m_limit:
+            breaches.append(f"margin_diff={margin_diff:+.2f} exceeds tol {m_limit:.2f}")
+        if local_fees is not None:
+            f_limit = max(tol.fee_tol_usd, max(abs(local_fees), abs(broker_fees)) * tol.fee_tol_frac)
+            if abs(fee_diff) > f_limit:
+                breaches.append(f"fee_diff={fee_diff:+.2f} exceeds tol {f_limit:.2f}")
+        if mismatches:
+            breaches.append(f"position_mismatches={len(mismatches)}")
+        if missing_stops:
+            breaches.append(f"missing_stops={','.join(missing_stops)}")
+        if orphan_orders:
+            breaches.append(f"orphan_broker_orders={','.join(orphan_orders)}")
+        if missing_orders:
+            breaches.append(f"missing_broker_orders={','.join(missing_orders)}")
+        if drop_copy_issues:
+            breaches.append(f"drop_copy_mismatches={len(drop_copy_issues)}")
+
         return ReconciliationReport(
             timestamp=datetime.now(UTC),
-            equity_diff=round(acct.equity - local_equity, 2),
-            margin_diff=round(acct.initial_margin - local_margin_used, 2),
+            equity_diff=eq_diff,
+            margin_diff=margin_diff,
             position_mismatches=mismatches,
             untracked_fills=untracked,
             missing_stops=missing_stops,
+            cash_diff=cash_diff,
+            fee_diff=fee_diff,
+            orphan_broker_orders=orphan_orders,
+            missing_broker_orders=missing_orders,
+            drop_copy_mismatches=drop_copy_issues,
+            breaches=breaches,
         )
 
 
@@ -306,6 +487,32 @@ class IBKRAdapter(ExecutionAdapter):
                     unrealized_pnl=float(row.get("unrealizedPnl", 0.0)),
                     stop_order_id=row.get("stop_order_id"),
                     stop_price=float(row["stop_price"]) if row.get("stop_price") is not None else None,
+                )
+            )
+        return out
+
+    def get_open_orders(self) -> list[BrokerOpenOrder]:
+        res = self._transport("GET", "/iserver/account/orders", {"account_id": self.account_id})
+        out: list[BrokerOpenOrder] = []
+        for row in res.get("orders", []):
+            side_raw = str(row.get("side", "BUY")).upper()
+            side: OrderSide = "BUY" if side_raw in ("B", "BUY") else "SELL"
+            status_raw = str(row.get("status", "WORKING")).upper()
+            status: OrderStatus = (
+                status_raw if status_raw in _VALID_ORDER_STATUSES else "WORKING"
+            )  # type: ignore[assignment]
+            out.append(
+                BrokerOpenOrder(
+                    order_id=str(row.get("orderId", row.get("order_id", ""))),
+                    exec_symbol=str(row.get("exec_symbol", row.get("ticker", ""))),
+                    contract=str(row.get("contract", row.get("symbol", ""))),
+                    side=side,
+                    qty=int(row.get("qty", row.get("totalSize", 0))),
+                    filled_qty=int(row.get("filled_qty", row.get("filledQuantity", 0))),
+                    status=status,
+                    price=float(row["price"]) if row.get("price") is not None else None,
+                    stop_price=float(row["auxPrice"]) if row.get("auxPrice") is not None else None,
+                    client_order_id=str(row["cOID"]) if row.get("cOID") else None,
                 )
             )
         return out
@@ -475,6 +682,31 @@ class TradovateAdapter(ExecutionAdapter):
             for r in res.get("positions", [])
         ]
 
+    def get_open_orders(self) -> list[BrokerOpenOrder]:
+        res = self._transport("GET", "/order/list", {"accountId": self.account_id})
+        out: list[BrokerOpenOrder] = []
+        for r in res.get("orders", []):
+            side: OrderSide = "BUY" if str(r.get("action", "Buy")).upper() == "BUY" else "SELL"
+            status_raw = str(r.get("ordStatus", r.get("status", "WORKING"))).upper()
+            status: OrderStatus = (
+                status_raw if status_raw in _VALID_ORDER_STATUSES else "WORKING"
+            )  # type: ignore[assignment]
+            out.append(
+                BrokerOpenOrder(
+                    order_id=str(r.get("id", r.get("orderId", ""))),
+                    exec_symbol=str(r.get("exec_symbol", r.get("symbol", ""))),
+                    contract=str(r.get("contract", r.get("symbol", ""))),
+                    side=side,
+                    qty=int(r.get("orderQty", r.get("qty", 0))),
+                    filled_qty=int(r.get("filledQty", r.get("filled_qty", 0))),
+                    status=status,
+                    price=float(r["price"]) if r.get("price") is not None else None,
+                    stop_price=float(r["stopPrice"]) if r.get("stopPrice") is not None else None,
+                    client_order_id=str(r["clOrdId"]) if r.get("clOrdId") else None,
+                )
+            )
+        return out
+
     def get_recent_fills(self, since: datetime | None = None) -> list[BrokerFill]:
         params = {"accountId": self.account_id}
         if since:
@@ -599,6 +831,31 @@ class RithmicAdapter(ExecutionAdapter):
             )
             for r in res.get("positions", [])
         ]
+
+    def get_open_orders(self) -> list[BrokerOpenOrder]:
+        res = self._transport("GET", "/rprotocol/open_orders", {"account_id": self.account_id})
+        out: list[BrokerOpenOrder] = []
+        for r in res.get("orders", []):
+            side: OrderSide = "BUY" if str(r.get("side", "BUY")).upper() == "BUY" else "SELL"
+            status_raw = str(r.get("status", "WORKING")).upper()
+            status: OrderStatus = (
+                status_raw if status_raw in _VALID_ORDER_STATUSES else "WORKING"
+            )  # type: ignore[assignment]
+            out.append(
+                BrokerOpenOrder(
+                    order_id=str(r.get("order_id", "")),
+                    exec_symbol=str(r.get("exec_symbol", r.get("symbol", ""))),
+                    contract=str(r.get("contract", r.get("symbol", ""))),
+                    side=side,
+                    qty=int(r.get("qty", 0)),
+                    filled_qty=int(r.get("filled_qty", 0)),
+                    status=status,
+                    price=float(r["price"]) if r.get("price") is not None else None,
+                    stop_price=float(r["stop_price"]) if r.get("stop_price") is not None else None,
+                    client_order_id=str(r["client_order_id"]) if r.get("client_order_id") else None,
+                )
+            )
+        return out
 
     def get_recent_fills(self, since: datetime | None = None) -> list[BrokerFill]:
         params = {"account_id": self.account_id}
@@ -726,16 +983,18 @@ class PaperExecutionAdapter(ExecutionAdapter):
         for idx, f in enumerate(self.broker.fills):
             if since is not None and f.ts < since:
                 continue
+            qty_val = float(getattr(f, "qty", getattr(f, "qty_delta", 0.0)))
+            comm_val = float(getattr(f, "commission", getattr(f, "fee", 0.0)))
             out.append(
                 BrokerFill(
                     fill_id=f"PAPER-{idx}",
                     order_id=f"PAPER-ORD-{idx}",
                     exec_symbol=f.exec_symbol,
                     contract=f.contract,
-                    side="BUY" if f.qty_delta > 0 else "SELL",
-                    qty=int(round(abs(f.qty_delta))),
+                    side="BUY" if qty_val > 0 else "SELL",
+                    qty=int(round(abs(qty_val))),
                     price=float(f.price),
-                    commission=float(f.fee),
+                    commission=comm_val,
                     timestamp=f.ts,
                 )
             )

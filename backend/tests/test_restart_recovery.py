@@ -44,7 +44,8 @@ def test_kill_switch_lock_survives_restart(tmp_path):
 def test_halted_breaker_hwm_toggles_locks_and_positions_restore(tmp_path):
     a, store_a = _boot(tmp_path)
     a.breaker.state = BreakerState.HALTED
-    a.breaker.hwm = 123_456.0
+    hwm_target = max(a.broker.equity(), 123_456.0) + 50_000.0
+    a.breaker.hwm = hwm_target
     a.set_hypothesis("H5", False)  # operator turns the carry leg off (also forces a persist)
     a.locks.consume("H1", "CL:panic:7")
     a.locks.start_cooldown("H3", "GC", a.market_time)
@@ -59,7 +60,7 @@ def test_halted_breaker_hwm_toggles_locks_and_positions_restore(tmp_path):
 
     b, store_b = _boot(tmp_path)
     assert b.breaker.state is BreakerState.HALTED
-    assert b.breaker.hwm == pytest.approx(123_456.0)
+    assert b.breaker.hwm == pytest.approx(hwm_target)
     assert b.hypotheses["H5"].enabled is False and b.hypotheses["H6"].enabled is True
     assert ("H1", "CL:panic:7") in b.locks._consumed
     assert ("H3", "GC") in b.locks._cooldown_until

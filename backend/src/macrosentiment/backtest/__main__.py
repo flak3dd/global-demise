@@ -37,6 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--risk-frac", type=float, default=0.006, help="Per-trade stop risk fraction (default: 0.006)")
     ap.add_argument("--equity", type=float, default=10_000.0, help="Starting paper equity (default: 10000)")
     ap.add_argument("--whole-lots", action="store_true", help="Use whole contracts instead of fractional mode")
+    ap.add_argument(
+        "--margin-model",
+        default="cme",
+        choices=("cme", "cfd"),
+        help="Execution margin/cost model: 'cme' (exchange futures, default) or 'cfd' (OTC spreads + financing)",
+    )
     ap.add_argument("--cal-days", type=int, default=252, help="Causal prior calibration sessions (default: 252)")
     ap.add_argument("--anxiety-mult", type=float, default=None, help="Override ANXIETY regime multiplier")
     ap.add_argument("--disable-h5", action="store_true", help="Disable H5 Carry (evaluate H6 Trend-Only)")
@@ -79,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             book_risk_frac=args.risk_frac,
             starting_equity=args.equity,
             fractional=not args.whole_lots,
+            margin_model=args.margin_model,
             cal_days=args.cal_days,
             anxiety_mult=anx,
             disable_hyps=disable,

@@ -389,6 +389,13 @@ class Settings:
     require_oos_gate_for_live: bool = True
     anxiety_mult: float = 0.90  # MSA_ANXIETY_MULT: REGIME_MULTIPLIER[ANXIETY] (lifted 0.65 -> 0.90)
 
+    # Staged live pilot capital limits & operational resilience controls (enforced in live mode)
+    live_pilot_stage: int = 1  # MSA_LIVE_PILOT_STAGE: 0=shadow, 1=micro pilot ($25k), 2=limited, 3=production
+    stage_approval_path: Path = field(default_factory=lambda: _REPO_ROOT / "data" / "stage_approval.json")
+    reconcile_interval_s: float = 60.0  # MSA_RECONCILE_INTERVAL_S
+    max_orders_per_min: int = 20  # MSA_MAX_ORDERS_PER_MIN (runaway order guard)
+    max_clock_skew_ms: float = 2_000.0  # MSA_MAX_CLOCK_SKEW_MS
+
     # Fractional-contract mode (paper only): targets keep their fractional size, rounded down to ``lot_step``
     # exec contracts (micro where listed) instead of whole lots, so small accounts can trade every market.
     # Off in the dataclass default (whole lots, as before); ``from_env`` turns it on unless MSA_FRACTIONAL=0.
@@ -477,6 +484,11 @@ class Settings:
             oos_gate_path=Path(os.environ.get("MSA_OOS_GATE_PATH", d.oos_gate_path)),
             require_oos_gate_for_live=_env_bool("MSA_REQUIRE_OOS_GATE", d.require_oos_gate_for_live),
             anxiety_mult=float(os.environ.get("MSA_ANXIETY_MULT", d.anxiety_mult)),
+            live_pilot_stage=int(os.environ.get("MSA_LIVE_PILOT_STAGE", d.live_pilot_stage)),
+            stage_approval_path=Path(os.environ.get("MSA_STAGE_APPROVAL_PATH", d.stage_approval_path)),
+            reconcile_interval_s=float(os.environ.get("MSA_RECONCILE_INTERVAL_S", d.reconcile_interval_s)),
+            max_orders_per_min=max(1, int(os.environ.get("MSA_MAX_ORDERS_PER_MIN", d.max_orders_per_min))),
+            max_clock_skew_ms=float(os.environ.get("MSA_MAX_CLOCK_SKEW_MS", d.max_clock_skew_ms)),
             margin_model=(
                 os.environ.get("MSA_MARGIN_MODEL", d.margin_model).strip().lower() or d.margin_model
             ),
@@ -577,6 +589,9 @@ def effective_config(
         "cfd_min_mco_buffer": settings.cfd_min_mco_buffer,
         "cfd_dated": settings.cfd_dated,
         "require_oos_gate_for_live": settings.require_oos_gate_for_live,
+        "live_pilot_stage": settings.live_pilot_stage,
+        "max_orders_per_min": settings.max_orders_per_min,
+        "reconcile_interval_s": settings.reconcile_interval_s,
         "warmup_days": settings.warmup_days,
         "seed": settings.seed,
         "strategy_profile": profile_name,

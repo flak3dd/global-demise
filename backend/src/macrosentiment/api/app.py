@@ -7,10 +7,13 @@ import contextlib
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
 from macrosentiment import __version__
@@ -43,8 +46,23 @@ from macrosentiment.api.schemas import (
     TradeView,
 )
 from macrosentiment.config import Settings
+from macrosentiment.core.ops_resilience import SlidingWindowRateLimiter
 from macrosentiment.engine import Engine, EngineError, Hub
 from macrosentiment.store import Store
+
+
+class DropCopyFillRequest(BaseModel):
+    fill_id: str
+    order_id: str
+    exec_symbol: str
+    contract: str
+    side: str
+    qty: int
+    price: float
+    commission: float = 0.0
+    ts: str
+    source: str = "broker_drop_copy"
+    raw: dict[str, Any] = {}
 
 
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
@@ -77,11 +95,18 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     def get_engine(request: Request) -> Engine:
         return request.app.state.engine
 
+    control_limiter = SlidingWindowRateLimiter(max_events=120, window_s=60.0)
+
     def require_token(x_api_key: str | None = Header(default=None)) -> None:
         if settings.api_token is None:
             return
         if x_api_key is None or not secrets.compare_digest(x_api_key, settings.api_token):
             raise HTTPException(status_code=401, detail="Missing or invalid X-API-Key")
+
+    def enforce_rate_limit(request: Request) -> None:
+        client_key = request.client.host if request.client else "local"
+        if not control_limiter.allow(client_key):
+            raise HTTPException(status_code=429, detail="Operator control rate limit exceeded")
 
     @app.exception_handler(EngineError)
     async def _engine_error(_: Request, exc: EngineError) -> JSONResponse:
@@ -172,6 +197,52 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     def oos_gate(eng: Engine = Depends(get_engine)) -> dict[str, object]:
         return eng.oos_gate_status()
 
+    @app.get("/api/pilot")
+    def pilot_info(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        return eng.pilot_status()
+
+    @app.get("/api/reconcile")
+    def get_reconciliation(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        rep = eng.order_router.last_reconciliation
+        return {
+            "has_report": rep is not None,
+            "consecutive_failures": eng.order_router.consecutive_reconcile_failures,
+            "report": rep.as_dict() if rep is not None else None,
+        }
+
+    @app.get("/api/parity")
+    def get_parity(
+        limit: int = Query(default=50, ge=1, le=500),
+        eng: Engine = Depends(get_engine),
+    ) -> dict[str, object]:
+        return eng.parity.summary(limit=limit)
+
+    @app.get("/api/audit")
+    def get_audit(
+        limit: int = Query(default=100, ge=1, le=1000),
+        kind: str | None = Query(default=None),
+        eng: Engine = Depends(get_engine),
+    ) -> list[dict[str, object]]:
+        return eng.store.recent_audit(limit=limit, kind=kind)
+
+    @app.get("/api/audit/verify")
+    def verify_audit(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        ok, count, detail = eng.store.verify_audit_chain()
+        return {"ok": ok, "entries": count, "detail": detail}
+
+    @app.get("/api/drop-copy")
+    def get_drop_copy(
+        limit: int = Query(default=200, ge=1, le=1000),
+        eng: Engine = Depends(get_engine),
+    ) -> list[dict[str, object]]:
+        return eng.store.list_drop_copy_fills(limit=limit)
+
+    @app.get("/api/capital-tiers")
+    def get_capital_tiers(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        from dataclasses import asdict as _asdict
+
+        return _asdict(eng.capital_tier_plan())
+
     @app.get("/api/sentinel")
     def sentinel_info() -> dict[str, object]:
         from macrosentiment.sentinel.__main__ import status as sentinel_status
@@ -190,7 +261,42 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     ) -> list[dict[str, object]]:
         return eng.alerts.history(limit=limit)
 
-    guarded = [Depends(require_token)]
+    guarded = [Depends(require_token), Depends(enforce_rate_limit)]
+
+    @app.post("/api/reconcile", dependencies=guarded)
+    def run_reconciliation(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        rep = eng.reconcile()
+        return rep.as_dict()
+
+    @app.post("/api/broker/reconnect", dependencies=guarded)
+    def reconnect_broker(eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        rep = eng.reconnect_broker()
+        return {"reconnected": True, "reconciliation": rep.as_dict()}
+
+    @app.post("/api/drop-copy", dependencies=guarded)
+    def ingest_drop_copy(req: DropCopyFillRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
+        inserted = eng.store.ingest_drop_copy_fill(
+            fill_id=req.fill_id,
+            order_id=req.order_id,
+            exec_symbol=req.exec_symbol,
+            contract=req.contract,
+            side=req.side,
+            qty=req.qty,
+            price=req.price,
+            commission=req.commission,
+            ts=req.ts,
+            source=req.source,
+            raw=req.raw,
+        )
+        return {"ok": True, "inserted": inserted, "fill_id": req.fill_id}
+
+    @app.post("/api/ops/backup", dependencies=guarded)
+    def backup_store(
+        dest: str | None = Query(default=None),
+        eng: Engine = Depends(get_engine),
+    ) -> dict[str, object]:
+        target = Path(dest) if dest else Path(eng.settings.db_path).with_suffix(".backup.sqlite3")
+        return eng.store.backup_to(target)
 
     @app.post("/api/alerts/devices", dependencies=guarded)
     def register_alert_device(req: AlertDeviceRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:

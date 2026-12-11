@@ -44,8 +44,14 @@ export interface EngineView {
   shadow_sleeves?: Record<string, unknown>[];
   /** Currently active Sentinel canary sleeve (if any). */
   active_canary?: Record<string, unknown> | null;
-  /** Active margin/leverage schedule ("cfd" = 20:1 Gold / 10:1 others, "cme" = legacy fixed USD). */
+  /** Active margin/leverage schedule ("cfd" = 5% Gold / 10% others broker margin, "cme" = legacy fixed USD). */
   margin_model?: "cfd" | "cme" | string;
+  /** Hard risk-driven portfolio gross-notional leverage ceiling in CFD mode (default 5.0×). */
+  cfd_max_portfolio_leverage?: number;
+  /** Internal CFD Margin Close-Out buffer: equity / initial_margin >= buffer (default 2.0×, 4× above 50% MCO). */
+  cfd_min_mco_buffer?: number;
+  /** True for dated futures CFDs (0% overnight swap, roll spread on expiry); False for undated CFDs. */
+  cfd_dated?: boolean;
 }
 
 export interface RegimeDetailView {
@@ -71,7 +77,7 @@ export interface SignalCheckView {
   required: boolean;
 }
 
-/** Pre-trade expected edge vs execution friction (commission + regime slippage ticks). */
+/** Pre-trade expected edge vs execution friction (CME comm+slip or CFD spread+swap+slip). */
 export interface EdgeCostView {
   sleeve: string;
   action: "OPEN" | "ADD" | "FLIP" | "REDUCE" | "HOLD" | string;
@@ -96,6 +102,11 @@ export interface EdgeCostView {
   clears_friction: boolean;
   suppressed: boolean;
   reason: string;
+  margin_model?: string;
+  spread_usd?: number;
+  spread_ticks?: number;
+  financing_usd?: number;
+  financing_ticks?: number;
 }
 
 export interface CommoditySnapshot {
@@ -263,6 +274,9 @@ export interface LedgerView {
   return_pct: number;
   max_dd_pct: number;
   trades: number;
+  swap_cost?: number;
+  spread_cost?: number;
+  mco_liquidations?: number;
 }
 
 export interface PortfolioView {

@@ -100,3 +100,267 @@ def test_broker_and_engine_report_cfd_margins_and_20x_cap(tmp_path):
 
     suite = ParallelLedgerSuite(starting_equity=10_000.0, prefer_micro=True, lot_step=0.001, margin_model="cfd")
     assert suite.margin_model == "cfd"
+    assert any(r.id == "cfd_realistic" for r in snap.portfolio.ledgers)
+
+
+def test_cfd_edge_cost_spread_widening_and_swap_drag():
+    from macrosentiment.core.edge_cost import (
+        cfd_spread_bps,
+        estimate_direction_edge_cost,
+        estimate_tactical_edge_cost,
+    )
+
+    ng = SPECS["NG"]
+    assert cfd_spread_bps(ng, Regime.CALM) < cfd_spread_bps(ng, Regime.EUPHORIA)
+    assert cfd_spread_bps(ng, Regime.EUPHORIA) < cfd_spread_bps(ng, Regime.ANXIETY)
+    assert cfd_spread_bps(ng, Regime.ANXIETY) < cfd_spread_bps(ng, Regime.PANIC)
+
+    # Undated CFD carries OTC spread + 3% p.a. dealer swap markup over 21-day hold (0 separate CME commission).
+    undated = estimate_direction_edge_cost(
+        spec=ng,
+        regime=Regime.CALM,
+        price=3.0,
+        vol_fc_ann=0.35,
+        direction=0.20,
+        cur_qty=0.0,
+        target_qty=0.5,
+        prefer_micro=True,
+        lot_step=0.001,
+        gate_enabled=True,
+        margin_model="cfd",
+        cfd_dated=False,
+    )
+    dated = estimate_direction_edge_cost(
+        spec=ng,
+        regime=Regime.CALM,
+        price=3.0,
+        vol_fc_ann=0.35,
+        direction=0.20,
+        cur_qty=0.0,
+        target_qty=0.5,
+        prefer_micro=True,
+        lot_step=0.001,
+        gate_enabled=True,
+        margin_model="cfd",
+        cfd_dated=True,
+    )
+    cme = estimate_direction_edge_cost(
+        spec=ng,
+        regime=Regime.CALM,
+        price=3.0,
+        vol_fc_ann=0.35,
+        direction=0.20,
+        cur_qty=0.0,
+        target_qty=0.5,
+        prefer_micro=True,
+        lot_step=0.001,
+        gate_enabled=True,
+        margin_model="cme",
+    )
+    assert undated.margin_model == "cfd"
+    assert undated.commission_usd == 0.0
+    assert undated.spread_usd > 0.0
+    assert undated.financing_usd > 0.0
+    assert dated.financing_usd == 0.0
+    assert undated.total_cost_usd > dated.total_cost_usd
+    assert undated.total_cost_usd > cme.total_cost_usd
+
+    # Moderate conviction in Anxiety clears CME commission+slip but gets suppressed by undated CFD spread+swap
+    weak_cme = estimate_direction_edge_cost(
+        spec=SPECS["ZC"],
+        regime=Regime.ANXIETY,
+        price=450.0,
+        vol_fc_ann=0.22,
+        direction=0.45,
+        cur_qty=0.0,
+        target_qty=0.5,
+        prefer_micro=True,
+        lot_step=0.001,
+        gate_enabled=True,
+        margin_model="cme",
+    )
+    weak_cfd = estimate_direction_edge_cost(
+        spec=SPECS["ZC"],
+        regime=Regime.ANXIETY,
+        price=450.0,
+        vol_fc_ann=0.22,
+        direction=0.45,
+        cur_qty=0.0,
+        target_qty=0.5,
+        prefer_micro=True,
+        lot_step=0.001,
+        gate_enabled=True,
+        margin_model="cfd",
+        cfd_dated=False,
+    )
+    assert weak_cme.suppressed is False
+    assert weak_cfd.suppressed is True
+
+    # Tactical CFD estimate includes 5-day financing when undated, 0 when dated
+    tac_undated = estimate_tactical_edge_cost(
+        spec=SPECS["CL"],
+        regime=Regime.CALM,
+        price=75.0,
+        qty=1.0,
+        stop_atr=1.5,
+        k_stop=2.0,
+        target_r=2.0,
+        margin_model="cfd",
+        cfd_dated=False,
+    )
+    tac_dated = estimate_tactical_edge_cost(
+        spec=SPECS["CL"],
+        regime=Regime.CALM,
+        price=75.0,
+        qty=1.0,
+        stop_atr=1.5,
+        k_stop=2.0,
+        target_r=2.0,
+        margin_model="cfd",
+        cfd_dated=True,
+    )
+    assert tac_undated.financing_usd > 0.0
+    assert tac_dated.financing_usd == 0.0
+
+
+def test_cfd_mco_buffer_cap_enforced_in_engine(tmp_path):
+    """Internal MCO safety buffer caps initial margin at equity / cfd_min_mco_buffer."""
+    from dataclasses import replace
+
+    s = Settings(
+        db_path=tmp_path / "mco_buf.sqlite3",
+        feed="synthetic",
+        starting_equity=10_000.0,
+        active_roots=("CL", "GC"),
+        warmup_days=50,
+        autostart=False,
+        fractional=True,
+        margin_model="cfd",
+        cfd_max_portfolio_leverage=10.0,
+        cfd_min_mco_buffer=10.0,  # strict 10x buffer -> max $1,000 total margin on $10k equity
+    )
+    eng = Engine(s, Store(s.db_path), hub=Hub())
+    eng.warmup()
+    eng.broker.positions.clear()
+    t0 = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+    # Pre-load GC using ~$988 margin (leaving only ~$12 headroom under 10x buffer on $10k equity,
+    # tighter than single-name stop risk so cfd_mco_buffer_cap is strictly the binding constraint).
+    eng.broker.rebalance_direction_book(
+        ts=t0,
+        root="GC",
+        contract="GCG27",
+        target_qty=0.52,  # 0.52 * 10 * 3800 * 5% ≈ $988 margin
+        ref_price=3_800.0,
+        atr_1d=50.0,
+        regime=Regime.CALM,
+    )
+    slot_cl = eng.slots["CL"]
+    assert slot_cl.last_feats is not None and slot_cl.last_bar is not None
+    slot_cl.last_feats = replace(
+        slot_cl.last_feats,
+        direction=1.0,
+        vol_fc_ann=0.15,
+        f_tilde=0.0,
+        f_vel=0.0,
+        atr_1d=1.5,
+    )
+    slot_cl.regime.state = Regime.CALM
+    regimes = {r: Regime.CALM for r in eng.slots}
+    timed, _, binding, _, _ = eng._compute_root_target("CL", eng.broker.equity(), 1.5, regimes)
+    px_cl = eng._mark_price_for("CL") or slot_cl.last_bar.close
+    cl_margin = abs(timed) * SPECS["CL"].margin_for_price(px_cl, prefer_micro=True, margin_model="cfd")
+    gc_margin = abs(eng.broker.positions["direction:GC"].qty) * SPECS["GC"].margin_for_price(
+        eng.broker.positions["direction:GC"].mark_price, prefer_micro=True, margin_model="cfd"
+    )
+    assert gc_margin + cl_margin <= eng.broker.equity() / s.cfd_min_mco_buffer + 1.0
+    assert binding == "cfd_mco_buffer_cap"
+    eng.close()
+    eng.store.close()
+
+
+def test_cfd_realistic_twin_zero_tbill_swap_spread_and_50pct_mco():
+    from macrosentiment.broker.futures_paper import CFD_REALISTIC_LEDGER_ID
+
+    # 1. Flat CFD realistic ledger earns 0% T-bill interest (strictly lags tbill_cash)
+    flat_suite = ParallelLedgerSuite(starting_equity=10_000.0, prefer_micro=True, lot_step=0.001, margin_model="cfd")
+    for _ in range(5):
+        flat_suite.on_daily_settlement(
+            active_roots=("CL",),
+            prices={"CL": 80.0},
+            contracts={"CL": "CLF27"},
+            directions={"CL": 0.0},
+            rv_anns={"CL": 0.25},
+            vol_fc_anns={"CL": 0.25},
+            f_tildes={"CL": 0.0},
+            fear_risings={"CL": False},
+            atr_1ds={"CL": 2.0},
+            regimes={"CL": Regime.CALM},
+            m_cb=1.0,
+            m_corrs={"CL": 1.0},
+            m_events={"CL": 1.0},
+            n_eff=1.0,
+        )
+    assert flat_suite.cfd_realistic.cash == pytest.approx(10_000.0)
+    assert flat_suite.tbill_cash.cash > 10_000.0
+
+    # 2. Active undated CFD realistic ledger pays OTC spread on entry + daily overnight swap markup
+    active_suite = ParallelLedgerSuite(starting_equity=50_000.0, prefer_micro=True, lot_step=0.001, margin_model="cfd")
+    for _ in range(3):
+        active_suite.on_daily_settlement(
+            active_roots=("CL",),
+            prices={"CL": 80.0},
+            contracts={"CL": "CLF27"},
+            directions={"CL": 0.90},
+            rv_anns={"CL": 0.28},
+            vol_fc_anns={"CL": 0.28},
+            f_tildes={"CL": 0.1},
+            fear_risings={"CL": False},
+            atr_1ds={"CL": 2.0},
+            regimes={"CL": Regime.CALM},
+            m_cb=1.0,
+            m_corrs={"CL": 1.0},
+            m_events={"CL": 1.0},
+            n_eff=1.0,
+        )
+    assert active_suite.cfd_realistic.positions.get("CL", 0.0) > 0.0
+    assert active_suite.cfd_realistic.cumulative_spread_cost > 0.0
+    assert active_suite.cfd_realistic.cumulative_swap_cost > 0.0
+    cfd_row = next(r for r in active_suite.summary(50_000.0, 1) if r["id"] == CFD_REALISTIC_LEDGER_ID)
+    assert cfd_row["swap_cost"] > 0.0
+    assert cfd_row["spread_cost"] > 0.0
+    assert cfd_row["mco_liquidations"] == 0
+
+    # 3. Dated CFD twin incurs zero overnight swap
+    dated_suite = ParallelLedgerSuite(
+        starting_equity=50_000.0, prefer_micro=True, lot_step=0.001, margin_model="cfd", cfd_dated=True
+    )
+    for _ in range(3):
+        dated_suite.on_daily_settlement(
+            active_roots=("CL",),
+            prices={"CL": 80.0},
+            contracts={"CL": "CLF27"},
+            directions={"CL": 0.90},
+            rv_anns={"CL": 0.28},
+            vol_fc_anns={"CL": 0.28},
+            f_tildes={"CL": 0.1},
+            fear_risings={"CL": False},
+            atr_1ds={"CL": 2.0},
+            regimes={"CL": Regime.CALM},
+            m_cb=1.0,
+            m_corrs={"CL": 1.0},
+            m_events={"CL": 1.0},
+            n_eff=1.0,
+        )
+    assert dated_suite.cfd_realistic.positions.get("CL", 0.0) > 0.0
+    assert dated_suite.cfd_realistic.cumulative_swap_cost == 0.0
+
+    # 4. Statutory 50% Margin Close-Out triggers forced liquidation on severe adverse mark
+    mco_suite = ParallelLedgerSuite(starting_equity=10_000.0, prefer_micro=True, lot_step=0.001, margin_model="cfd")
+    # Open a leveraged 5x long CL position ($50,000 notional -> $5,000 initial margin -> 50% MCO threshold = $2,500)
+    mco_suite.cfd_realistic.set_target("CL", "CLF27", 6.25, 80.0, Regime.CALM, prefer_micro=True)
+    assert mco_suite.cfd_realistic.mco_liquidations == 0
+    # Drop CL from $80 to $67 (-$13 * 6.25 * 100 = -$8,125 PnL -> equity < $2,093.75 = 50% of new margin $4,187.50)
+    mco_suite.mark_bar("CL", "CLF27", 67.0, 10_000.0)
+    assert mco_suite.cfd_realistic.mco_liquidations == 1
+    assert mco_suite.cfd_realistic.positions.get("CL", 0.0) == 0.0
+    assert mco_suite.cfd_realistic.cash >= 0.0

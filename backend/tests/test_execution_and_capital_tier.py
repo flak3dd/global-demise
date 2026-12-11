@@ -11,8 +11,6 @@ from macrosentiment.broker.execution_adapter import (
     CalendarSpreadRollRequest,
     IBKRAdapter,
     PaperExecutionAdapter,
-    RithmicAdapter,
-    TradovateAdapter,
     create_execution_adapter,
 )
 from macrosentiment.broker.futures_paper import FuturesPaperBroker
@@ -249,11 +247,22 @@ def test_paper_execution_adapter_and_live_disables_fractional(tmp_path) -> None:
     assert acct.equity == 25_000.0
 
     # In live mode, fractional sizing MUST be disabled (lot_step = None)
-    live_settings = Settings(execution_adapter="ibkr", broker_account_id="U123", fractional=True, lot_step=0.001)
+    live_settings = Settings(
+        db_path=tmp_path / "test.sqlite3",
+        world_db_path=tmp_path / "world.sqlite3",
+        execution_adapter="ibkr",
+        broker_account_id="U123",
+        fractional=True,
+        lot_step=0.001,
+    )
     engine = Engine(live_settings, store=Store(tmp_path / "test.sqlite3"))
-    assert engine.execution_adapter.is_live is True
-    assert isinstance(engine.execution_adapter, IBKRAdapter)
-    assert engine.lot_step is None
+    try:
+        assert engine.execution_adapter.is_live is True
+        assert isinstance(engine.execution_adapter, IBKRAdapter)
+        assert engine.lot_step is None
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def test_capital_tier_optimizer_unlocks_and_conviction_priority() -> None:

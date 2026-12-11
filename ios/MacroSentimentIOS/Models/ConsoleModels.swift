@@ -117,6 +117,10 @@ struct EngineView: Codable, Sendable {
     /// Weight-engine schema advertised by the backend (`"groups-v1"` = 3-key margin/risk/tempo weights +
     /// `POST /api/profile/preset`). Absent on older servers (e.g. gx10 :8091) → weight controls are read-only.
     var profileSchema: String?
+    var marginModel: String?
+    var cfdMaxPortfolioLeverage: Double?
+    var cfdMinMcoBuffer: Double?
+    var cfdDated: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, mode, feed, profile
@@ -137,6 +141,10 @@ struct EngineView: Codable, Sendable {
         case profileWeights = "profile_weights"
         case profileEffective = "profile_effective"
         case profileSchema = "profile_schema"
+        case marginModel = "margin_model"
+        case cfdMaxPortfolioLeverage = "cfd_max_portfolio_leverage"
+        case cfdMinMcoBuffer = "cfd_min_mco_buffer"
+        case cfdDated = "cfd_dated"
     }
 
     static let weightGroupsSchema = "groups-v1"
@@ -231,6 +239,11 @@ struct EdgeCostView: Codable, Hashable, Sendable {
     var clearsFriction: Bool
     var suppressed: Bool
     var reason: String
+    var marginModel: String?
+    var spreadUsd: Double?
+    var spreadTicks: Double?
+    var financingUsd: Double?
+    var financingTicks: Double?
 
     enum CodingKeys: String, CodingKey {
         case sleeve, action, root, regime, suppressed, reason
@@ -251,6 +264,11 @@ struct EdgeCostView: Codable, Hashable, Sendable {
         case netEdgeBps = "net_edge_bps"
         case edgeToCostRatio = "edge_to_cost_ratio"
         case clearsFriction = "clears_friction"
+        case marginModel = "margin_model"
+        case spreadUsd = "spread_usd"
+        case spreadTicks = "spread_ticks"
+        case financingUsd = "financing_usd"
+        case financingTicks = "financing_ticks"
     }
 }
 
@@ -547,11 +565,17 @@ struct LedgerView: Codable, Identifiable, Sendable {
     var returnPct: Double
     var maxDdPct: Double
     var trades: Int
+    var swapCost: Double?
+    var spreadCost: Double?
+    var mcoLiquidations: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, label, equity, trades
         case returnPct = "return_pct"
         case maxDdPct = "max_dd_pct"
+        case swapCost = "swap_cost"
+        case spreadCost = "spread_cost"
+        case mcoLiquidations = "mco_liquidations"
     }
 }
 

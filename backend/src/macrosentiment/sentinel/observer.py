@@ -33,6 +33,7 @@ LEDGER_IDS = (
     "fractional_shadow",
     "profile_active",
     "profile_patient",
+    "cfd_realistic",
     "whole_contract_realistic",
 )
 

@@ -30,6 +30,7 @@ const LEDGER_BADGE: Record<string, { text: string; cls: string }> = {
   tbill_cash: { text: "Hurdle", cls: "lbadge-muted" },
   profile_active: { text: "Profile Shadow", cls: "lbadge-muted" },
   profile_patient: { text: "Profile Shadow", cls: "lbadge-muted" },
+  cfd_realistic: { text: "CFD Reality Check", cls: "lbadge-shadow" },
   whole_contract_realistic: { text: "Reality Check", cls: "lbadge-shadow" },
 };
 
@@ -43,6 +44,8 @@ const LEDGER_DESC: Record<string, string> = {
   h1_only: "Panic rebound trades in isolation",
   profile_active: "Active profile shadow — ×1.75 size, band 0.06, k_stop 2.25, trims 15%/40%: bigger, faster, tighter",
   profile_patient: "Patient profile shadow — ×0.5 size, band 0.30, k_stop 4.5, |D|≥0.12: smaller, slower, wider",
+  cfd_realistic:
+    "Fractional undated CFD simulation — 0% T-bill cash yield, regime-widened OTC spreads, 3% p.a. overnight swap markup, 5× cap, 2× MCO buffer & 50% statutory stop-out",
   whole_contract_realistic:
     "Whole contracts only, ≥1 tick slippage per fill: could this account actually trade the strategy? (shadow; sits in cash if one lot is too big)",
 };
@@ -96,6 +99,7 @@ export function LedgersPanel({ view }: { view: ConsoleView }) {
   const full = byId.full_v32;
   const frac = byId.fractional_shadow;
   const noFear = byId.no_fear_twin;
+  const cfdReal = byId.cfd_realistic;
 
   /** $ difference and the same in bps of starting equity (the portfolioMetrics convention). */
   const diff = (a: number, b: number) => ({ usd: a - b, bps: ((a - b) / startEq) * 10_000 });
@@ -109,6 +113,7 @@ export function LedgersPanel({ view }: { view: ConsoleView }) {
   const fracVsTbill = frac ? vsTbill(frac.id, frac.equity) : null;
   const quantDrag = full && frac ? diff(full.equity, frac.equity) : null;
   const fearAlpha = full && noFear ? diff(full.equity, noFear.equity) : null;
+  const cfdDrag = cfdReal && full ? diff(cfdReal.equity, full.equity) : null;
 
   return (
     <Panel
@@ -230,6 +235,13 @@ export function LedgersPanel({ view }: { view: ConsoleView }) {
                       ) : null}
                     </div>
                     {desc ? <span className="ledger-desc">{desc}</span> : null}
+                    {l.id === "cfd_realistic" &&
+                    ((l.swap_cost ?? 0) > 0 || (l.spread_cost ?? 0) > 0 || (l.mco_liquidations ?? 0) > 0) ? (
+                      <span className="ledger-desc mono">
+                        Swap {fmtUsd(l.swap_cost ?? 0, 2)} · Spread {fmtUsd(l.spread_cost ?? 0, 2)}
+                        {(l.mco_liquidations ?? 0) > 0 ? ` · MCO stops: ${fmtInt(l.mco_liquidations ?? 0)}` : " · 0 MCO stops"}
+                      </span>
+                    ) : null}
                   </th>
                   <td className="num r ledger-eq rt-end" data-label="Account value">
                     <Flash value={l.equity} epsilon={0.005}>
@@ -322,6 +334,21 @@ export function LedgersPanel({ view }: { view: ConsoleView }) {
                 : "—"}
           </span>
         </div>
+
+        {cfdDrag && cfdReal ? (
+          <div className="attr-cell">
+            <span className="kicker">CFD Drag Δ</span>
+            <span className={`num attr-val ${pnlClass(cfdDrag.usd)}`}>
+              <Flash value={cfdDrag.usd} epsilon={0.005}>
+                {fmtVsTbill(cfdDrag.usd, cfdDrag.bps)}
+              </Flash>
+            </span>
+            <span className="muted attr-sub">
+              CFD Reality Check minus Primary (0% cash · Swap {fmtUsd(cfdReal.swap_cost ?? 0, 2)} · Spread{" "}
+              {fmtUsd(cfdReal.spread_cost ?? 0, 2)})
+            </span>
+          </div>
+        ) : null}
       </div>
     </Panel>
   );

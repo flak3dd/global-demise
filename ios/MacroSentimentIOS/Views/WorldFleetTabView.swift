@@ -422,6 +422,7 @@ struct WorldFleetTabView: View {
             let passive = ledgers.first(where: { $0.id == "passive_roll" })?.returnPct ?? 0
             let tbill = ledgers.first(where: { $0.id == "tbill_cash" })?.returnPct ?? 0
             let frac = ledgers.first(where: { $0.id == "fractional_shadow" })?.returnPct ?? primary
+            let cfdRow = ledgers.first(where: { $0.id == "cfd_realistic" })
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 MetricTile(
@@ -448,6 +449,14 @@ struct WorldFleetTabView: View {
                     valueColor: MSATheme.signedColor(primary - frac),
                     detail: "Whole-Lot − Fractional"
                 )
+                if let cfd = cfdRow {
+                    MetricTile(
+                        label: "CFD Reality Drag",
+                        value: MSAFormat.signedPct(cfd.returnPct - primary, decimals: 2),
+                        valueColor: MSATheme.signedColor(cfd.returnPct - primary),
+                        detail: "Swap \(MSAFormat.usd(cfd.swapCost ?? 0, decimals: 0)) · Sprd \(MSAFormat.usd(cfd.spreadCost ?? 0, decimals: 0))"
+                    )
+                }
             }
             if noTrim != primary {
                 Text("Trim Overlay Delta: \(MSAFormat.signedPct(primary - noTrim, decimals: 2))")

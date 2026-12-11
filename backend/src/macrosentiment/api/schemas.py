@@ -53,6 +53,9 @@ class EngineView(BaseModel):
     shadow_sleeves: list[dict[str, Any]] = Field(default_factory=list)
     active_canary: dict[str, Any] | None = None
     margin_model: str = "cfd"
+    cfd_max_portfolio_leverage: float = 5.0
+    cfd_min_mco_buffer: float = 2.0
+    cfd_dated: bool = False
 
 
 class RegimeDetailView(BaseModel):
@@ -263,6 +266,9 @@ class LedgerView(BaseModel):
     return_pct: float
     max_dd_pct: float
     trades: int
+    swap_cost: float = 0.0
+    spread_cost: float = 0.0
+    mco_liquidations: int = 0
 
 
 class PortfolioView(BaseModel):

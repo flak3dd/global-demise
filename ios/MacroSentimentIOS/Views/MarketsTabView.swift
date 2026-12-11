@@ -243,9 +243,16 @@ struct CommodityDetailSheet: View {
                                         detail: MSAFormat.usd(ec.expectedEdgeUsd, decimals: 2)
                                     )
                                     MetricTile(
-                                        label: "Comm + Slip",
+                                        label: ec.marginModel == "cfd" ? "Spread + Swap + Slip" : "Comm + Slip",
                                         value: String(format: "-%.2ft", ec.totalCostTicks),
-                                        detail: String(format: "%.1ft + %.1ft", ec.commissionTicks, ec.slippageTicks)
+                                        detail: ec.marginModel == "cfd"
+                                            ? String(
+                                                format: "Sp %.1ft · Sw %.1ft · Sl %.1ft",
+                                                ec.spreadTicks ?? 0,
+                                                ec.financingTicks ?? 0,
+                                                ec.slippageTicks
+                                            )
+                                            : String(format: "%.1ft + %.1ft", ec.commissionTicks, ec.slippageTicks)
                                     )
                                     MetricTile(
                                         label: "Net Edge",

@@ -138,6 +138,7 @@ const HUMAN: Record<string, string> = {
   passive_roll: "Passive roll",
   profile_active: "Active profile",
   profile_patient: "Patient profile",
+  cfd_realistic: "CFD reality check",
   whole_contract_realistic: "Whole-lot reality check",
 };
 

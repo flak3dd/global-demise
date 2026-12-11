@@ -131,11 +131,18 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
   );
 
   const marginModel = engine.margin_model ?? "cfd";
+  const cfdCapX = engine.cfd_max_portfolio_leverage ?? 5;
+  const cfdMcoBuf = engine.cfd_min_mco_buffer ?? 2;
+  const cfdDated = Boolean(engine.cfd_dated);
   const grossLev = portfolio.equity > 0 ? portfolio.gross_notional / portfolio.equity : 0;
   const grossCapMult =
-    portfolio.equity > 0 ? portfolio.gross_notional_cap / portfolio.equity : marginModel === "cfd" ? 20 : 3;
+    portfolio.equity > 0 ? portfolio.gross_notional_cap / portfolio.equity : marginModel === "cfd" ? cfdCapX : 3;
   const grossRatio =
     portfolio.gross_notional_cap > 0 ? portfolio.gross_notional / portfolio.gross_notional_cap : 0;
+  const mcoMarginCapUsd = cfdMcoBuf > 0 ? portfolio.equity / cfdMcoBuf : portfolio.equity;
+  const mcoRatio = mcoMarginCapUsd > 0 ? portfolio.initial_margin_used / mcoMarginCapUsd : 0;
+  const marginLevelX =
+    portfolio.initial_margin_used > 0 ? portfolio.equity / portfolio.initial_margin_used : null;
   const tacCapUsd = portfolio.tactical_open_risk_cap * portfolio.equity;
   const tacRatio = tacCapUsd > 0 ? portfolio.tactical_open_risk / tacCapUsd : 0;
 
@@ -175,8 +182,11 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
             <span className="mgn-lbl">
               Init Margin{" "}
               {marginModel === "cfd" ? (
-                <em className="mgn-stress" title="Gold 20:1 (5%) · Other Commodities 10:1 (10%)">
-                  CFD
+                <em
+                  className="mgn-stress"
+                  title={`Broker margin: Gold 5% (20:1) · Others 10% (10:1) · Portfolio capped at ${cfdCapX.toFixed(1)}× & ${cfdMcoBuf.toFixed(1)}× MCO buffer (${cfdDated ? "dated" : "undated"} CFDs)`}
+                >
+                  CFD{cfdDated ? " · Dated" : ""}
                 </em>
               ) : anyStressed ? (
                 <em className="mgn-stress">1.5×</em>
@@ -212,7 +222,7 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
                 className="muted"
                 title={
                   marginModel === "cfd"
-                    ? "CFD leverage schedule: Gold 20:1 (5% margin) · Other Commodities 10:1 (10% margin)"
+                    ? `Decoupled CFD portfolio cap (${cfdCapX.toFixed(1)}× max gross notional vs broker 20:1 Gold / 10:1 others margin schedule)`
                     : "Portfolio gross notional limit"
                 }
               >
@@ -234,6 +244,46 @@ export function RiskPanel({ view }: { view: ConsoleView }) {
               />
             </span>
           </div>
+
+          {marginModel === "cfd" ? (
+            <div className="mgn-bar-item">
+              <div className="mgn-bar-head num">
+                <span
+                  className="muted"
+                  title={`Internal Margin Close-Out buffer keeps equity / initial margin ≥ ${cfdMcoBuf.toFixed(1)}× (${(cfdMcoBuf * 100).toFixed(0)}%) — ${(cfdMcoBuf / 0.5).toFixed(0)}× above the 50% statutory CFD stop-out`}
+                >
+                  CFD MCO Buffer ({cfdMcoBuf.toFixed(1)}× floor · 50% stop-out)
+                </span>
+                <span>
+                  <b
+                    style={{
+                      color:
+                        marginLevelX === null
+                          ? undefined
+                          : marginLevelX < cfdMcoBuf
+                            ? NEG
+                            : marginLevelX < cfdMcoBuf * 1.25
+                              ? REGIME_COLOR.anxiety
+                              : POS,
+                    }}
+                  >
+                    {marginLevelX !== null
+                      ? `${marginLevelX.toFixed(1)}× (${Math.round(marginLevelX * 100)}%)`
+                      : "Flat (∞)"}
+                  </b>{" "}
+                  · {fmtUsd(portfolio.initial_margin_used, 0)} / {fmtUsd(mcoMarginCapUsd, 0)}
+                </span>
+              </div>
+              <span className="risk-track">
+                <span
+                  style={{
+                    width: `${clamp(mcoRatio * 100, 0, 100)}%`,
+                    background: mcoRatio > 1 ? NEG : mcoRatio > 0.8 ? REGIME_COLOR.anxiety : POS,
+                  }}
+                />
+              </span>
+            </div>
+          ) : null}
 
           <div className="mgn-bar-item">
             <div className="mgn-bar-head num">

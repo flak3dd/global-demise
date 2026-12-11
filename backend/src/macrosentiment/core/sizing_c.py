@@ -207,11 +207,13 @@ def min_equity_for_one_lot(equity: float, fractional: float, binding: str = "") 
 def apply_timing(
     current: float, target: float, fear_rising: bool, band: float = 0.25, min_change: float = 1.0
 ) -> float:
-    """While fear is rising, only allow reductions toward 0; skip changes within no-trade band.
+    """While fear is rising, only allow reductions toward 0; skip changes within symmetric no-trade band.
 
-    The band is relative (``band`` × |target|) with an absolute floor of ``min_change`` contracts — 1 whole lot
-    by default; fractional mode passes its lot step so the relative band is what keeps tiny fills out."""
-    if abs(target - current) < max(min_change, band * abs(target)) and not (target == 0 and current != 0):
+    The relative band uses ``band * max(|current|, |target|)`` (consistent with ``sentinel/challenger.py``)
+    with an absolute floor of ``min_change`` contracts so small downward fluctuations do not trigger
+    asymmetric micro-rebalance churn. Full exits to 0 always pass."""
+    ref_size = max(abs(current), abs(target))
+    if abs(target - current) < max(min_change, band * ref_size) and not (target == 0 and current != 0):
         return current
     if not fear_rising:
         return target

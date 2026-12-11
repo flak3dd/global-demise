@@ -19,7 +19,12 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from macrosentiment.broker.futures_paper import SLIPPAGE_TICKS, fee_per_contract
+from macrosentiment.broker.futures_paper import (
+    CFD_SPREAD_REGIME_MULT,
+    SLIPPAGE_TICKS,
+    cfd_spread_bps,
+    fee_per_contract,
+)
 from macrosentiment.core.commodity import ContractSpec
 from macrosentiment.core.regime import Regime
 
@@ -34,18 +39,18 @@ DEFAULT_TACTICAL_HORIZON_DAYS = 5.0
 DEFAULT_TACTICAL_EDGE_PROB = 0.08
 DEFAULT_MIN_EDGE_TO_COST_RATIO = 1.0
 
-# OTC CFD bid-ask spread widening multipliers across volatility regimes (full spread = calm_bps × mult).
-CFD_SPREAD_REGIME_MULT: dict[Regime, float] = {
-    Regime.CALM: 1.0,
-    Regime.EUPHORIA: 1.25,
-    Regime.ANXIETY: 2.25,
-    Regime.PANIC: 4.5,
-}
-
-
-def cfd_spread_bps(spec: ContractSpec, regime: Regime) -> float:
-    """Full OTC CFD bid-ask spread in basis points for ``spec`` in ``regime``."""
-    return spec.cfd_spread_bps_calm * CFD_SPREAD_REGIME_MULT.get(regime, 1.5)
+__all__ = [
+    "CFD_SPREAD_REGIME_MULT",
+    "DEFAULT_DIRECTION_HORIZON_DAYS",
+    "DEFAULT_DIRECTION_IR_ANN",
+    "DEFAULT_MIN_EDGE_TO_COST_RATIO",
+    "DEFAULT_TACTICAL_EDGE_PROB",
+    "DEFAULT_TACTICAL_HORIZON_DAYS",
+    "EdgeCostEstimate",
+    "cfd_spread_bps",
+    "estimate_direction_edge_cost",
+    "estimate_tactical_edge_cost",
+]
 
 
 @dataclass(frozen=True)

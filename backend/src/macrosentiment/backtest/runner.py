@@ -55,6 +55,8 @@ class BacktestConfig:
     disable_hyps: tuple[str, ...] = ()
     enable_hyps: tuple[str, ...] = ()
     active_roots: tuple[str, ...] = UNIVERSE_ORDER
+    margin_model: str = "cme"  # explicit CME futures vs OTC CFD margin/cost model
+    edge_cost_gate_enabled: bool = True  # matches live Settings.from_env()
     auto_reset_breaker_days: int | None = None  # None = strict (no manual reset during OOS)
 
 
@@ -200,6 +202,7 @@ def run_stitched_backtest(
                 starting_equity=cfg.starting_equity,
                 prefer_micro=True,
                 fractional=cfg.fractional,
+                margin_model=cfg.margin_model,  # type: ignore[arg-type]
                 sigma_target_ann=cfg.sigma_target,
                 book_risk_frac=cfg.book_risk_frac,
                 tbill_rate=cfg.tbill_rate,
@@ -207,6 +210,7 @@ def run_stitched_backtest(
                 conflicts_enabled=False,
                 autostart=False,
                 history_len=400,
+                edge_cost_gate_enabled=cfg.edge_cost_gate_enabled,
                 anxiety_mult=eff_anx,
                 require_oos_gate_for_live=False,
             )

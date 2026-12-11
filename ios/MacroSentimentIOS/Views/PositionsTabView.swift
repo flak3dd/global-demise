@@ -78,12 +78,32 @@ struct PositionsTabView: View {
                 }
             }
 
+            let eng = store.snapshot?.engine
+            let isCfd = (eng?.marginModel ?? "cfd") == "cfd"
+            let mcoBuf = eng?.cfdMinMcoBuffer ?? 2.0
+            let grossLev = pf.equity > 0 ? pf.grossNotional / pf.equity : 0
+            let capMult = pf.equity > 0 ? pf.grossNotionalCap / pf.equity : (isCfd ? (eng?.cfdMaxPortfolioLeverage ?? 5.0) : 3.0)
+            let mcoLevel: Double? = pf.initialMarginUsed > 0 ? pf.equity / pf.initialMarginUsed : nil
+            let mcoDetail: String = {
+                if !isCfd { return "Free \(MSAFormat.usd(pf.marginFreeBook, decimals: 0))" }
+                if let lvl = mcoLevel {
+                    return String(format: "MCO %.1f× (min %.1f×)", lvl, mcoBuf)
+                }
+                return String(format: "MCO ∞ (min %.1f×)", mcoBuf)
+            }()
+            let mcoColor: Color = {
+                guard isCfd, let lvl = mcoLevel else { return MSATheme.text }
+                if lvl < mcoBuf { return MSATheme.panic }
+                if lvl < mcoBuf * 1.25 { return MSATheme.anxiety }
+                return MSATheme.calm
+            }()
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 MetricTile(label: "Equity", value: MSAFormat.usd(pf.equity, decimals: 0), detail: "Cash \(MSAFormat.usd(pf.cash, decimals: 0))")
                 MetricTile(label: "Realized P&L", value: MSAFormat.signedUSD(pf.realizedPnl, decimals: 2), valueColor: MSATheme.signedColor(pf.realizedPnl), detail: "T-Bill +\(MSAFormat.usd(pf.cumulativeTbillInterest, decimals: 0))")
                 MetricTile(label: "Unrealized", value: MSAFormat.signedUSD(pf.unrealizedPnl, decimals: 2), valueColor: MSATheme.signedColor(pf.unrealizedPnl), detail: "Fees -\(MSAFormat.usd(pf.cumulativeFees, decimals: 0))")
-                MetricTile(label: "Init Margin", value: MSAFormat.usd(pf.initialMarginUsed, decimals: 0), detail: "Free \(MSAFormat.usd(pf.marginFreeBook, decimals: 0))")
-                MetricTile(label: "Gross Notional", value: MSAFormat.usd(pf.grossNotional, decimals: 0), detail: "Cap \(MSAFormat.usd(pf.grossNotionalCap, decimals: 0))")
+                MetricTile(label: isCfd ? "Init Margin (CFD)" : "Init Margin", value: MSAFormat.usd(pf.initialMarginUsed, decimals: 0), valueColor: mcoColor, detail: mcoDetail)
+                MetricTile(label: "Gross Notional", value: MSAFormat.usd(pf.grossNotional, decimals: 0), detail: String(format: "%.2f× / %.1f× cap", grossLev, capMult))
                 MetricTile(label: "Tactical Risk", value: MSAFormat.usd(pf.tacticalOpenRisk, decimals: 0), detail: "Cap \(MSAFormat.usd(pf.tacticalOpenRiskCap, decimals: 0))")
             }
 
@@ -233,6 +253,14 @@ struct PositionsTabView: View {
                                         .padding(.vertical, 2)
                                         .background(MSATheme.calm.opacity(0.15))
                                         .clipShape(Capsule())
+                                } else if l.id == "cfd_realistic" {
+                                    Text("CFD REALITY")
+                                        .font(MSATheme.mono(8.5, weight: .bold))
+                                        .foregroundStyle(MSATheme.info)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(MSATheme.info.opacity(0.15))
+                                        .clipShape(Capsule())
                                 } else if let preset = rowPreset {
                                     if isRunningRow {
                                         Text("RUNNING")
@@ -265,6 +293,11 @@ struct PositionsTabView: View {
                             Text("\(l.trades) trades · Max DD \(MSAFormat.pct(l.maxDdPct, decimals: 2))")
                                 .font(MSATheme.mono(10.5))
                                 .foregroundStyle(MSATheme.muted)
+                            if l.id == "cfd_realistic" {
+                                Text("CFD · 0% cash · Swap \(MSAFormat.usd(l.swapCost ?? 0, decimals: 2)) · Spread \(MSAFormat.usd(l.spreadCost ?? 0, decimals: 2)) · MCO \(l.mcoLiquidations ?? 0)")
+                                    .font(MSATheme.mono(9.5))
+                                    .foregroundStyle(MSATheme.info)
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {

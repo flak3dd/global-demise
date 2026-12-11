@@ -691,19 +691,29 @@ class ForecastLog:
                     retry_locked(lambda q=sql: self._db.execute(q))
             rows = self._db.execute("SELECT id, created_ts FROM outlook_forecasts WHERE slot IS NULL").fetchall()
             if rows:
-                self._db.executemany(
-                    "UPDATE outlook_forecasts SET slot=? WHERE id=?", [(_slot(_parse(ts)), i) for i, ts in rows]
+                retry_locked(
+                    lambda: self._db.executemany(
+                        "UPDATE outlook_forecasts SET slot=? WHERE id=?", [(_slot(_parse(ts)), i) for i, ts in rows]
+                    )
                 )
             # Drop duplicates (keep the first) before the uniqueness constraint goes on.
-            self._db.execute(
-                "DELETE FROM outlook_forecasts WHERE id NOT IN (SELECT MIN(id) FROM outlook_forecasts "
-                "GROUP BY feed, model_version, root, horizon, slot)"
+            retry_locked(
+                lambda: self._db.execute(
+                    "DELETE FROM outlook_forecasts WHERE id NOT IN (SELECT MIN(id) FROM outlook_forecasts "
+                    "GROUP BY feed, model_version, root, horizon, slot)"
+                )
             )
-            self._db.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_outlook_slot ON outlook_forecasts "
-                "(feed, model_version, root, horizon, slot)"
+            retry_locked(
+                lambda: self._db.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_outlook_slot ON outlook_forecasts "
+                    "(feed, model_version, root, horizon, slot)"
+                )
             )
-            self._db.execute("CREATE INDEX IF NOT EXISTS ix_outlook_feed ON outlook_forecasts (feed, scored, root)")
+            retry_locked(
+                lambda: self._db.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_outlook_feed ON outlook_forecasts (feed, scored, root)"
+                )
+            )
             retry_locked(self._db.commit)
 
     def _load_pending(self) -> int:
