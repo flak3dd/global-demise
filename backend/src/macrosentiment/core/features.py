@@ -518,6 +518,10 @@ class CommodityFeatureEngine:
         self.f_raw_history: deque[float] = deque(maxlen=8000)
         self.f_vel_history: deque[float] = deque(maxlen=8000)
         self.g_tilde_history: deque[float] = deque(maxlen=8000)
+        # Parallel validity flags (world-risk hardening 2026-12-12): True only when the composite z-scorers that
+        # produce F / G were ready for that bar. Unready warm-up bars emit F = 0 (+ the conflict offset) and must
+        # never enter the quantile remap sample, or the thresholds collapse (anx_enter = 0, panic_exit = 0).
+        self.remap_valid: deque[bool] = deque(maxlen=8000)
 
     @staticmethod
     def _wsum(pairs: list[tuple[float, float]]) -> float:
@@ -533,7 +537,26 @@ class CommodityFeatureEngine:
         sub = list(self._held_log_rets)[-lookback:]
         return math.exp(math.fsum(sub)) - 1.0
 
-    def update(self, bar: CommodityBar, conflict_f: float = 0.0) -> CommodityFeatures:
+    def remap_samples(self) -> tuple[list[float], list[float], list[float], list[float], int]:
+        """Valid-only remap samples (f_tilde, f_raw, f_vel, g_tilde, n_total); unready warm-up bars dropped."""
+        flags = list(self.remap_valid)
+        n = len(self.f_tilde_history)
+        if len(flags) < n:  # defensive: rows without a flag are treated as invalid
+            flags = [False] * (n - len(flags)) + flags
+        elif len(flags) > n:
+            flags = flags[-n:]
+        keep = [i for i, ok in enumerate(flags) if ok]
+        ft, fr = list(self.f_tilde_history), list(self.f_raw_history)
+        fv, gt = list(self.f_vel_history), list(self.g_tilde_history)
+        return [ft[i] for i in keep], [fr[i] for i in keep], [fv[i] for i in keep], [gt[i] for i in keep], n
+
+    def update(
+        self,
+        bar: CommodityBar,
+        conflict_f: float = 0.0,
+        *,
+        news_impulse_override: float | None = None,
+    ) -> CommodityFeatures:
         """Advance one bar. ``conflict_f`` is the conflict channel's capped, point-in-time ΔF (≥ 0); it is added
         to the composite F after standardisation so it shifts F, F̃ and everything downstream by a bounded amount.
         0.0 (the default / channel off) leaves every output bit-identical to the pre-channel engine."""
@@ -638,7 +661,8 @@ class CommodityFeatureEngine:
         fast_pairs.append((p.w_fast_impulse, z_imp))
         weight_parts.extend(["rv_burst", "impulse"])
 
-        news_shock = self._news_ewma.update(self._impulse_scaler.update(bar.news_impulse, bar.bar_of_day))
+        news_in = bar.news_impulse if news_impulse_override is None else news_impulse_override
+        news_shock = self._news_ewma.update(self._impulse_scaler.update(news_in, bar.bar_of_day))
         if p.news_enabled:
             fast_pairs.append((p.w_fast_news, news_shock))
             weight_parts.append("news")
@@ -654,6 +678,7 @@ class CommodityFeatureEngine:
         iv_var_share = min(1.0, self._iv_contrib_sq / self._total_contrib_sq)
 
         # Composite Fear
+        remap_ok = self._z_f.ready and self._z_g.ready and self._z_slow_raw.ready
         f = self._z_f.update(tot_part)
         if conflict_f:
             f = f + conflict_f
@@ -838,6 +863,7 @@ class CommodityFeatureEngine:
             self.f_raw_history.append(f)
             self.f_vel_history.append(f_vel)
             self.g_tilde_history.append(g_tilde)
+            self.remap_valid.append(remap_ok)
 
         # ---- 9. Session Close: Push Completed Settlement Stats (strictly for t+1) ----
         if bar.session_close:

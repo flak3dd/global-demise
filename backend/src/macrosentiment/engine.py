@@ -126,7 +126,13 @@ from macrosentiment.core.ops_resilience import (
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
 from macrosentiment.core.pit import scheduled_event_state
-from macrosentiment.core.regime import Regime, RegimeMachine, RegimeParams, quantile_remap_params
+from macrosentiment.core.regime import (
+    Regime,
+    RegimeMachine,
+    RegimeParams,
+    calibrate_regime_params,
+    quantile_remap_params,
+)
 from macrosentiment.core.risk import (
     REGIME_MULTIPLIER,
     BreakerState,
@@ -913,6 +919,7 @@ class Engine:
             return 0.0
 
     def warmup(self) -> None:
+        self.regime_calibration: dict[str, dict[str, Any]] = {}
         self._sync_conflicts()
         if self._live_feed is not None:
             bundle = self._live_feed.warmup_universe(self.settings.warmup_days)
@@ -965,14 +972,21 @@ class Engine:
                 if b.held_ret_1d is not None and math.isfinite(bar_ret := b.held_ret_1d):
                     slot.daily_rets.append(bar_ret)
 
-            # Mechanical per-commodity quantile re-mapping on strictly prior history (§3.2)
-            remapped = quantile_remap_params(
-                slot.features.f_tilde_history,
-                slot.features.f_raw_history,
-                slot.features.f_vel_history,
-                slot.features.g_tilde_history,
-                min_obs=80,
-            )
+            # Mechanical per-commodity quantile re-mapping on strictly prior history (§3.2), guarded: unready warm-up
+            # bars are excluded and degenerate remaps fall back to the documented reference thresholds.
+            if self.settings.regime_calibration_guard:
+                ft_s, fr_s, fv_s, gt_s, n_tot = slot.features.remap_samples()
+                remapped, calib = calibrate_regime_params(ft_s, fr_s, fv_s, gt_s, n_total=n_tot)
+            else:
+                remapped = quantile_remap_params(
+                    slot.features.f_tilde_history,
+                    slot.features.f_raw_history,
+                    slot.features.f_vel_history,
+                    slot.features.g_tilde_history,
+                    min_obs=80,
+                )
+                calib = {"status": "legacy_unguarded", "n_total": len(slot.features.f_tilde_history)}
+            self.regime_calibration[root] = calib
             first_post = seed_daily[0].ts if seed_daily else (intra_bars[0].ts if intra_bars else bars[-1].ts)
             slot.regime = RegimeMachine(remapped, start=first_post, initial_state=Regime.CALM)
             self.store.add_trial(
@@ -980,8 +994,17 @@ class Engine:
                 phase="v3.2_pilot_init",
                 category="quantile_remap",
                 commodity=root,
-                params=asdict(remapped),
+                params={**asdict(remapped), "calibration": calib},
             )
+            if calib.get("status") == "fallback_reference":
+                self._emit_event(
+                    first_post,
+                    "regime_calibration",
+                    "warn",
+                    f"{root}: quantile remap rejected ({'; '.join(calib.get('reasons', []))}); "
+                    "using documented reference thresholds",
+                    {"root": root, **{k: calib.get(k) for k in ("n_total", "n_valid", "zero_share", "reasons")}},
+                )
 
             for b in seed_daily:
                 seed_daily_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b

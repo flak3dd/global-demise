@@ -113,6 +113,99 @@ def quantile_remap_params(
     )
 
 
+# Documented reference thresholds (spec v3.1.1 / v3.2 section 4 frozen standard-normal values; see
+# docs/REGIME_CALIBRATION.md). Used whenever the per-commodity remap is rejected as degenerate.
+REFERENCE_THRESHOLDS = RegimeParams()
+CALIBRATION_VERSION = "regime-calib.v1"
+
+
+@dataclass(frozen=True)
+class CalibrationGuard:
+    """Acceptance rules for a per-commodity quantile remap (world-risk hardening 2026-12-12)."""
+
+    min_valid: int = 80  # minimum valid (ready) observations in every sample
+    max_zero_share: float = 0.10  # share of exact zeros in the valid F~ sample
+    max_mode_share: float = 0.20  # share of the most common F~ value (catches constant conflict offsets)
+    min_std: float = 0.20  # F~ sample standard deviation (z-units)
+
+
+def calibrate_regime_params(
+    f_smooth_sample: Sequence[float],
+    f_raw_sample: Sequence[float],
+    f_vel_sample: Sequence[float],
+    g_smooth_sample: Sequence[float],
+    *,
+    n_total: int | None = None,
+    base: RegimeParams = REFERENCE_THRESHOLDS,
+    guard: CalibrationGuard = CalibrationGuard(),
+) -> tuple[RegimeParams, dict[str, Any]]:
+    """Guarded remap: returns (params, diagnostics).
+
+    Diagnostics always carry sample size and zero-share. A remap that is too thin, zero-inflated, near-constant
+    or produces a collapsed band (anx_enter <= 0, panic_exit pinned to anx_enter, panic_enter at its floor) is
+    rejected and the documented reference thresholds are returned instead (status "fallback_reference").
+    """
+    fs = [x for x in f_smooth_sample if math.isfinite(x)]
+    n_valid = min(
+        len(fs),
+        sum(1 for x in f_raw_sample if math.isfinite(x)),
+        sum(1 for x in f_vel_sample if math.isfinite(x)),
+        sum(1 for x in g_smooth_sample if math.isfinite(x)),
+    )
+    zero_share = (sum(1 for x in fs if abs(x) < 1e-9) / len(fs)) if fs else 1.0
+    mode_share = 0.0
+    std = 0.0
+    if fs:
+        counts: dict[float, int] = {}
+        for x in fs:
+            k = round(x, 6)
+            counts[k] = counts.get(k, 0) + 1
+        mode_share = max(counts.values()) / len(fs)
+        if len(fs) > 1:
+            mu = sum(fs) / len(fs)
+            std = math.sqrt(sum((x - mu) ** 2 for x in fs) / (len(fs) - 1))
+    reasons: list[str] = []
+    if n_valid < guard.min_valid:
+        reasons.append(f"insufficient_valid_samples({n_valid}<{guard.min_valid})")
+    if fs and zero_share > guard.max_zero_share:
+        reasons.append(f"zero_share({zero_share:.3f}>{guard.max_zero_share})")
+    if fs and mode_share > guard.max_mode_share:
+        reasons.append(f"mode_share({mode_share:.3f}>{guard.max_mode_share})")
+    if fs and std < guard.min_std:
+        reasons.append(f"low_std({std:.3f}<{guard.min_std})")
+    candidate: RegimeParams | None = None
+    if n_valid >= guard.min_valid:
+        candidate = quantile_remap_params(
+            f_smooth_sample, f_raw_sample, f_vel_sample, g_smooth_sample, base=base, min_obs=guard.min_valid
+        )
+        c = candidate
+        if not all(math.isfinite(v) for v in (c.anx_enter, c.anx_exit, c.panic_enter, c.panic_exit)):
+            reasons.append("non_finite_threshold")
+        if c.anx_enter <= 0.0:
+            reasons.append(f"anx_enter_nonpositive({c.anx_enter})")
+        if c.panic_exit <= c.anx_enter + 1e-9:
+            reasons.append("panic_exit_collapsed_to_anx_enter")
+        if c.panic_enter <= c.anx_enter + 0.4 + 1e-9:
+            reasons.append("panic_enter_at_floor")
+    accepted = candidate is not None and not reasons
+    params = candidate if (accepted and candidate is not None) else base
+    total = int(n_total if n_total is not None else len(f_smooth_sample))
+    diag: dict[str, Any] = {
+        "version": CALIBRATION_VERSION,
+        "status": "remapped" if accepted else "fallback_reference",
+        "reasons": reasons,
+        "n_total": total,
+        "n_valid": int(n_valid),
+        "n_excluded_unready": int(max(0, total - len(fs))),
+        "zero_share": round(zero_share, 4),
+        "mode_share": round(mode_share, 4),
+        "f_tilde_std": round(std, 4),
+        "guard": asdict(guard),
+        "candidate": asdict(candidate) if candidate is not None else None,
+    }
+    return params, diag
+
+
 class RegimeMachine:
     def __init__(
         self,

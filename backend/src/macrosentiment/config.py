@@ -430,6 +430,32 @@ class Settings:
     conflict_trading_enabled: bool = True
     conflict_weight: float = 0.15
 
+    # ---- World-risk hardening (2026-12-12). Every default is the risk-reducing / pre-existing-safe choice. ----
+    # Guarded regime calibration: reject degenerate quantile remaps and fall back to documented reference
+    # thresholds (docs/REGIME_CALIBRATION.md). MSA_REGIME_CALIBRATION_GUARD=0 restores the legacy remap.
+    regime_calibration_guard: bool = True
+    # Tier-1 event-shock override (engine.on_item path): "contain" (default) = only explicitly relevant roots,
+    # at most event_shock_max_roots per item, and NO forced regime change: the root goes reduce-only (new risk
+    # blocked, exits/reductions allowed) for event_hold_min. "legacy" = pre-hardening forced PANIC on every
+    # mapped root. "off" = never act on single items (fear still sees them via news shock).
+    event_shock_mode: str = "contain"
+    event_shock_max_roots: int = 1
+    event_hold_min: float = 60.0
+    # H3 headline trades: require explicit commodity relevance and a genuine tier-1 source.
+    h3_require_relevance: bool = True
+    h3_require_tier1: bool = True
+    # Stale CFR conflict feed: "global" (default, unchanged) blocks new risk on every root; "per_root" is the
+    # tested degraded mode: blocks only roots whose last-known conflict dF is material, others are flagged.
+    conflict_gate_mode: str = "global"
+    conflict_gate_material_df: float = 0.05
+    # Study toggle: False zeroes BOTH the CFR conflict dF and the news-impulse input to news shock; nothing else
+    # changes (weights, gates, regime logic identical). Research/A-B use only.
+    world_risk_inputs: bool = True
+    # Point-in-time provenance archive (prov_* tables) and feed-stall alerts.
+    provenance_enabled: bool = True
+    feed_alert_news_stall_min: float = 30.0
+    feed_alert_cfr_stall_h: float = 48.0
+
     # Pre-trade edge-vs-cost suppression gate (suppresses risk-increasing entries whose expected edge < friction).
     # Off in the dataclass default so legacy synthetic tests keep their exact trade counts; ``from_env`` turns it
     # on by default unless MSA_EDGE_COST_GATE=0. The pre-trade meter itself is always computed and surfaced.
@@ -531,6 +557,25 @@ class Settings:
             world_db_path=Path(os.environ["MSA_WORLD_DB_PATH"]) if os.environ.get("MSA_WORLD_DB_PATH") else None,
             conflict_trading_enabled=_env_bool("MSA_CONFLICT_TRADING", d.conflict_trading_enabled),
             conflict_weight=float(os.environ.get("MSA_CONFLICT_WEIGHT", d.conflict_weight)),
+            regime_calibration_guard=_env_bool("MSA_REGIME_CALIBRATION_GUARD", d.regime_calibration_guard),
+            event_shock_mode=(os.environ.get("MSA_EVENT_SHOCK_MODE", d.event_shock_mode).strip().lower()
+                              if os.environ.get("MSA_EVENT_SHOCK_MODE", d.event_shock_mode).strip().lower()
+                              in ("contain", "legacy", "off") else "contain"),
+            event_shock_max_roots=max(0, int(os.environ.get("MSA_EVENT_SHOCK_MAX_ROOTS", d.event_shock_max_roots))),
+            event_hold_min=max(0.0, float(os.environ.get("MSA_EVENT_HOLD_MIN", d.event_hold_min))),
+            h3_require_relevance=_env_bool("MSA_H3_REQUIRE_RELEVANCE", d.h3_require_relevance),
+            h3_require_tier1=_env_bool("MSA_H3_REQUIRE_TIER1", d.h3_require_tier1),
+            conflict_gate_mode=("per_root" if os.environ.get("MSA_CONFLICT_GATE_MODE", "").strip().lower()
+                                == "per_root" else "global"),
+            conflict_gate_material_df=float(
+                os.environ.get("MSA_CONFLICT_GATE_MATERIAL_DF", d.conflict_gate_material_df)
+            ),
+            world_risk_inputs=_env_bool("MSA_WORLD_RISK_INPUTS", d.world_risk_inputs),
+            provenance_enabled=_env_bool("MSA_PROVENANCE", d.provenance_enabled),
+            feed_alert_news_stall_min=float(
+                os.environ.get("MSA_FEED_ALERT_NEWS_STALL_MIN", d.feed_alert_news_stall_min)
+            ),
+            feed_alert_cfr_stall_h=float(os.environ.get("MSA_FEED_ALERT_CFR_STALL_H", d.feed_alert_cfr_stall_h)),
             edge_cost_gate_enabled=_env_bool("MSA_EDGE_COST_GATE", True),
             edge_cost_min_ratio=float(os.environ.get("MSA_EDGE_COST_MIN_RATIO", d.edge_cost_min_ratio)),
             roll_alert_days=max(1, int(os.environ.get("MSA_ROLL_ALERT_DAYS", d.roll_alert_days))),
@@ -597,6 +642,14 @@ def effective_config(
         "min_commission": settings.min_commission,
         "conflict_trading": settings.conflict_trading_enabled,
         "conflict_weight": settings.conflict_weight,
+        "regime_calibration_guard": settings.regime_calibration_guard,
+        "event_shock_mode": settings.event_shock_mode,
+        "event_shock_max_roots": settings.event_shock_max_roots,
+        "event_hold_min": settings.event_hold_min,
+        "h3_require_relevance": settings.h3_require_relevance,
+        "h3_require_tier1": settings.h3_require_tier1,
+        "conflict_gate_mode": settings.conflict_gate_mode,
+        "world_risk_inputs": settings.world_risk_inputs,
         "edge_cost_gate_enabled": settings.edge_cost_gate_enabled,
         "edge_cost_min_ratio": settings.edge_cost_min_ratio,
         "anxiety_mult": settings.anxiety_mult,
