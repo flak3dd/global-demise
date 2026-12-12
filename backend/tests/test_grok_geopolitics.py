@@ -16,6 +16,7 @@ from macrosentiment.data.sentiment_live import (
 
 # The pre-existing closed output schema of classify_commodity_item; GROK G1 must not add keys.
 _SCHEMA_KEYS = {
+    "relevant",  # world-risk hardening: explicit-relevance roots (subset of commodities)
     "clean",
     "wrapped",
     "channel",
@@ -167,6 +168,7 @@ def test_schema_closedness(headline):
     roots = r["commodities"]
     assert isinstance(roots, tuple) and set(roots) <= set(SPECS)
     assert set(r["fear_pressure"]) == set(roots) == set(r["price_direction"])
+    assert set(r["relevant"]) <= set(roots)
     assert all(-1.0 <= v <= 1.0 for v in r["fear_pressure"].values())
     assert all(v in (-1, 0, 1) for v in r["price_direction"].values())
     assert 0.0 <= r["urgency"] <= 1.0

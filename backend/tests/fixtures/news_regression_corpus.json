@@ -1,0 +1,256 @@
+{
+  "version": "news-regression.v1 (2026-12-12)",
+  "source_note": "Headlines copied from news_items in data/macrosentiment_v32.sqlite3 (read-only) unless marked synthetic. label: fp = known false positive, tp = true positive, tn = true negative.",
+  "items": [
+    {
+      "id": "fp-fed-payment-services",
+      "label": "fp",
+      "source": "fed_press",
+      "tier1": true,
+      "db_publish_ts": "2026-11-12T18:30:00+00:00",
+      "legacy": "CREDIT_LIQUIDITY_STRESS urgency 0.943 -> GC,SI,CL,HG",
+      "headline": "Federal Reserve Board announces pricing, effective January 1, 2027, for payment services the Federal Reserve Banks provide to banks and credit unions, and changes to streamline and adjust their check services",
+      "expect": {
+        "channel_not": [
+          "CREDIT_LIQUIDITY_STRESS"
+        ],
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-state-drug-trafficking",
+      "label": "fp",
+      "source": "us_state_dept",
+      "tier1": true,
+      "db_publish_ts": "2026-11-19T15:55:17+00:00",
+      "legacy": "GEOPOLITICAL default exposure -> CL,GC urgency 0.861",
+      "headline": "Sanctioning Major International Drug Trafficking Organizations Linked to Foreign Terrorist Organizations",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-africa-credit-rating",
+      "label": "fp",
+      "source": "aljazeera",
+      "tier1": false,
+      "headline": "Can Africa’s new credit rating agency change how the continent is assessed?",
+      "expect": {
+        "channel_not": [
+          "CREDIT_LIQUIDITY_STRESS"
+        ],
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-solar-tax-credits",
+      "label": "fp",
+      "source": "oilprice",
+      "tier1": false,
+      "headline": "U.S. Residential Solar Installations Hit a Six-Year Low After Tax Credits End",
+      "expect": {
+        "channel_not": [
+          "CREDIT_LIQUIDITY_STRESS"
+        ]
+      }
+    },
+    {
+      "id": "fp-fed-enforcement-frost-bank",
+      "label": "fp",
+      "source": "fed_press",
+      "tier1": true,
+      "headline": "Federal Reserve Board issues enforcement actions with former employee of BancFirst, former employee of Bank of Hawaii, and former employee of Frost Ba",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-florida-floods",
+      "label": "fp",
+      "source": "aljazeera",
+      "tier1": false,
+      "headline": "Florida residents turn to kayaks and rafts as floods swamp streets",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-microsoft-outage",
+      "label": "fp",
+      "source": "aljazeera",
+      "tier1": false,
+      "headline": "Microsoft says services still returning amid widespread outage",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-paraguay-military-jail",
+      "label": "fp",
+      "source": "aljazeera",
+      "tier1": false,
+      "headline": "Paraguay ex-president moved to military jail amid special treatment reports",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "fp-ecuador-base",
+      "label": "fp",
+      "source": "aljazeera",
+      "tier1": false,
+      "headline": "Ecuador’s president denies existence of US military base",
+      "expect": {
+        "relevant_empty": true
+      }
+    },
+    {
+      "id": "tp-houthi-saudi-crude",
+      "label": "tp",
+      "source": "oilprice",
+      "tier1": false,
+      "headline": "Houthi Advance Puts Saudi Crude Exports at Risk",
+      "expect": {
+        "relevant_include": [
+          "CL"
+        ]
+      }
+    },
+    {
+      "id": "tp-eia-natgas-draw",
+      "label": "tp",
+      "source": "google_commodities",
+      "tier1": false,
+      "headline": "Nat-Gas Prices Rebound on a Larger-Than-Expected Draw in EIA Inventories - Barchart.com",
+      "expect": {
+        "channel": "INVENTORY_SURPRISE"
+      }
+    },
+    {
+      "id": "tp-api-crude-build",
+      "label": "tp",
+      "source": "oilprice",
+      "tier1": false,
+      "headline": "API Shows Substantial Crude Oil, Gasoline Inventory Builds",
+      "expect": {
+        "channel": "INVENTORY_SURPRISE",
+        "relevant_include": [
+          "CL"
+        ]
+      }
+    },
+    {
+      "id": "tp-eia-ng-storage",
+      "label": "tp",
+      "source": "eia_press",
+      "tier1": true,
+      "headline": "EIA raises November natural gas storage forecast after warm start to month",
+      "expect": {
+        "relevant_include": [
+          "NG"
+        ]
+      }
+    },
+    {
+      "id": "tp-state-iran-sanctions",
+      "label": "tp",
+      "source": "us_state_dept",
+      "tier1": true,
+      "headline": "U.S. Sanctions Hizballah Front Organization and Iran-Backed Financial Network",
+      "expect": {
+        "channel": "GEOPOLITICAL",
+        "relevant_include": [
+          "CL"
+        ],
+        "relevant_exclude": [
+          "NG",
+          "GC"
+        ]
+      }
+    },
+    {
+      "id": "tp-ukraine-crimea-bridge",
+      "label": "tp",
+      "source": "france24",
+      "tier1": false,
+      "headline": "Ukraine strikes Crimea bridge as Zelensky says Starshield caps helping Russian attacks",
+      "expect": {
+        "channel": "GEOPOLITICAL",
+        "relevant_include": [
+          "CL",
+          "ZW"
+        ],
+        "relevant_exclude": [
+          "SI",
+          "ZC",
+          "ZS"
+        ]
+      }
+    },
+    {
+      "id": "tp-fed-rate-hike",
+      "label": "tp",
+      "source": "cnbc_top",
+      "tier1": false,
+      "headline": "Fed approves rate hike, signals two more coming in 2027 despite Trump's protests: Live updates",
+      "expect": {
+        "channel": "INFLATION_HAWKISH"
+      }
+    },
+    {
+      "id": "tp-china-slowdown",
+      "label": "tp",
+      "source": "cnbc_top",
+      "tier1": false,
+      "headline": "China’s slowdown deepens in October as industrial output, retail sales, investment miss estimates",
+      "expect": {
+        "channel": "DEMAND_SHOCK"
+      }
+    },
+    {
+      "id": "tp-synthetic-bank-run",
+      "label": "tp",
+      "source": "cnbc_top",
+      "tier1": false,
+      "synthetic": true,
+      "headline": "Regional bank failures spark credit crunch fears as contagion spreads",
+      "expect": {
+        "channel": "CREDIT_LIQUIDITY_STRESS"
+      }
+    },
+    {
+      "id": "tp-synthetic-opec-cut",
+      "label": "tp",
+      "source": "oilprice",
+      "tier1": false,
+      "synthetic": true,
+      "headline": "OPEC+ agrees surprise crude oil production cut",
+      "expect": {
+        "channel": "POLICY_OPEC",
+        "relevant_include": [
+          "CL"
+        ]
+      }
+    },
+    {
+      "id": "tn-fomc-statement",
+      "label": "tn",
+      "source": "fed_press",
+      "tier1": true,
+      "headline": "Federal Reserve issues FOMC statement",
+      "expect": {
+        "channel": "IDIOSYNCRATIC"
+      }
+    },
+    {
+      "id": "tn-itar-reform",
+      "label": "tn",
+      "source": "us_state_dept",
+      "tier1": true,
+      "headline": "Department of State Completes 90-Day ITAR Reform Sprint, Delivering Historic Reforms to Strengthen American Export Dominance",
+      "expect": {
+        "relevant_empty": true
+      }
+    }
+  ]
+}

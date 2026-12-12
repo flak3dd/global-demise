@@ -35,6 +35,8 @@ class NarrativeClusterSummary:
     shock_low: float = 0.0
     retracted: bool = False
     rumor_only: bool = False
+    relevant: tuple[str, ...] = ()  # roots with explicit commodity relevance (world-risk hardening)
+    tier1: bool = False  # at least one item came from a genuine tier-1 source
 
 
 @dataclass(frozen=True)
@@ -337,6 +339,9 @@ class SignalContext:
     active_clusters: Sequence[NarrativeClusterSummary] = ()
     credit_stress_active: bool = False
     h3_min_urgency: float = 0.60  # strategy profile (balanced 0.60)
+    h3_require_relevance: bool = False  # engine passes Settings.h3_require_relevance (default True)
+    h3_require_tier1: bool = False  # engine passes Settings.h3_require_tier1 (default True)
+    suppressed: list[tuple[str, str, str]] = field(default_factory=list)  # (hypothesis, cluster_id, reason)
 
     @property
     def atr_1d(self) -> float | None:
@@ -514,6 +519,15 @@ class H3CommodityPlaybook(Hypothesis):
             if side_int == 0:
                 continue
             if not post_shock_hold(cl, ctx.root, ctx.bar.panama_close, ctx.atr_1h, ctx.bar.ts):
+                continue
+            sup = getattr(ctx, "suppressed", None)
+            if getattr(ctx, "h3_require_relevance", False) and ctx.root not in getattr(cl, "relevant", ()):
+                if sup is not None:
+                    sup.append((self.id, cl.cluster_id, "no_explicit_commodity_relevance"))
+                continue
+            if getattr(ctx, "h3_require_tier1", False) and not getattr(cl, "tier1", False):
+                if sup is not None:
+                    sup.append((self.id, cl.cluster_id, "not_tier1_source"))
                 continue
             action = Action.LONG if side_int > 0 else Action.SHORT
             return Candidate(

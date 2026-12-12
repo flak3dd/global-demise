@@ -14,7 +14,7 @@ import re
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET_XML
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -371,6 +371,10 @@ class ScoredNewsItem:
     is_retraction: bool
     cluster_id: str
     url: str = ""  # original article link when the wire provides one (display only)
+    # Roots with EXPLICIT relevance (commodity keyword, or strong nation exposure for geopolitics). Roots reached
+    # only through channel fall-backs or _GEO_DEFAULT_EXPOSURE are in commodities but not here.
+    relevant: tuple[str, ...] = ()
+    classifier_version: str = "msa-news.v2"  # == NEWS_CLASSIFIER_VERSION
 
 
 def sanitize_untrusted_text(raw: str, max_chars: int = 360) -> tuple[str, str, bool]:
@@ -460,6 +464,17 @@ _COMMODITY_KEYWORDS: dict[str, tuple[str, ...]] = {
 # (§8.4). Keys are filtered through SPECS at the use site. None of these constants ever sets a sign
 # for F: fear_pressure is a magnitude prior that feeds S_news, price_direction is read only by H3.
 GEO_CLASSIFIER_VERSION = "grok-g1.v1"
+# Whole-classifier version stamped on every scored item (world-risk hardening 2026-12-12):
+# v2 = word-boundary credit-stress vocabulary (no "credit union"/"credit card"), explicit-relevance output.
+NEWS_CLASSIFIER_VERSION = "msa-news.v2"
+_CREDIT_STRESS_RE = re.compile(
+    r"\b(credit\s+(?:crunch|stress|spreads?\s+widen\w*|freeze|crisis|event|downgrades?)|"
+    r"liquidity\s+(?:crunch|crisis|squeeze|stress|shortage)|bank\s+(?:failures?|runs?|collapse)|"
+    r"margin\s+calls?|(?:sovereign|debt|bond)\s+defaults?|defaults?\s+on|defaulted|contagion)\b",
+    re.IGNORECASE,
+)
+# Nation-matrix exposure at or above this weight counts as explicit commodity relevance for GEOPOLITICAL items.
+_GEO_RELEVANCE_MIN_EXPOSURE = 0.8
 
 # Trigger vocabulary (word-boundary regexes so "war" never matches "warn"/"warehouse"/"toward").
 _GEO_TRIGGER_RE = re.compile(
@@ -594,6 +609,16 @@ def _geo_exposure(low: str, keyword_roots: list[str]) -> tuple[dict[str, float],
     return weights, side
 
 
+_KW_RE_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _kw_re(kw: str) -> re.Pattern[str]:
+    rx = _KW_RE_CACHE.get(kw)
+    if rx is None:
+        rx = _KW_RE_CACHE[kw] = re.compile(chr(92) + 'b' + re.escape(kw) + chr(92) + 'b')
+    return rx
+
+
 def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str, Any]:
     """Deterministic closed-schema commodity news scorer (§3.6 hot-path distilled rules)."""
     clean, wrapped, injected = sanitize_untrusted_text(headline)
@@ -608,10 +633,16 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
             "urgency": 0.0,
             "is_rumor": True,
             "is_retraction": False,
+            "relevant": (),
         }
 
     low = clean.lower()
     matched = [root for root, kws in _COMMODITY_KEYWORDS.items() if any(kw in low for kw in kws)]
+    # Explicit relevance uses WORD-BOUNDARY keyword matches (substring matching hits 'spr' in 'widespread'/'Sprint',
+    # 'oil' in 'turmoil'); the legacy substring list still drives commodities/fear so F is unchanged here.
+    explicit: set[str] = {
+        root for root, kws in _COMMODITY_KEYWORDS.items() if any(_kw_re(kw).search(low) for kw in kws)
+    }
 
     is_rumor = any(w in low for w in ("rumor", "unconfirmed", "reportedly", "sources say", "mulls"))
     is_retraction = any(w in low for w in ("denies", "denied", "retract", "false report", "walks back"))
@@ -640,6 +671,10 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
         try:
             relief = bool(_GEO_RELIEF_RE.search(low)) and not _GEO_RELIEF_NEGATOR_RE.search(low)
             geo_weights, geo_side = _geo_exposure(low, matched)
+            for nation in _geo_nations(low):
+                for root, w in _NATION_COMMODITY_EXPOSURE[nation][1].items():
+                    if w >= _GEO_RELEVANCE_MIN_EXPOSURE:
+                        explicit.add(root)
             channel = "GEOPOLITICAL"
             matched = list(geo_weights)
             fear_val = _GEO_RELIEF_FEAR if relief else _GEO_ESCALATION_FEAR
@@ -680,7 +715,7 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
         channel = "DEMAND_SHOCK"
         matched = matched or ["CL", "HG"]
         dir_sign, fear_val = -1, 0.75
-    elif any(w in low for w in ("credit", "liquidity", "bank failure", "margin call", "default", "contagion")):
+    elif _CREDIT_STRESS_RE.search(low):
         channel = "CREDIT_LIQUIDITY_STRESS"
         matched = matched or ["GC", "SI", "CL", "HG"]
         dir_sign, fear_val = -1, 0.90
@@ -720,6 +755,7 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
         "urgency": round(urgency, 3),
         "is_rumor": is_rumor,
         "is_retraction": is_retraction,
+        "relevant": tuple(r for r in roots if r in explicit),
     }
 
 
@@ -738,6 +774,8 @@ class _LiveCluster:
     rumor_only: bool = False
     shock_high: float = 0.0
     shock_low: float = 0.0
+    relevant: set[str] = field(default_factory=set)
+    tier1: bool = False
 
 
 class NarrativeClusterTracker:
@@ -806,6 +844,8 @@ class NarrativeClusterTracker:
                 rumor_only=scored["is_rumor"],
                 shock_high=px0,
                 shock_low=px0,
+                relevant=set(scored["relevant"]),
+                tier1=tier1,
             )
             novelty = 1.0
         else:
@@ -815,6 +855,8 @@ class NarrativeClusterTracker:
             cl.commodities.update(scored["commodities"])
             cl.urgency = max(cl.urgency, scored["urgency"])
             cl.price_direction.update(scored["price_direction"])
+            cl.relevant.update(scored["relevant"])
+            cl.tier1 = cl.tier1 or tier1
             if not scored["is_rumor"]:
                 cl.rumor_only = False
             if scored["is_retraction"]:
@@ -840,6 +882,7 @@ class NarrativeClusterTracker:
             is_retraction=scored["is_retraction"],
             cluster_id=matched_cid,
             url=url if url.startswith(("https://", "http://")) else "",
+            relevant=tuple(scored["relevant"]),
         )
         self.items.append(item)
         if len(self.items) > 300:
@@ -869,6 +912,8 @@ class NarrativeClusterTracker:
                         shock_low=cl.shock_low,
                         retracted=cl.retracted,
                         rumor_only=cl.rumor_only,
+                        relevant=tuple(sorted(cl.relevant)),
+                        tier1=cl.tier1,
                     )
                 )
         return sorted(out, key=lambda c: c.latest_ts, reverse=True)
