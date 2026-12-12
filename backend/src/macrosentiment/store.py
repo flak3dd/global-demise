@@ -200,6 +200,10 @@ class Store:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN origin TEXT DEFAULT NULL")
             if "config_hash" not in cols:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN config_hash TEXT DEFAULT NULL")
+        # World-risk provenance link (additive, nullable): the prov_bar_inputs.decision_id behind the fill.
+        fill_cols = {r[1] for r in self._db.execute("PRAGMA table_info(fills)").fetchall()}
+        if "decision_id" not in fill_cols:
+            self._db.execute("ALTER TABLE fills ADD COLUMN decision_id TEXT DEFAULT NULL")
         self._db.commit()
 
     def start_run(self, config: dict[str, Any]) -> int:
@@ -226,13 +230,14 @@ class Store:
         tag: str,
         contract: str = "",
         sleeve: str = "direction",
+        decision_id: str | None = None,
     ) -> None:
         self._db.execute(
             "INSERT INTO fills (run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag, "
-            "origin, config_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "origin, config_hash, decision_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 self.run_id, ts, symbol, contract, sleeve, qty, price, commission, reason, tag,
-                self.origin, self.config_hash,
+                self.origin, self.config_hash, decision_id,
             ),
         )
 

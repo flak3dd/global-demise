@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from macrosentiment.core.features import CommodityBar, CommodityFeatures
 
-SignalStatus = Literal["ok", "stale", "missing", "n/a"]
+SignalStatus = Literal["ok", "stale", "missing", "n/a", "degraded"]
 
 # Roots whose fear channel has a real implied-vol source (OVX / GVZ / ETF option surfaces).
 # Others (HG, ZC, ZS, ZW) run the documented RV stand-in, so IV / surface inputs are not applicable there.
@@ -137,6 +137,9 @@ def evaluate_sentiment(
     conflict_asof: datetime | None = None,
     conflict_value: float | None = None,
     historical_archive: bool = False,
+    conflict_gate_mode: str = "global",
+    conflict_last_known_df: float | None = None,
+    conflict_material_df: float = 0.05,
 ) -> GateReport:
     """Check every sentiment input for ``root`` at ``bar``.
 
@@ -227,6 +230,15 @@ def evaluate_sentiment(
     else:
         v = round(conflict_value, 3) if conflict_value is not None else None
         fresh("conflict_channel", conflict_asof is not None, v, conflict_asof)
+        # Degraded mode (opt-in, MSA_CONFLICT_GATE_MODE=per_root): a stale/missing CFR feed contributes dF = 0
+        # (MAX_AGE) everywhere; new risk stays blocked only where the last-known dF was material, so the outage
+        # cannot hide a real conflict premium. Elsewhere the check is "degraded" (recorded, non-blocking).
+        cc = rep.checks["conflict_channel"]
+        if conflict_gate_mode == "per_root" and cc.status in ("stale", "missing"):
+            lk = conflict_last_known_df
+            if lk is not None and lk < conflict_material_df:
+                cc.status = "degraded"
+                cc.value = f"df0(last={lk:.3f})"
 
     # 9. Regime.
     put("regime", "ok" if regime_state else "missing", str(regime_state) if regime_state else None, None)

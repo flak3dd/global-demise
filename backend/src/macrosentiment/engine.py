@@ -10,7 +10,7 @@ import time
 from bisect import bisect_right
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -172,7 +172,8 @@ from macrosentiment.core.staged_pilot import (
     resolve_pilot_limits,
 )
 from macrosentiment.data.commodities_feed import LiveCommodityFeed, RawPriceTick, SyntheticCommodityFeed
-from macrosentiment.data.sentiment_live import NarrativeClusterTracker, ScoredNewsItem
+from macrosentiment.data.sentiment_live import GEO_CLASSIFIER_VERSION, NarrativeClusterTracker, ScoredNewsItem
+from macrosentiment.provenance import ProvenanceArchive, decision_id
 from macrosentiment.store import Store
 from macrosentiment.world import WorldIntel
 
@@ -301,6 +302,17 @@ class Engine:
         self.settings = settings
         self.store = store
         self.hub = hub or Hub()
+        # World-risk hardening state: per-root reduce-only event holds, provenance archive, feed-health state.
+        self._event_hold: dict[str, datetime] = {}
+        self._event_hold_sig: dict[str, str] = {}
+        self._suppressed_seen: set[tuple[str, str, str, str]] = set()
+        self._last_decision: dict[str, str] = {}
+        self._feed_status: dict[str, str] = {}
+        self._cfr_archived_version: int = -1
+        self.regime_calibration: dict[str, dict[str, Any]] = {}
+        self.provenance: ProvenanceArchive | None = (
+            ProvenanceArchive(store._db, lambda: store.run_id) if settings.provenance_enabled else None
+        )
         self.hol = holidays_for_range(2024, 2028)
 
         self.status: EngineStatus = "warming"
@@ -775,6 +787,7 @@ class Engine:
             commission=f.commission,
             reason=reason,
             tag=f.hypothesis,
+            decision_id=self._last_decision.get(f.root),
         )
         return self._append_fill_view(f, pos_qty_after=pos_qty_after)
 
@@ -806,6 +819,11 @@ class Engine:
             conflict_enabled=conflict_on,
             conflict_asof=c_asof,
             conflict_value=c_val,
+            conflict_gate_mode=self.settings.conflict_gate_mode,
+            conflict_last_known_df=(
+                self.world.channel.last_known_delta(slot.spec.root, bar.ts) if conflict_on else None
+            ),
+            conflict_material_df=self.settings.conflict_gate_material_df,
         )
 
     def _gate_entry(self, slot: _CommoditySlot, ts: datetime, what: str) -> GateReport | None:
@@ -813,6 +831,15 @@ class Engine:
         rep = self._sentiment_report(slot)
         slot.signals = rep
         if rep is None:
+            return None
+        root = slot.spec.root
+        if self._event_hold_active(root, ts):
+            hsig = self._event_hold[root].isoformat()
+            if self._event_hold_sig.get(root) != hsig:
+                self._event_hold_sig[root] = hsig
+                self._emit_event(ts, "sentiment_gate", "warn",
+                                 f"{root}: new {what} entry blocked - reduce-only event hold until {hsig}",
+                                 {"root": root, "blocking": ["event_hold"], "hold_until": hsig})
             return None
         if rep.ok:
             slot.gate_block_sig = ""
@@ -909,17 +936,140 @@ class Engine:
             self.world.sync_channel()
         except Exception:
             log.exception("conflict channel sync failed (keeping previous observations)")
+        ch = getattr(self.world, "channel", None)
+        if self.provenance is not None and ch is not None and ch.version != self._cfr_archived_version:
+            self._cfr_archived_version = ch.version
+            try:
+                from macrosentiment.core.conflict_channel import CONFLICT_CHANNEL_VERSION
+
+                now = datetime.now(UTC)
+                per_root = {}
+                for r in UNIVERSE_ORDER:
+                    cc = ch.contribution(r, now)
+                    per_root[r] = {"pressure": cc.pressure, "worsening": cc.worsening, "delta_f": cc.delta_f,
+                                   "as_of": cc.as_of.isoformat() if cc.as_of else None}
+                self.provenance.cfr(now, CONFLICT_CHANNEL_VERSION, ch.version, ch.n_observations, ch.enabled, per_root)
+            except Exception:
+                log.exception("provenance CFR snapshot failed")
 
     def _conflict_add(self, root: str, ts: datetime) -> float:
         """Conflict channel ΔF for ``root`` at bar time ``ts`` (point-in-time; 0.0 when disabled/no data)."""
+        if not self.settings.world_risk_inputs:
+            return 0.0  # study toggle: CFR dF off (news shock is zeroed in _features_update)
         try:
             return self.world.channel.fear_add(root, ts)
         except Exception:  # fail-safe: a broken conflict cache must never stop trading or inflate fear
             log.exception("conflict channel read failed (ΔF=0)")
             return 0.0
 
+    def _features_update(self, slot: _CommoditySlot, bar: CommodityBar) -> CommodityFeatures:
+        root = slot.spec.root
+        if self.settings.world_risk_inputs:
+            return slot.features.update(bar, self._conflict_add(root, bar.ts))
+        return slot.features.update(bar, 0.0, news_impulse_override=0.0)
+
+    def _record_bar_provenance(self, slot: _CommoditySlot, bar: CommodityBar, feats: CommodityFeatures) -> None:
+        root = slot.spec.root
+        did = decision_id(root, bar.ts)
+        self._last_decision[root] = did
+        if self.provenance is None or self.live_since is None:
+            return
+        try:
+            self.provenance.bar(
+                did, bar.ts, root, feats, float(bar.news_impulse), self.settings.world_risk_inputs,
+                slot.regime.state.value, asdict(slot.regime.p),
+                str(self.regime_calibration.get(root, {}).get("status", "unknown")),
+            )
+        except Exception:
+            log.exception("provenance bar write failed (trading unaffected)")
+
+    def _log_suppressed(self, ts: datetime, kind: str, root: str | None, ref_id: str | None, reason: str,
+                        data: dict[str, Any] | None = None) -> None:
+        key = (kind, root or "", ref_id or "", reason)
+        if key in self._suppressed_seen:
+            return
+        self._suppressed_seen.add(key)
+        if len(self._suppressed_seen) > 5000:
+            self._suppressed_seen.clear()
+        msg = f"{kind} suppressed on {root or '-'} ({ref_id}): {reason}"
+        self._emit_event(ts, "world_risk_suppressed", "info", msg,
+                         {"kind": kind, "root": root, "ref_id": ref_id, "reason": reason, **(data or {})})
+        if self.provenance is not None:
+            try:
+                self.provenance.suppressed(ts, kind, root, ref_id, reason, data)
+            except Exception:
+                log.exception("provenance suppression write failed")
+
+    def _event_hold_active(self, root: str, ts: datetime) -> bool:
+        until = self._event_hold.get(root)
+        return until is not None and ts < until
+
+    def _contained_event_shock(self, ni: ScoredNewsItem) -> None:
+        # Tier-1 high-urgency item under containment: explicit relevance only, capped roots, reduce-only hold
+        # (no forced regime change, no new risk; exits and reductions remain available).
+        mode = self.settings.event_shock_mode
+        relevant = [r for r in ni.relevant if r in self.slots and r in ni.commodities]
+        for r in ni.commodities:
+            if mode == "off":
+                self._log_suppressed(ni.available_ts, "event_shock", r, ni.item_id, "event_shock_disabled")
+            elif r not in relevant:
+                self._log_suppressed(ni.available_ts, "event_shock", r, ni.item_id, "no_explicit_commodity_relevance",
+                                     {"channel": ni.channel, "urgency": ni.urgency})
+        if mode == "off":
+            return
+        ranked = sorted(relevant, key=lambda r: (-ni.fear_pressure.get(r, 0.0), r))
+        keep = ranked[: max(0, self.settings.event_shock_max_roots)]
+        for r in ranked[len(keep):]:
+            self._log_suppressed(ni.available_ts, "event_shock", r, ni.item_id, "multi_root_cap",
+                                 {"max_roots": self.settings.event_shock_max_roots})
+        hold = timedelta(minutes=self.settings.event_hold_min)
+        for r in keep:
+            until = ni.available_ts + hold
+            self._event_hold[r] = max(until, self._event_hold.get(r, until))
+            self._emit_event(ni.available_ts, "event_shock_contained", "warn",
+                             f"{r}: tier-1 event ({ni.channel}) -> reduce-only hold until {until.isoformat()}",
+                             {"root": r, "item_id": ni.item_id, "cluster_id": ni.cluster_id,
+                              "hold_until": until.isoformat()})
+
+    def _check_feed_health(self, now: datetime) -> None:
+        # Sentinel-compatible feed-stall alerts: events of kind feed_degraded / feed_recovered + push alert.
+        if self._live_feed is None or self.live_since is None:
+            return
+        checks: list[tuple[str, float | None, float]] = []
+        last_ok = getattr(self._live_feed, "last_news_ok", None)
+        news_age = (now - last_ok).total_seconds() / 60.0 if last_ok is not None else None
+        checks.append(("news_wires", news_age, self.settings.feed_alert_news_stall_min))
+        if self.settings.conflicts_enabled and self.world.channel.enabled:
+            latest = None
+            try:
+                latest = self.world.channel.contribution("CL", now).as_of
+            except Exception:
+                latest = None
+            cfr_age = (now - latest).total_seconds() / 60.0 if latest is not None else None
+            checks.append(("cfr_conflict", cfr_age, self.settings.feed_alert_cfr_stall_h * 60.0))
+        for feed, age, lim in checks:
+            status = "ok" if (age is not None and age <= lim) else ("missing" if age is None else "stalled")
+            prev = self._feed_status.get(feed)
+            if status == prev:
+                continue
+            self._feed_status[feed] = status
+            if self.provenance is not None:
+                try:
+                    self.provenance.feed(now, feed, status, None if age is None else round(age, 1), lim)
+                except Exception:
+                    log.exception("provenance feed write failed")
+            if status == "ok" and prev is None:
+                continue
+            kind = "feed_recovered" if status == "ok" else "feed_degraded"
+            msg = f"{feed} {status}" + ("" if age is None else f" (age {age:.0f} min, limit {lim:.0f})")
+            self._emit_event(now, kind, "info" if status == "ok" else "warn", msg,
+                             {"feed": feed, "status": status, "age_min": age, "limit_min": lim})
+            self._dispatch_alert(kind="stale_feed", severity="info" if status == "ok" else "warn",
+                                 title=f"Feed {status.upper()} · {feed}", message=msg,
+                                 dedup_key=f"feed:{feed}:{status}", data={"feed": feed, "status": status})
+
     def warmup(self) -> None:
-        self.regime_calibration: dict[str, dict[str, Any]] = {}
+        self.regime_calibration = {}
         self._sync_conflicts()
         if self._live_feed is not None:
             bundle = self._live_feed.warmup_universe(self.settings.warmup_days)
@@ -964,7 +1114,7 @@ class Engine:
             seed_daily = daily_bars[-seed_n:] if seed_n > 0 else []
 
             for b in cal_daily:
-                feats = slot.features.update(b, self._conflict_add(root, b.ts))
+                feats = self._features_update(slot, b)
                 slot.hours.update(b, feats.g_tilde)
                 slot.last_bar = b
                 slot.last_feats = feats
@@ -1146,6 +1296,11 @@ class Engine:
                 self._record_current_equity_point(self.market_time)
 
     def _persist_news(self, ni: ScoredNewsItem) -> None:
+        if self.provenance is not None:
+            try:
+                self.provenance.news(ni, GEO_CLASSIFIER_VERSION)
+            except Exception:
+                log.exception("provenance news write failed")
         self.store.add_news_item(
             item_id=ni.item_id,
             publish_ts=ni.publish_ts.isoformat(),
@@ -1760,7 +1915,9 @@ class Engine:
                         {"cluster_id": ni.cluster_id, "urgency": ni.urgency},
                     )
                 # §8.1 Event-driven fast shock override for high-urgency Tier-1 arrivals
-                if ni.tier1 and ni.urgency >= 0.80:
+                if ni.tier1 and ni.urgency >= 0.80 and self.settings.event_shock_mode != "legacy":
+                    self._contained_event_shock(ni)
+                elif ni.tier1 and ni.urgency >= 0.80:
                     for r_hit in ni.commodities:
                         slot_h = self.slots.get(r_hit)
                         if slot_h and slot_h.last_feats:
@@ -1782,6 +1939,7 @@ class Engine:
 
         settlement_triggered = False
         latest_ts = self.market_time
+        self._check_feed_health(datetime.now(UTC))
 
         for root in UNIVERSE_ORDER:
             slot = self.slots[root]
@@ -1910,7 +2068,8 @@ class Engine:
                 new_trades.extend(self._record_closed_trades(prev_closed))
 
                 # 3. Update feature engine (+ conflict channel ΔF on F), 1h Panama aggregator, and RegimeMachine
-                feats = slot.features.update(bar, self._conflict_add(root, bar.ts))
+                feats = self._features_update(slot, bar)
+                self._record_bar_provenance(slot, bar, feats)
                 slot.hours.update(bar, feats.g_tilde)
                 slot.f_vel_hist.append(feats.f_vel)
                 slot.g_hist.append(feats.g_tilde)
@@ -2281,6 +2440,8 @@ class Engine:
             active_clusters=clusters,
             credit_stress_active=credit_stress,
             h3_min_urgency=self.profile.h3_min_urgency,
+            h3_require_relevance=self.settings.h3_require_relevance,
+            h3_require_tier1=self.settings.h3_require_tier1,
         )
         prof = self.profile
 
@@ -2289,6 +2450,9 @@ class Engine:
             if not hyp.enabled or hyp.research_only or hyp.action is Action.DIRECTION_BOOK:
                 continue
             cand = hyp.evaluate(ctx)
+            while ctx.suppressed:
+                h_id, cid, why = ctx.suppressed.pop(0)
+                self._log_suppressed(bar.ts, h_id, root, cid, why)
             if cand is None:
                 continue
             if prof != STRATEGY_PROFILES["balanced"]:

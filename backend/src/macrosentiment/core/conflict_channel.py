@@ -124,6 +124,15 @@ class ConflictChannel:
         d = max(0.0, min(self.cap, raw))
         return ConflictContribution(root, round(p, 4), round(bump, 4), d, raw > self.cap, o.available_ts if o else None)
 
+    def last_known_delta(self, root: str, ts: datetime) -> float:
+        # dF the latest observation at or before ts WOULD add, ignoring MAX_AGE (degraded-mode scoping only).
+        obs, obs_ts = self._obs, self._obs_ts
+        i = bisect.bisect_right(obs_ts, ts) - 1
+        if i < 0:
+            return 0.0
+        p = float(obs[i].fear_pressure.get(root, 0.0))
+        return max(0.0, min(self.cap, self.weight * max(0.0, min(1.0, p))))
+
     def fear_add(self, root: str, ts: datetime) -> float:
         """ΔF for ``root`` at bar time ``ts`` — 0.0 exactly when disabled or no data was available yet."""
         if not self.enabled or (not self._obs and not self._worse):
