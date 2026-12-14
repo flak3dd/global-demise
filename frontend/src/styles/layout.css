@@ -577,7 +577,7 @@
   padding-left: 13px;
 }
 
-/* Shared Regime Pill (used in MarketSummaryCard & MainChart integrated header) */
+/* Shared Regime Pill (used in MarketSummaryCard) */
 .rail-regime-pill {
   display: inline-flex;
   align-items: center;

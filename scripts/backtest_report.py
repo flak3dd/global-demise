@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A/B progress report for the offline backtests (`make backtest` / `make backtest-baseline`).
 
-Usage: python3 scripts/backtest_report.py [PORT ...]   (default: 8001 boosted, 8002 legacy baseline)
+Usage: python3 scripts/backtest_report.py [PORT ...]   (default: 8001 balanced, 8002 patient baseline)
 Prints status, bars, sim market time, equity/PnL, open positions and the newest fills per engine.
 """
 from __future__ import annotations
@@ -11,8 +11,8 @@ import sys
 import urllib.request
 
 TAGS = {
-    "8001": "BOOSTED (3x/3x, sigma 0.90, active)",
-    "8002": "LEGACY  (1x/1x, sigma 0.10, balanced)",
+    "8001": "BALANCED (sigma 0.10)",
+    "8002": "PATIENT  (sigma 0.10)",
 }
 
 

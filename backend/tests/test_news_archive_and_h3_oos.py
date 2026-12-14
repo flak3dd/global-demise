@@ -96,6 +96,7 @@ def test_h3_executes_causally_in_oos_backtest_with_pit_news_and_blocks_future_ne
         cal_days=40,
         active_roots=UNIVERSE_ORDER,
         edge_cost_gate_enabled=False,
+        min_trade_notional=100.0,  # H3's 0.25% risk is sub-$300 notional at $10k; keep this test about PIT replay
     )
     res_with_news = run_stitched_backtest(bundle, cfg, dataset_label="syn_pit_news")
     assert res_with_news.h3_trades >= 1

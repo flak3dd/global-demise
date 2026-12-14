@@ -31,6 +31,17 @@ PILOT_STARTING_EQUITY: float = 250_000.0
 PILOT_CONCENTRATED_ROOTS: tuple[str, ...] = ("CL", "GC", "HG")
 DEFAULT_FEAR_KAPPA: float = 0.50
 DEFAULT_FEAR_FLOOR: float = 0.35
+# M_fear kappa: 0.50 retained on an explicit criterion, re-checked 2026-12-14 AFTER the concentration-cap fix. The OOS
+#   calibrator's composite loss  min(10*CVaR95_pct + 1.5*|WorstFoldDD_pct| - 0.50*PooledWFExcessSharpe)  subject to CVaR
+#   reduction vs the no-fear twin >= 0  (`--calibrate-fear`, $250k CME, floor 0.35) ranks:
+#   k=0.50 1.5050 (CVaR95 0.1158%, -32.3%, WF pooled +0.656) < k=0.75 1.5060 < k=0.35 1.5490 (0.1247%, -27.1%, WF pooled +0.746) < k=0.25 1.6445.
+#   At $10k fractional ($300): CME k=0.50 +1.13% vs T-bills (ExSh +0.148) vs k=0.35 -0.52%; CFD +0.09% vs -0.17%.
+#   (An earlier pre-fix table had ranked k=0.35 ahead on composite loss; that ordering did not survive the fix.)
+# Minimum notional for routine fractional resizes/opens (USD), adopted 2026-12-14. On the cached 5y OOS archive at
+#   $10k: CME $100 -> $300 = -4.83% -> +0.42% vs T-bills, ExSh -0.625 -> +0.070, fills 1,635 -> 584;
+#   CFD $100 -> $300 = -1.78% -> +0.10%, ExSh -0.315 -> +0.026, fills 592 -> 255. Exits and risk-reducing
+#   trims are exempt, so the threshold never blocks de-risking.
+DEFAULT_MIN_TRADE_NOTIONAL: float = 300.0
 # Research-only / deprecated profiles blocked from live capital (Active: -7.69% vs T-bills, Sharpe -0.50, 3,424 fills)
 RESEARCH_ONLY_PROFILES: frozenset[str] = frozenset({"active"})
 
@@ -419,7 +430,7 @@ class Settings:
     # Off in the dataclass default (whole lots, as before); ``from_env`` turns it on unless MSA_FRACTIONAL=0.
     fractional: bool = False
     lot_step: float = 0.001  # MSA_LOT_STEP: fractional quantity granularity (exec contracts)
-    min_trade_notional: float = 100.0  # MSA_MIN_TRADE_NOTIONAL: skip fractional fills smaller than this (USD)
+    min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL  # MSA_MIN_TRADE_NOTIONAL: skip fractional fills below (USD)
     min_commission: float = 0.10  # MSA_MIN_COMMISSION: per-fill commission floor in fractional mode (USD)
 
     # "synthetic" for deterministic offline tests (dataclass default); ``from_env`` — i.e. ``make run`` /
@@ -677,6 +688,9 @@ def effective_config(
         "world_risk_inputs": settings.world_risk_inputs,
         "edge_cost_gate_enabled": settings.edge_cost_gate_enabled,
         "edge_cost_min_ratio": settings.edge_cost_min_ratio,
+        "fear_floor": settings.fear_floor,
+        "pre_event_trim_enabled": settings.pre_event_trim_enabled,
+        "pre_event_keep_mult": settings.pre_event_keep_mult,
         "anxiety_mult": settings.anxiety_mult,
         "margin_model": settings.margin_model,
         "cfd_max_portfolio_leverage": settings.cfd_max_portfolio_leverage,

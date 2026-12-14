@@ -5,12 +5,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from macrosentiment.config import DEFAULT_FEAR_FLOOR, DEFAULT_FEAR_KAPPA
 from macrosentiment.core.commodity import ContractSpec
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import REGIME_MULTIPLIER, floor_to_step, position_size
 
 
-def m_fear(f_smooth: float, kappa: float = 0.5, floor: float = 0.35) -> float:
+def m_fear(f_smooth: float, kappa: float = DEFAULT_FEAR_KAPPA, floor: float = DEFAULT_FEAR_FLOOR) -> float:
     """Fear sizing multiplier on smoothed F~; scales SIZE, never sign (spec v3.2 §7.1)."""
     if not math.isfinite(f_smooth):
         return floor

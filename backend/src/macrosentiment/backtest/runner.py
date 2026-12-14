@@ -29,6 +29,7 @@ from typing import Any
 from macrosentiment.config import (
     DEFAULT_FEAR_FLOOR,
     DEFAULT_FEAR_KAPPA,
+    DEFAULT_MIN_TRADE_NOTIONAL,
     STRATEGY_PROFILES,
     Settings,
     max_gross_leverage,
@@ -73,7 +74,7 @@ class BacktestConfig:
     compiled_strategy: CompiledStrategy | None = None  # optional declarative StrategyManifest runner
     fear_kappa: float = DEFAULT_FEAR_KAPPA
     fear_floor: float = DEFAULT_FEAR_FLOOR
-    min_trade_notional: float = 100.0
+    min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL
     pre_event_trim_enabled: bool = True
 
 
@@ -2070,7 +2071,7 @@ def calibrate_fear_layer_oos(
 
     Evaluates each ``(kappa, floor)`` on purged walk-forward OOS folds plus the full OOS span and
     scores candidates with a tail-risk-first loss function:
-        ``loss = 100 * cvar_95 + 1.5 * |max_dd_pct| - 0.50 * pooled_wf_excess_sharpe``
+        ``loss = 10 * cvar_95_pct + 1.5 * |wf_worst_max_dd_pct| - 0.50 * wf_pooled_excess_sharpe``
     Promotion requires BOTH positive CVaR tail-risk reduction vs ``no_fear_twin`` (``cvar_pass=True``)
     and non-degraded OOS drawdown.
     """

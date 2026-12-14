@@ -60,19 +60,6 @@ export const IconShield = ({ size = 13, ...p }: P) => (
   </svg>
 );
 
-export const IconPulse = ({ size = 13, ...p }: P) => (
-  <svg {...base(size)} {...p}>
-    <path d="M1.5 8h3l1.8-4.5 3 9 2-4.5h3.2" />
-  </svg>
-);
-
-export const IconGlobe = ({ size = 13, ...p }: P) => (
-  <svg {...base(size)} {...p}>
-    <circle cx="8" cy="8" r="6" />
-    <path d="M2 8h12M8 2c1.8 1.8 2.6 3.8 2.6 6S9.8 12.2 8 14c-1.8-1.8-2.6-3.8-2.6-6S6.2 3.8 8 2z" />
-  </svg>
-);
-
 export const IconRailCollapse = ({ size = 14, ...p }: P) => (
   <svg {...base(size)} {...p}>
     <rect x="2" y="2.5" width="12" height="11" rx="1.5" />

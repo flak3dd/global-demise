@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from macrosentiment.api.app import create_app
 from macrosentiment.backtest.runner import run_manifest_backtest
-from macrosentiment.config import Settings
+from macrosentiment.config import DEFAULT_FEAR_KAPPA, Settings
 from macrosentiment.core.features import CommodityBar, CommodityFeatures
 from macrosentiment.core.regime import Regime, RegimeParams
 from macrosentiment.core.signals import HourlyAggregator, NarrativeClusterSummary, SignalContext
@@ -419,7 +419,7 @@ def test_engine_direct_compiled_strategy_registers_manifest_rules(tmp_path: Path
         eng = Engine(settings, store, hub=Hub(), compiled_strategy=wr2)
         assert "MANIFEST_RULES" in eng.hypotheses
         assert eng.hypotheses["MANIFEST_RULES"].enabled is True
-        assert eng.fear_kappa == pytest.approx(0.50)
+        assert eng.fear_kappa == pytest.approx(DEFAULT_FEAR_KAPPA)
         assert eng.regime_mult_overrides["anxiety"] == pytest.approx(0.90)
         eng.close()
     finally:

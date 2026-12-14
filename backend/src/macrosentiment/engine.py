@@ -69,6 +69,7 @@ from macrosentiment.broker.order_router import (
 )
 from macrosentiment.broker.parity import ParityTracker
 from macrosentiment.config import (
+    DEFAULT_FEAR_KAPPA,
     PROFILE_BOUNDS,
     PROFILE_NULLABLE,
     PROFILE_SCHEMA,
@@ -117,6 +118,7 @@ from macrosentiment.core.features import (
     CommodityFeatures,
     validate_commodity_bar,
 )
+from macrosentiment.core.gates import EntryGate, normalize_binding_gate
 from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed
 from macrosentiment.core.ops_resilience import (
     ClockSyncStatus,
@@ -138,6 +140,7 @@ from macrosentiment.core.risk import (
     REGIME_MULTIPLIER,
     BreakerState,
     CircuitBreaker,
+    book_risk_budget_roots,
     concentration_cap,
     position_size,
 )
@@ -388,6 +391,7 @@ class Engine:
             min_trade_notional=settings.min_trade_notional,
             min_commission=settings.min_commission,
             margin_model=settings.margin_model,
+            cfd_dated=settings.cfd_dated,
         )
         self.ledgers = ParallelLedgerSuite(
             starting_equity=settings.starting_equity,
@@ -431,6 +435,7 @@ class Engine:
             self.breaker.daily_loss_stop = min(self.breaker.daily_loss_stop, self.pilot_limits.max_daily_loss_stop)
             self.breaker.lock_dd_hwm = min(self.breaker.lock_dd_hwm, self.pilot_limits.max_hwm_lock_dd)
         self.breaker.new_session(settings.starting_equity)
+        self._restored_killed = False
         # Immediately honor any persisted LOCKED/killed state on boot — before warmup or any API call can run.
         _boot_saved = self.store.get_state(engine_state.STATE_KEY)
         if isinstance(_boot_saved, dict):
@@ -457,6 +462,7 @@ class Engine:
         )
         self._eq_20d: deque[float] = deque([settings.starting_equity], maxlen=20 * 78)
         self._last_cme_session_date: date | None = None
+        self._last_daily_accrual_day: date | None = None
 
         self.locks = EpisodeLocks()
         self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
@@ -493,7 +499,7 @@ class Engine:
         self._stop_flag = False
         self._state_saved_mono: float = 0.0  # throttle for _persist_state
         self.restore_notes: list[str] = []
-        self._restored_killed = False
+        self._restored_killed = self._restored_killed or self.status == "killed"
 
         if settings.feed == "live":
             self._live_feed: LiveCommodityFeed | None = LiveCommodityFeed(
@@ -559,7 +565,7 @@ class Engine:
 
     def _sizing_overrides(self) -> dict[str, Any]:
         ov: dict[str, Any] = {}
-        if abs(self.fear_kappa - 0.5) > 1e-9:
+        if abs(self.fear_kappa - DEFAULT_FEAR_KAPPA) > 1e-9:
             ov["fear_kappa"] = round(self.fear_kappa, 6)
         if self.regime_mult_overrides:
             ov["regime_mult"] = {k: round(float(v), 6) for k, v in sorted(self.regime_mult_overrides.items())}
@@ -1545,12 +1551,16 @@ class Engine:
                     r_ = abs(p.qty) * p.k_stop * p.stop_atr * p.point_value
                     held_risk[p.root] = held_risk.get(p.root, 0.0) + r_
                 proposed_risk = abs(whole) * stop_risk_per_contract
+                # Book risk budget = equity x per-trade risk x max(active roots, 1 / name_cap). The previous
+                # ``max(n_eff, 1)`` anchor made the 20% single-name cap < 1.0x of one trade's stop-risk budget
+                # whenever n_eff < 5 (e.g. 0.4x on the 3-root CL/GC/HG pilot), starving entries.
+                n_budget = book_risk_budget_roots(len(self.active_roots))
                 allowed_risk = concentration_cap(
                     proposed_risk,
                     root=root,
                     sector_of={r: s.sector for r, s in SPECS.items()},
                     root_risk=held_risk,
-                    risk_budget=sizing_equity * self.settings.eff_book_risk_frac * max(n_eff_val, 1.0),
+                    risk_budget=sizing_equity * self.settings.eff_book_risk_frac * n_budget,
                     sector_cap_frac=(
                         self.pilot_limits.sector_cap_frac if self.execution_adapter.is_live else 0.40
                     ),
@@ -1584,7 +1594,14 @@ class Engine:
                 binding = pilot_reason
         pos_obj = self.broker.positions.get(f"direction:{root}")
         active_trim = pos_obj.trimmed_qty if pos_obj is not None else 0
-        adjusted_whole = whole - active_trim if (whole != 0 and (whole > 0) == (cur_pos >= 0)) else whole
+        if whole != 0 and (whole > 0) == (cur_pos >= 0):
+            # Overlay trims shrink magnitude toward zero but must never cross zero against D_c.
+            trimmed_mag = max(0.0, abs(whole) - abs(active_trim))
+            adjusted_whole = math.copysign(trimmed_mag, whole) if trimmed_mag > 0 else 0
+            if self.lot_step is None:
+                adjusted_whole = int(adjusted_whole)
+        else:
+            adjusted_whole = whole
         if self.profile.entry_threshold > 0.0 and abs(d_eff) < self.profile.entry_threshold:
             gated = self.broker.quantize(gate_increase(float(cur_pos), float(adjusted_whole), False))
             if gated != adjusted_whole:
@@ -1613,12 +1630,17 @@ class Engine:
         self,
         ts: datetime,
         root: str,
-        gate: str,
+        gate: EntryGate | str,
         detail: str = "",
         *,
         emit_event: bool = False,
     ) -> None:
-        """Record which gate blocked an attempted risk-increasing entry (utilisation diagnostics)."""
+        """Record which gate blocked an attempted risk-increasing entry (utilisation diagnostics).
+
+        ``gate`` must be a canonical :class:`EntryGate` (or its string value); an unknown name raises
+        ``ValueError`` so a typo cannot silently create a new gate in the logs.
+        """
+        gate = (gate if isinstance(gate, EntryGate) else EntryGate(gate)).value
         self._entry_gate_blocks[gate] = self._entry_gate_blocks.get(gate, 0) + 1
         self._daily_gate_blocks[gate] = self._daily_gate_blocks.get(gate, 0) + 1
         self.store.append_audit(
@@ -1667,9 +1689,14 @@ class Engine:
         }
 
     def _rebalance_universe(self, ts: datetime, reason: str = "daily_settlement_rebalance") -> list[TradeView]:
-        self.broker.accrue_daily_tbill()
-        eq = self.broker.equity()
         regimes = self._regimes_map()
+        _acc_day = ts.astimezone(ET).date()
+        if self._last_daily_accrual_day != _acc_day:
+            # T-bill interest / CFD financing accrue at most once per ET trade date (never per root / per toggle).
+            self._last_daily_accrual_day = _acc_day
+            self.broker.accrue_daily_tbill(regimes)
+            self.broker.accrue_daily_cfd_financing()
+        eq = self.broker.equity()
         active_tuple = tuple(r for r in UNIVERSE_ORDER if r in self.active_roots)
         n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_tuple))
         self._daily_gate_blocks = {}
@@ -1726,20 +1753,9 @@ class Engine:
             if timed == cur_qty:
                 # Log which upstream sizing/timing gate prevented a desired entry when flat or under-sized
                 if abs(frac) > 1e-6 and abs(cur_qty) < abs(frac) and binding not in ("vol_target", "flat_signal"):
-                    gate_key = (
-                        "lot_rounding"
-                        if binding.startswith("lot_rounding")
-                        else (
-                            "entry_threshold"
-                            if binding.startswith("entry_threshold")
-                            else (
-                                "pilot_stage_cap"
-                                if binding.startswith("pilot_")
-                                else binding
-                            )
-                        )
+                    self._record_gate_block(
+                        ts, root, normalize_binding_gate(binding), f"frac={frac:+.3f}, cur={cur_qty:+.3f}"
                     )
-                    self._record_gate_block(ts, root, gate_key, f"frac={frac:+.3f}, cur={cur_qty:+.3f}")
                 continue
 
             # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker/edge gates
@@ -1751,22 +1767,24 @@ class Engine:
             sig_rep: GateReport | None = None
             if increasing:
                 if not self.breaker.record_opportunity():
-                    self._record_gate_block(ts, root, "breaker", f"state={self.breaker.state.value}", emit_event=True)
+                    self._record_gate_block(
+                        ts, root, EntryGate.BREAKER, f"state={self.breaker.state.value}", emit_event=True
+                    )
                     continue
                 if slot.stale:
-                    self._record_gate_block(ts, root, "stale_data", "stale feed bar", emit_event=True)
+                    self._record_gate_block(ts, root, EntryGate.STALE_DATA, "stale feed bar", emit_event=True)
                     continue
                 if roll_blk:
-                    self._record_gate_block(ts, root, "roll_window", f"d={d_et.isoformat()}", emit_event=True)
+                    self._record_gate_block(ts, root, EntryGate.ROLL_WINDOW, f"d={d_et.isoformat()}", emit_event=True)
                     continue
                 if ev_blk:
                     self._record_gate_block(
-                        ts, root, "event_blackout", ev_state_now.active_event or "tier_a_event", emit_event=True
+                        ts, root, EntryGate.EVENT_BLACKOUT, ev_state_now.active_event or "tier_a_event", emit_event=True
                     )
                     continue
                 sig_rep = self._gate_entry(slot, ts, "direction")
                 if sig_rep is None:  # sentiment gate: keep the risk-reducing part only
-                    self._record_gate_block(ts, root, "sentiment_gate", "stale_or_missing_input")
+                    self._record_gate_block(ts, root, EntryGate.SENTIMENT_GATE, "stale_or_missing_input")
                     timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
                     slot.target_contracts = timed
                     slot.binding_cap = "sentiment_gate"
@@ -1777,7 +1795,10 @@ class Engine:
                     # Keep slot.target_contracts as the desired target so the pre-trade meter continues
                     # showing the exact suppressed delta, while executing only any risk-reducing part.
                     self._record_gate_block(
-                        ts, root, "edge_below_cost", f"edge={ec.expected_edge_bps:.1f}bp<cost={ec.total_cost_bps:.1f}bp"
+                        ts,
+                        root,
+                        EntryGate.EDGE_BELOW_COST,
+                        f"edge={ec.expected_edge_bps:.1f}bp<cost={ec.total_cost_bps:.1f}bp",
                     )
                     timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
                     slot.binding_cap = "edge_below_cost"
@@ -1804,7 +1825,7 @@ class Engine:
             if abs(delta_qty) > 1e-9:
                 sanity = check_market_sanity(b, prev_close=slot.prev_day_close)
                 if not sanity.ok:
-                    self._record_gate_block(ts, root, "market_sanity", ", ".join(sanity.faults))
+                    self._record_gate_block(ts, root, EntryGate.MARKET_SANITY, ", ".join(sanity.faults))
                     self._emit_event(
                         ts,
                         "market_sanity_fault",
@@ -1936,7 +1957,7 @@ class Engine:
                 bypass_min_trade=breaker_derisk,
             )
             if fill is None and abs(delta_qty) > 1e-9 and self.lot_step and not b.limit_locked:
-                self._record_gate_block(ts, root, "min_trade_notional", f"delta={delta_qty:+.4f}")
+                self._record_gate_block(ts, root, EntryGate.MIN_TRADE_NOTIONAL, f"delta={delta_qty:+.4f}")
             closed_for_prob += c_cnt
             if fill is not None:
                 if cid is not None:
@@ -2650,7 +2671,8 @@ class Engine:
         bar: CommodityBar,
         feats: CommodityFeatures,
     ) -> list[TradeView]:
-        """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA, WASDE, OPEC+, FOMC, NFP).
+        """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA, WASDE, OPEC+, FOMC, and NFP for
+        GC/SI only; NFP is Tier B, sizing-only, for every other root).
 
         Fires at most once per (root, event_key) during the intraday pre-release window ``[-120m, -15m]``
         OR on session close prior to a Tier-A release date (protecting overnight/daily-bar books against
@@ -2791,6 +2813,8 @@ class Engine:
             h3_min_urgency=self.profile.h3_min_urgency,
             h3_require_relevance=self.settings.h3_require_relevance,
             h3_require_tier1=self.settings.h3_require_tier1,
+            trim_frac=self.profile.trim_frac,
+            trim_max_cum=self.profile.trim_max_cum,
         )
         prof = self.profile
         wr_shadow = self.world_risk_tracker.context_for(root, bar.ts)
@@ -3477,7 +3501,7 @@ class Engine:
                     daily_atr=atr,
                     risk_frac=self.settings.eff_book_risk_frac,
                     margin_per_contract=mpc,
-                    m_fear_c=m_fear(f.f_tilde, kappa=self.fear_kappa),
+                    m_fear_c=m_fear(f.f_tilde, kappa=self.fear_kappa, floor=self.fear_floor),
                     m_regime=self._regime_mult(slot.regime.state),
                     m_cb=self.breaker.risk_scale(),
                     max_gap_loss_frac=self.profile.max_gap_loss_frac,

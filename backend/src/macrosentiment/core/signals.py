@@ -345,6 +345,8 @@ class SignalContext:
     h3_min_urgency: float = _BALANCED_DEFAULTS.h3_min_urgency  # single source of truth: balanced profile (0.65)
     h3_require_relevance: bool = False  # engine passes Settings.h3_require_relevance (default True)
     h3_require_tier1: bool = False  # engine passes Settings.h3_require_tier1 (default True)
+    trim_frac: float = _BALANCED_DEFAULTS.trim_frac  # engine passes the active profile's overlay trim step
+    trim_max_cum: float = _BALANCED_DEFAULTS.trim_max_cum  # ... and its cumulative overlay trim cap
     suppressed: list[tuple[str, str, str]] = field(default_factory=list)  # (hypothesis, cluster_id, reason)
 
     @property
@@ -418,7 +420,8 @@ class H1DemandMacroPanic(Hypothesis):
 
 @dataclass
 class H2aCrowdedLongTrim(Hypothesis):
-    """§5 H2a: EUPHORIA + stretched up + greed rollover -> 10% trim of direction-book long."""
+    """§5 H2a: EUPHORIA + stretched up + greed rollover -> profile-sized trim of direction-book long
+    (balanced 8% step / 25% cap; patient 5% / 20%; active 15% / 40%)."""
 
     def evaluate(self, ctx: SignalContext) -> Candidate | None:
         if ctx.regime is not Regime.EUPHORIA or ctx.direction_position <= 0:
@@ -427,7 +430,7 @@ class H2aCrowdedLongTrim(Hypothesis):
             return None
         if not greed_rolling_over(ctx.g_hist, peak_min=ctx.regime_params.euph_enter_g):
             return None
-        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
+        pct = int(round(ctx.trim_frac * 100))
         return Candidate(
             hypothesis=self.id,
             action=Action.REDUCE,
@@ -436,14 +439,14 @@ class H2aCrowdedLongTrim(Hypothesis):
             lock_key=ctx.euphoria_episode_id,
             reason=f"EUPHORIA + stretch >= 2.5 + G rolling over -> {pct}% long trim",
             sleeve="overlay",
-            reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
-            max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
+            reduce_fraction=ctx.trim_frac,
+            max_cum_reduce=ctx.trim_max_cum,
         )
 
 
 @dataclass
 class H2aSCrowdedShortTrim(Hypothesis):
-    """§5 H2a-S: crowded_short + stretched down + G turning up -> 10% trim of direction-book short."""
+    """§5 H2a-S: crowded_short + stretched down + G turning up -> profile-sized trim of direction-book short."""
 
     def evaluate(self, ctx: SignalContext) -> Candidate | None:
         if ctx.direction_position >= 0 or not crowded_short(ctx.features, ctx.regime_params):
@@ -452,7 +455,7 @@ class H2aSCrowdedShortTrim(Hypothesis):
             return None
         if not greed_turning_up(ctx.g_hist, trough_max=-ctx.regime_params.euph_enter_g):
             return None
-        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
+        pct = int(round(ctx.trim_frac * 100))
         return Candidate(
             hypothesis=self.id,
             action=Action.REDUCE,
@@ -461,20 +464,20 @@ class H2aSCrowdedShortTrim(Hypothesis):
             lock_key=ctx.crowded_short_episode_id,
             reason=f"crowded_short + stretch <= -2.5 + G turning up -> {pct}% short trim",
             sleeve="overlay",
-            reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
-            max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
+            reduce_fraction=ctx.trim_frac,
+            max_cum_reduce=ctx.trim_max_cum,
         )
 
 
 @dataclass
 class H4aSwingDivergenceTrim(Hypothesis):
-    """§5 H4a: Causal t+2 1h fractal greed divergence -> 10% trim of direction book."""
+    """§5 H4a: Causal t+2 1h fractal greed divergence -> profile-sized trim of direction book."""
 
     def evaluate(self, ctx: SignalContext) -> Candidate | None:
         div = ctx.hours.latest_divergence
         if div is None or ctx.direction_position == 0:
             return None
-        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
+        pct = int(round(ctx.trim_frac * 100))
         if div.kind == "high" and ctx.direction_position > 0:
             return Candidate(
                 hypothesis=self.id,
@@ -484,8 +487,8 @@ class H4aSwingDivergenceTrim(Hypothesis):
                 lock_key=f"{ctx.root}:swing:{div.fractal_ts.isoformat()}",
                 reason=f"Causal t+2 1h fractal high greed-fade divergence -> {pct}% long trim",
                 sleeve="overlay",
-                reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
-                max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
+                reduce_fraction=ctx.trim_frac,
+                max_cum_reduce=ctx.trim_max_cum,
             )
         if div.kind == "low" and ctx.direction_position < 0:
             return Candidate(
@@ -496,8 +499,8 @@ class H4aSwingDivergenceTrim(Hypothesis):
                 lock_key=f"{ctx.root}:swing:{div.fractal_ts.isoformat()}",
                 reason=f"Causal t+2 1h fractal low greed-bounce divergence -> {pct}% short trim",
                 sleeve="overlay",
-                reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
-                max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
+                reduce_fraction=ctx.trim_frac,
+                max_cum_reduce=ctx.trim_max_cum,
             )
         return None
 

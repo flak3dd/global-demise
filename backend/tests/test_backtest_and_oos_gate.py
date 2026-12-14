@@ -17,7 +17,7 @@ from macrosentiment.backtest.stitched_data import (
     stitch_continuous_roll_adjusted,
     stitch_multi_contract_series,
 )
-from macrosentiment.config import Settings
+from macrosentiment.config import DEFAULT_FEAR_FLOOR, DEFAULT_FEAR_KAPPA, Settings
 from macrosentiment.core.commodity import SPECS, add_bdays, cycle_contracts, holidays_for_range
 from macrosentiment.core.oos_gate import (
     OOSGateReport,
@@ -48,10 +48,13 @@ def test_rebalanced_anxiety_and_preserved_fear_protection():
     assert 0.85 <= REGIME_MULTIPLIER[Regime.ANXIETY] <= 1.00
     assert REGIME_MULTIPLIER[Regime.ANXIETY] == pytest.approx(0.90)
     assert REGIME_MULTIPLIER[Regime.CALM] == pytest.approx(1.0)
-    # M_fear protection remains intact (kappa=0.5, floor=0.35: 1 / (1 + 0.5 * f_tilde))
+    # M_fear protection remains intact (default kappa/floor: max(floor, 1 / (1 + kappa * f_tilde)))
     assert m_fear(0.0) == pytest.approx(1.0)
-    assert m_fear(1.0) == pytest.approx(1.0 / 1.5)
-    assert m_fear(5.0) == pytest.approx(0.35)
+    assert m_fear(1.0) == pytest.approx(1.0 / (1.0 + DEFAULT_FEAR_KAPPA))
+    assert m_fear(2.0) == pytest.approx(1.0 / (1.0 + 2.0 * DEFAULT_FEAR_KAPPA))
+    assert m_fear(5.0) == pytest.approx(max(DEFAULT_FEAR_FLOOR, 1.0 / (1.0 + 5.0 * DEFAULT_FEAR_KAPPA)))
+    assert m_fear(1.0, kappa=0.5) == pytest.approx(1.0 / 1.5)
+    assert m_fear(50.0) == pytest.approx(DEFAULT_FEAR_FLOOR)  # floor
 
 
 def test_stitch_multi_contract_eliminates_roll_splice_jumps():

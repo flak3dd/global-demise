@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -181,6 +182,9 @@ class Store:
         self.config_hash: str | None = None
         row = self._db.execute("SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
         self._last_audit_hash: str = str(row[0]) if row else ("0" * 64)
+        # The audit chain is read-modify-write on ``_last_audit_hash``; the engine (warm-up/step thread) and the API
+        # (request threads) both append, so serialise appends or two writers can link to the same prev_hash.
+        self._audit_lock = threading.RLock()
 
     def _migrate_columns(self) -> None:
         """Idempotently add v3.2 columns when opening an older SQLite database."""
@@ -468,17 +472,18 @@ class Store:
         """Append a tamper-evident, hash-chained record to the immutable ``audit_log`` table."""
         cfg_h = config_hash if config_hash is not None else (self.config_hash or "")
         canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-        prev_h = self._last_audit_hash
-        material = f"{prev_h}|{self.run_id}|{ts}|{kind}|{cfg_h}|{canon}".encode()
-        entry_h = hashlib.sha256(material).hexdigest()
-        cur = retry_locked(
-            lambda: self._db.execute(
-                "INSERT INTO audit_log (run_id, ts, kind, config_hash, payload, prev_hash, entry_hash) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (self.run_id, ts, kind, cfg_h, canon, prev_h, entry_h),
+        with self._audit_lock:
+            prev_h = self._last_audit_hash
+            material = f"{prev_h}|{self.run_id}|{ts}|{kind}|{cfg_h}|{canon}".encode()
+            entry_h = hashlib.sha256(material).hexdigest()
+            cur = retry_locked(
+                lambda: self._db.execute(
+                    "INSERT INTO audit_log (run_id, ts, kind, config_hash, payload, prev_hash, entry_hash) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (self.run_id, ts, kind, cfg_h, canon, prev_h, entry_h),
+                )
             )
-        )
-        self._last_audit_hash = entry_h
+            self._last_audit_hash = entry_h
         return int(cur.lastrowid or 0), entry_h
 
     def recent_audit(self, limit: int = 200, kind: str | None = None) -> list[dict[str, Any]]:
@@ -510,9 +515,11 @@ class Store:
 
     def verify_audit_chain(self) -> tuple[bool, int, str]:
         """Verify cryptographic integrity of the entire ``audit_log`` hash chain."""
-        rows = self._db.execute(
-            "SELECT seq, run_id, ts, kind, config_hash, payload, prev_hash, entry_hash FROM audit_log ORDER BY seq ASC"
-        ).fetchall()
+        with self._audit_lock:
+            rows = self._db.execute(
+                "SELECT seq, run_id, ts, kind, config_hash, payload, prev_hash, entry_hash FROM audit_log "
+                "ORDER BY seq ASC"
+            ).fetchall()
         expected_prev = "0" * 64
         for r in rows:
             seq, run_id, ts, kind, cfg_h, payload, prev_h, entry_h = r

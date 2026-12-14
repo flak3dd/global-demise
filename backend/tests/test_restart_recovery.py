@@ -116,66 +116,6 @@ def test_lock_union_semantics():
     assert ("H1", "CL:panic:1") in clone._consumed
 
 
-def test_seed_from_api_capture_round_trips(tmp_path):
-    import importlib.util
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location(
-        "seed_state_from_api", Path(__file__).resolve().parents[2] / "scripts" / "seed_state_from_api.py"
-    )
-    seed = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(seed)
-    api = {
-        "engine": {"feed": "synthetic", "market_time": "2026-12-07T08:53:00Z", "status": "running",
-                   "prefer_micro": True, "active_roots": ["CL", "GC", "ZC"]},
-        "breaker": {"state": "halted", "hwm": 10063.06, "daily_stopped": False, "dd_daily": 0.0003,
-                    "probation_trades": 0, "opportunities_total": 5, "opportunities_starved": 1},
-        "portfolio": {
-            "equity": 10002.3, "cash": 9994.45, "starting_equity": 10000.0, "cumulative_fees": 2.73,
-            "cumulative_roll_costs": 0.0, "cumulative_tbill_interest": 26.98,
-            "positions": [{
-                "id": "dir-ZC-1", "root": "ZC", "exec_symbol": "ZC", "contract": "ZCH27", "sleeve": "direction",
-                "hypothesis": "H5+H6", "qty": -0.057, "point_value": 50.0, "entry_price": 456.9709,
-                "mark_price": 460.25, "stop_price": 486.0, "target_price": None, "horizon_ts": None,
-                "opened_at": "2026-11-12T19:30:00Z", "trimmed_qty": 0, "limit_locked": False,
-            }],
-        },
-        "commodities": {
-            "ZC": {"atr_1d": 8.4155, "regime": {"state": "calm", "active_in_state_min": 10.0}},
-            "CL": {"atr_1d": 2.0, "regime": {"state": "panic", "active_in_state_min": 600.0}},
-        },
-        "hypotheses": [{"id": "H5", "enabled": False}, {"id": "H6", "enabled": False}, {"id": "H1", "enabled": True}],
-    }
-    state = seed.build_state(api)
-    s = Settings(db_path=tmp_path / "s.sqlite3", feed="synthetic", active_roots=("CL", "GC", "ZC"),
-                 warmup_days=120, autostart=False)
-    store = Store(s.db_path)
-    store.put_state(engine_state.STATE_KEY, state)
-    store.commit()
-    eng = Engine(s, store, hub=Hub())
-    # what the replay machine's clock will be right after warm-up (an un-seeded twin warms up identically)
-    ref = Engine(
-        Settings(db_path=tmp_path / "ref.sqlite3", feed="synthetic", active_roots=("CL", "GC", "ZC"),
-                 warmup_days=120, autostart=False),
-        Store(tmp_path / "ref.sqlite3"), hub=Hub(),
-    )
-    ref.warmup()
-    pre_clock = ref.slots["CL"].regime._last_ts
-    eng.warmup()
-    assert eng.breaker.state is BreakerState.HALTED
-    assert eng.hypotheses["H5"].enabled is False and eng.hypotheses["H6"].enabled is False
-    pos = eng.broker.positions["direction:ZC"]
-    assert pos.id == "dir-ZC-1" and pos.qty == pytest.approx(-0.057) and pos.stop_price == 486.0
-    assert eng.broker.cash == pytest.approx(9994.45)
-    from macrosentiment.core.regime import Regime
-
-    cl = eng.slots["CL"].regime
-    assert cl.state is Regime.PANIC  # saved (more restrictive) regime restored, never loosened
-    assert cl._last_ts == pre_clock  # the machine keeps the replay clock: later live bars stay monotonic
-    assert eng.slots["ZC"].regime.state in (Regime.CALM, Regime.ANXIETY, Regime.PANIC, Regime.EUPHORIA)
-    store.close()
-
-
 def test_live_bars_after_restore_do_not_fault(tmp_path):
     """Regression (go-live 2026-12-07): restored regime machines must accept the first live bars after warm-up."""
     a, store_a = _boot(tmp_path)

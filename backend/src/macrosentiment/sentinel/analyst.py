@@ -301,20 +301,6 @@ def bh_fdr(pvals: Mapping[str, float], q: float = 0.10) -> dict[str, bool]:
     return {k: i < cutoff for i, (k, _) in enumerate(items)}
 
 
-def walk_forward_passes(diffs: Sequence[float], windows: int = 4) -> int:
-    """Number of contiguous sub-windows whose mean paired difference is > 0."""
-    n = len(diffs)
-    if n < windows:
-        return 0
-    size = n // windows
-    out = 0
-    for w in range(windows):
-        seg = diffs[w * size : (w + 1) * size if w < windows - 1 else n]
-        if seg and _mean(seg) > 0:
-            out += 1
-    return out
-
-
 def paired_psr(diffs: Sequence[float]) -> float:
     """Probabilistic Sharpe ratio of a paired challenger-minus-champion return/loss series vs 0."""
     n = len(diffs)

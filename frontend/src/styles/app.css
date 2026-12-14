@@ -1,6 +1,6 @@
 /* ============================================================================
  * Unified Institutional Panel Chrome, Interactive Primitives, Tables, Dialogs,
- * MarketHeaderStrip, MainChart, RegimeHero, PhasePortrait & Workspace Panels
+ * MarketHeaderStrip, EquityHistoryChart, RegimeHero, PhasePortrait & Workspace Panels
  * ============================================================================ */
 
 /* ---- 1. Buttons & Links --------------------------------------------------- */
@@ -1021,75 +1021,6 @@
   flex-shrink: 0;
 }
 
-/* Integrated Market + Chart Header (`MainChart` with `integratedHeader`) */
-.chart-panel-integrated {
-  justify-content: flex-start;
-}
-
-.chart-mhead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  padding: 10px 16px;
-  min-height: 50px;
-  background: rgba(20, 26, 36, 0.45);
-  border-bottom: 1px solid var(--hair);
-}
-
-.chart-mhead-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  min-width: 0;
-}
-
-.chart-mhead-ident {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.chart-mhead-name {
-  font-size: 16.5px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--text);
-}
-
-.chart-mhead-sym {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.chart-mhead-quote {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-}
-
-.chart-mhead-price {
-  font-size: 21px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  color: var(--text);
-}
-
-.chart-mhead-chg {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.chart-mhead-right {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .mstrip-exec-toggle {
   display: inline-flex;
   align-items: center;
@@ -1120,15 +1051,7 @@
   background: var(--raised);
 }
 
-/* ---- 8. MainChart (`lightweight-charts` Clean 2-pane / Technical 3-pane) -- */
-.chart-key {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
-}
+/* ---- 8. Chart shared styles (`lightweight-charts`; used by EquityHistoryChart) -- */
 .key {
   display: inline-flex;
   align-items: center;
@@ -1153,13 +1076,6 @@
 .key-eq::before {
   background: var(--pos);
 }
-.key-regime::before {
-  width: 7px;
-  height: 7px;
-  background: var(--accent);
-  opacity: 0.5;
-}
-
 .chart-wrap {
   position: relative;
   width: 100%;
@@ -1169,14 +1085,6 @@
 .chart-host {
   width: 100%;
   height: 360px;
-}
-
-.chart-panel-integrated .chart-host {
-  height: 292px;
-}
-
-.chart-panel-integrated.chart-panel-full .chart-host {
-  height: 344px;
 }
 
 .chart-legend {
@@ -1234,13 +1142,6 @@
   background: rgba(15, 19, 27, 0.84);
   z-index: 4;
 }
-.chart-error {
-  padding: 6px 12px;
-  font-size: 11.5px;
-  color: var(--anxiety);
-  border-top: 1px solid var(--hair);
-}
-
 /* ---- 8b. EquityHistoryChart (`1 · Trading` unified live price + executions + account value) -- */
 .eqh-head {
   display: flex;
@@ -3363,9 +3264,7 @@
 }
 
 @media (max-width: 768px) {
-  .chart-host,
-  .chart-panel-integrated .chart-host,
-  .chart-panel-integrated.chart-panel-full .chart-host {
+  .chart-host {
     height: 310px;
   }
   .pos-kpis,
@@ -3413,9 +3312,6 @@
   .msum-meters,
   .tech-details-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .chart-mhead-price {
-    font-size: 19px;
   }
 }
 

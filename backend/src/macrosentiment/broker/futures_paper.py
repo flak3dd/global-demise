@@ -12,6 +12,7 @@ from macrosentiment.config import (
     DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP,
     DEFAULT_FEAR_FLOOR,
     DEFAULT_FEAR_KAPPA,
+    DEFAULT_MIN_TRADE_NOTIONAL,
     PILOT_STARTING_EQUITY,
     STRATEGY_PROFILES,
     StrategyProfile,
@@ -104,7 +105,7 @@ class FuturesPosition:
     horizon_ts: datetime | None = None
     cluster_id: str | None = None
     limit_locked: bool = False
-    pre_trim_qty: float = 0  # direction-book baseline before active 10% overlay cuts
+    pre_trim_qty: float = 0  # direction-book baseline before active (profile-driven) overlay cuts
     trimmed_qty: float = 0  # cumulative contracts trimmed by H2a / H2a-S / H4a
 
     @property
@@ -191,16 +192,18 @@ class FuturesPaperBroker:
         dir_k_stop: float = 3.0,
         trail_atr_mult: float = 1.5,
         lot_step: float | None = None,
-        min_trade_notional: float = 0.0,
+        min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL,
         min_commission: float = 0.0,
         margin_model: str = "cfd",
         roll_cost_mult: float = 1.0,
+        cfd_dated: bool = False,
     ) -> None:
         # Fractional-contract mode (``lot_step`` set): quantities are multiples of ``lot_step``; fills below
         # ``min_trade_notional`` USD are skipped (exits to flat always go through); commission is the per-contract
         # fee × |qty| with a ``min_commission`` floor per fill. ``lot_step=None`` ⇒ whole lots, exactly as before.
         self.lot_step = lot_step
         self.margin_model = margin_model
+        self.cfd_dated = bool(cfd_dated)
         self.roll_cost_mult = max(0.0, float(roll_cost_mult))
         self.min_trade_notional = min_trade_notional if lot_step else 0.0
         self.min_commission = min_commission if lot_step else 0.0
@@ -221,6 +224,7 @@ class FuturesPaperBroker:
         self.cumulative_fees = 0.0
         self.cumulative_roll_costs = 0.0
         self.cumulative_tbill_interest = 0.0
+        self.cumulative_cfd_financing = 0.0
 
     # ---- Equity & Margin Accounting --------------------------------------------------------
 
@@ -243,6 +247,9 @@ class FuturesPaperBroker:
     def commission(self, spec: ContractSpec, qty: float) -> float:
         """Per-contract fee × |qty|; fractional fills pay at least ``min_commission``."""
         if qty == 0:
+            return 0.0
+        if self.margin_model == "cfd":
+            # OTC CFD: commission is wrapped into the variable bid/ask spread charged in ``_exec_price``.
             return 0.0
         base = abs(qty) * fee_per_contract(spec, self.prefer_micro)
         return max(base, self.min_commission) if self.lot_step else base
@@ -315,20 +322,47 @@ class FuturesPaperBroker:
     def tactical_open_risk(self) -> float:
         return sum(p.open_stop_risk_usd for p in self.positions.values() if p.sleeve == "tactical")
 
-    def accrue_daily_tbill(self) -> float:
-        """Credit 1 trading day of T-bill yield on cash collateral (§8 item 8)."""
-        if self.cash <= 0.0:
+    def accrue_daily_tbill(self, regimes: dict[str, Regime] | None = None) -> float:
+        """Credit 1 trading day of T-bill yield on *unencumbered* cash collateral (§8 item 8).
+
+        CFD collateral earns nothing (``margin_model="cfd"``). When ``regimes`` is given, cash that backs initial
+        margin is excluded; ``regimes=None`` keeps the legacy "whole cash balance" behaviour.
+        """
+        if self.margin_model == "cfd" or self.cash <= 0.0:
             return 0.0
-        interest = self.cash * (self.tbill_rate / 252.0)
+        base = self.cash
+        if regimes is not None:
+            base = max(0.0, self.cash - self.initial_margin_used(regimes))
+        if base <= 0.0:
+            return 0.0
+        interest = base * (self.tbill_rate / 252.0)
         self.cash += interest
         self.cumulative_tbill_interest += interest
         return interest
+
+    def accrue_daily_cfd_financing(self) -> float:
+        """Debit one day of dealer overnight financing markup on open undated-CFD notional."""
+        if self.margin_model != "cfd" or self.cfd_dated:
+            return 0.0
+        total = 0.0
+        for pos in self.positions.values():
+            spec = SPECS[pos.root]
+            notional = abs(pos.qty) * max(pos.mark_price, 0.0) * pos.point_value
+            total += notional * spec.cfd_financing_markup_ann / 252.0
+        if total > 0.0:
+            self.cash -= total
+            self.cumulative_cfd_financing += total
+        return total
 
     # ---- Execution Helpers -----------------------------------------------------------------
 
     def _exec_price(self, spec: ContractSpec, ref_price: float, side_qty: float, regime: Regime) -> tuple[float, float]:
         slip_ticks = SLIPPAGE_TICKS.get(regime, 1.0)
         slip_pts = slip_ticks * spec.tick * (1.0 if side_qty > 0 else -1.0)
+        if self.margin_model == "cfd" and math.isfinite(ref_price) and ref_price > 0.0:
+            # Pay half the regime-scaled OTC bid/ask spread on every fill (CFD has no exchange commission).
+            half_spread = 0.5 * (cfd_spread_bps(spec, regime) / 10_000.0) * abs(ref_price)
+            slip_pts += half_spread * (1.0 if side_qty > 0 else -1.0)
         px = round_to_tick(ref_price + slip_pts, spec.tick)
         return px, abs(slip_pts)
 
@@ -562,7 +596,7 @@ class FuturesPaperBroker:
         )
         return rec
 
-    # ---- Daily Direction-Book Rebalance (H5 + H6) & 10% Overlay Trims ----------------------
+    # ---- Daily Direction-Book Rebalance (H5 + H6) & Profile-Driven Overlay Trims ----------
 
     def rebalance_direction_book(
         self,
@@ -758,6 +792,8 @@ class FuturesPaperBroker:
     ) -> tuple[FuturesFill | None, str]:
         """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA/WASDE/OPEC/FOMC/NFP).
 
+        NFP is Tier A only for GC/SI (Tier B, sizing-only, for every other root).
+
         Halving *new* size via ``m_event=0.5`` does not shrink *existing* overnight gap exposure.
         This reduce-only control trims any open direction-book position down to the tighter of:
           1. ``keep_mult * |qty|`` (default 50% of current position), and
@@ -943,9 +979,15 @@ class FuturesPaperBroker:
                     atr_1d=pos.stop_atr,
                     regime=reg,
                     reason="margin_call_reduction",
+                    bypass_min_trade=True,
                 )
+                if fill is None:
+                    # Forced de-risking must always make progress (e.g. limit-locked or sub-lot cut): liquidate.
+                    fill = self._close_position(worst_key, ts, px, reg, "margin_call_liquidation")
                 if fill:
                     forced.append(fill)
+                else:
+                    break
         return forced
 
     def intervention_stats(self) -> dict[str, Any]:
@@ -994,6 +1036,8 @@ class FuturesPaperBroker:
             "cumulative_fees": self.cumulative_fees,
             "cumulative_roll_costs": self.cumulative_roll_costs,
             "cumulative_tbill_interest": self.cumulative_tbill_interest,
+            "cumulative_cfd_financing": self.cumulative_cfd_financing,
+            "cfd_dated": self.cfd_dated,
             "positions": {
                 k: {
                     **asdict(v),
@@ -1013,6 +1057,7 @@ class FuturesPaperBroker:
         self.cumulative_fees = restored.cumulative_fees
         self.cumulative_roll_costs = restored.cumulative_roll_costs
         self.cumulative_tbill_interest = restored.cumulative_tbill_interest
+        self.cumulative_cfd_financing = restored.cumulative_cfd_financing
         self.positions = restored.positions
         return len(self.positions)
 
@@ -1023,14 +1068,16 @@ class FuturesPaperBroker:
             prefer_micro=bool(snap.get("prefer_micro", True)),
             margin_model=str(snap.get("margin_model", "cfd")),
             lot_step=snap.get("lot_step"),
-            min_trade_notional=float(snap.get("min_trade_notional", 0.0)),
+            min_trade_notional=float(snap.get("min_trade_notional", DEFAULT_MIN_TRADE_NOTIONAL)),
             min_commission=float(snap.get("min_commission", 0.0)),
+            cfd_dated=bool(snap.get("cfd_dated", False)),
         )
         b.cash = float(snap["cash"])
         b._seq = int(snap.get("seq", 0))
         b.cumulative_fees = float(snap.get("cumulative_fees", 0.0))
         b.cumulative_roll_costs = float(snap.get("cumulative_roll_costs", 0.0))
         b.cumulative_tbill_interest = float(snap.get("cumulative_tbill_interest", 0.0))
+        b.cumulative_cfd_financing = float(snap.get("cumulative_cfd_financing", 0.0))
         for k, p in snap.get("positions", {}).items():
             b.positions[k] = FuturesPosition(
                 id=p["id"],
@@ -1284,7 +1331,7 @@ class ManagedShadowSleeve:
     created_ts: str
     config_hash: str
     starting_equity: float
-    fear_kappa: float = 0.5
+    fear_kappa: float = DEFAULT_FEAR_KAPPA
     regime_mult: dict[str, float] = field(default_factory=dict)
     deadband: float = 0.0
     risk_scale: float = 1.0
@@ -1440,7 +1487,7 @@ class ParallelLedgerSuite:
         profile: StrategyProfile,
         config_hash: str,
         starting_equity: float | None = None,
-        fear_kappa: float = 0.5,
+        fear_kappa: float = DEFAULT_FEAR_KAPPA,
         regime_mult: dict[str, float] | None = None,
         deadband: float = 0.0,
         risk_scale: float = 1.0,
@@ -1575,7 +1622,7 @@ class ParallelLedgerSuite:
         live_profile: StrategyProfile | None = None,
         fear_kappa: float = DEFAULT_FEAR_KAPPA,
         fear_floor: float = DEFAULT_FEAR_FLOOR,
-        min_trade_notional: float = 0.0,
+        min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL,
     ) -> None:
         """``sigma_target``/``book_risk_frac`` are the live profile's effective values (used by the original
         twins); profile shadows apply their own ``size_mult`` to ``base_*`` (defaults: the same values).
@@ -2008,9 +2055,9 @@ class ParallelLedgerSuite:
 
             def _add_cash(delta: float, _b: ShadowSleeveBook = sbook) -> None:
                 _b.cash += delta
-                _b.peak = max(_b.peak, _b.cash)
-                if _b.peak > 0:
-                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak - _b.cash) / _b.peak)
+                _b.peak_equity = max(_b.peak_equity, _b.cash)
+                if _b.peak_equity > 0:
+                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak_equity - _b.cash) / _b.peak_equity)
 
             sleeve.runtime.mark_and_exit_tactical(
                 bar=bar,
@@ -2040,9 +2087,9 @@ class ParallelLedgerSuite:
 
             def _add_cash(delta: float, _b: ShadowSleeveBook = sbook) -> None:
                 _b.cash += delta
-                _b.peak = max(_b.peak, _b.cash)
-                if _b.peak > 0:
-                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak - _b.cash) / _b.peak)
+                _b.peak_equity = max(_b.peak_equity, _b.cash)
+                if _b.peak_equity > 0:
+                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak_equity - _b.cash) / _b.peak_equity)
 
             def _trim(
                 r: str,
@@ -2071,7 +2118,14 @@ class ParallelLedgerSuite:
                 apply_overlay_trim_fn=_trim,
             )
 
-    def apply_fractional_trim(self, root: str, contract: str, price: float, regime: Regime, frac: float = 0.10) -> None:
+    def apply_fractional_trim(
+        self,
+        root: str,
+        contract: str,
+        price: float,
+        regime: Regime,
+        frac: float = STRATEGY_PROFILES["balanced"].trim_frac,
+    ) -> None:
         cur = self.fractional_shadow.positions.get(root, 0.0)
         if abs(cur) > 1e-4:
             self.fractional_shadow.set_target(root, contract, cur * (1.0 - frac), price, regime, self.prefer_micro)

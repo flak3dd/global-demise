@@ -2,8 +2,6 @@
  * CFR status → unified geopolitical token colors (mirrors tokens.css:
  * --geo-worsening: #f43f5e, --geo-unchanged: #f59e0b, --geo-improving: #2dd4bf, --geo-watch: #60a5fa).
  */
-export const GEO_COLOR = "#f97316";
-
 export const STATUS_COLOR: Record<string, string> = {
   worsening: "#f43f5e",
   unchanging: "#f59e0b",

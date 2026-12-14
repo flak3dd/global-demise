@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from macrosentiment.broker.futures_paper import FuturesPaperBroker, ParallelLedgerSuite, fee_per_contract
-from macrosentiment.config import STRATEGY_PROFILES, Settings
+from macrosentiment.config import DEFAULT_MIN_TRADE_NOTIONAL, STRATEGY_PROFILES, Settings
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import floor_to_step, position_size
@@ -189,7 +189,12 @@ def test_from_env_fractional_default_on_and_override(monkeypatch):
     for k in ("MSA_FRACTIONAL", "MSA_LOT_STEP", "MSA_MIN_TRADE_NOTIONAL", "MSA_MIN_COMMISSION"):
         monkeypatch.delenv(k, raising=False)
     s = Settings.from_env()
-    assert s.fractional and (s.lot_step, s.min_trade_notional, s.min_commission) == (0.001, 100.0, 0.10)
+    assert s.fractional and (s.lot_step, s.min_trade_notional, s.min_commission) == (
+        0.001,
+        DEFAULT_MIN_TRADE_NOTIONAL,
+        0.10,
+    )
+    assert DEFAULT_MIN_TRADE_NOTIONAL == 300.0
     monkeypatch.setenv("MSA_FRACTIONAL", "0")
     assert Settings.from_env().fractional is False
 
@@ -233,6 +238,7 @@ def _engine(tmp_path: Path, fractional: bool) -> Engine:
         db_path=tmp_path / f"f{int(fractional)}.sqlite3", world_db_path=tmp_path / "w.sqlite3", feed="synthetic",
         starting_equity=10_000.0, active_roots=UNIVERSE_ORDER, warmup_days=120, sigma_target_ann=0.30,
         book_risk_frac=0.015, seed=7, conflicts_enabled=False, fractional=fractional,
+        min_trade_notional=100.0,  # this test pins lot-step reach across all 8 markets; live default is $300
         profile=replace(STRATEGY_PROFILES["balanced"], entry_threshold=0.0, rebalance_band=0.15),
     )  # fmt: skip
     e = Engine(s, Store(s.db_path), hub=Hub())

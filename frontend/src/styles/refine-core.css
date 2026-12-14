@@ -480,22 +480,6 @@ html[data-slimbar] .ws-nav {
   color: var(--select);
   border-color: var(--select);
 }
-.legs-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--hair-strong);
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-.legs-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 /* ==== 1 / 10 · Strategy-profile 3-slider panel ============================================ */
 .prof-schema-banner {
   margin: 0 0 10px;

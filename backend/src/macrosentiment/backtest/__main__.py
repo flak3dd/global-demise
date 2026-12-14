@@ -29,7 +29,7 @@ from macrosentiment.backtest.stitched_data import (
     fetch_pit_cot_history,
     load_contracts_from_csv_dir,
 )
-from macrosentiment.config import PILOT_CONCENTRATED_ROOTS, STRATEGY_PROFILES
+from macrosentiment.config import DEFAULT_MIN_TRADE_NOTIONAL, PILOT_CONCENTRATED_ROOTS, STRATEGY_PROFILES
 from macrosentiment.core.commodity import UNIVERSE_ORDER
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
@@ -102,7 +102,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Run purged walk-forward OOS grid calibration of M_fear(kappa, floor) using CVaR tail-risk criterion",
     )
     ap.add_argument("--no-pre-event-trim", action="store_true", help="Disable pre-event existing-position trim")
-    ap.add_argument("--min-trade-notional", type=float, default=100.0, help="Min fractional trade notional USD")
+    ap.add_argument(
+        "--min-trade-notional",
+        type=float,
+        default=DEFAULT_MIN_TRADE_NOTIONAL,
+        help=f"Min fractional trade notional USD (default: {DEFAULT_MIN_TRADE_NOTIONAL:g})",
+    )
     ap.add_argument(
         "--stress-test",
         action="store_true",

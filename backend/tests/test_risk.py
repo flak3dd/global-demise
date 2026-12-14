@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from macrosentiment.config import DEFAULT_FEAR_KAPPA
 from macrosentiment.core.commodity import SPECS
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import (
@@ -114,7 +115,8 @@ def test_breaker_snapshot_roundtrip(t0):
 
 
 def test_v32_sizing_c_invariants():
-    assert m_fear(-1.0) == 1.0 and m_fear(2.0) == 0.5 and m_fear(10.0) == 0.35
+    assert m_fear(-1.0) == 1.0 and m_fear(2.0, kappa=0.5) == 0.5 and m_fear(10.0) == 0.35
+    assert m_fear(2.0) == pytest.approx(1.0 / (1.0 + 2.0 * DEFAULT_FEAR_KAPPA))
     assert vol_forecast(0.20, 0.30) == 0.25 and vol_forecast(0.20, None) == 0.20
 
     kw = dict(

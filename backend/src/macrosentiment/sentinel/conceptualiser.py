@@ -92,7 +92,7 @@ TEMPLATES: tuple[HypothesisSpec, ...] = (
     ),
     HypothesisSpec(
         "H-fear-kappa-025",
-        "fear sizing kappa 0.5 may over-shrink size",
+        "fear sizing kappa may over-shrink size",
         "replay",
         {"fear_kappa": 0.25},
         0.2,

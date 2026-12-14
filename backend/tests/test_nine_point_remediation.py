@@ -10,20 +10,26 @@ Covers:
 5. Profile-parity `no_trim_twin` & controlled trim A/B (`run_trim_ablation`).
 6. `H3` & `H2b` disabled live, `H1` capped by 10% reserve & 1.5% open-risk cap.
 7. `M_fear` (`kappa`, `floor`) CVaR tail-risk gate in Sentinel Reviewer & OOS calibrator.
-8. Pre-event existing-position trim (EIA, WASDE, OPEC+, FOMC, NFP) before live capital.
+8. Pre-event existing-position trim (EIA, WASDE, OPEC+, FOMC, NFP on GC/SI only) before live capital.
 9. Parameter single source of truth (`_apply_profile` unconditional for `balanced`, `signals.py`
    defaults synced with `STRATEGY_PROFILES["balanced"]`, `PILOT_STARTING_EQUITY = 250_000`).
 """
 
 from __future__ import annotations
 
+import threading
+from collections import deque
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from macrosentiment.backtest.runner import BacktestConfig, calibrate_fear_layer_oos, run_trim_ablation
 from macrosentiment.broker.futures_paper import FuturesPaperBroker
 from macrosentiment.config import (
+    DEFAULT_FEAR_KAPPA,
+    DEFAULT_MIN_TRADE_NOTIONAL,
     PILOT_CONCENTRATED_ROOTS,
     PILOT_STARTING_EQUITY,
     RESEARCH_ONLY_PROFILES,
@@ -31,16 +37,20 @@ from macrosentiment.config import (
     Settings,
 )
 from macrosentiment.core.commodity import SPECS
+from macrosentiment.core.gates import ENTRY_GATE_NAMES, EntryGate, normalize_binding_gate
 from macrosentiment.core.oos_gate import check_live_trading_allowed, evaluate_oos_gate
 from macrosentiment.core.pit import ET, next_tier_a_event_on_date, scheduled_event_state
 from macrosentiment.core.regime import Regime
-from macrosentiment.core.risk import REGIME_MULTIPLIER
+from macrosentiment.core.risk import REGIME_MULTIPLIER, book_risk_budget_roots, concentration_cap
 from macrosentiment.core.signals import (
     Action,
     Candidate,
     H1DemandMacroPanic,
     H2aCrowdedLongTrim,
+    H2aSCrowdedShortTrim,
+    H4aSwingDivergenceTrim,
     SignalContext,
+    SwingDivergence,
     default_hypotheses,
 )
 from macrosentiment.engine import Engine, Hub, _apply_profile
@@ -50,10 +60,18 @@ from macrosentiment.sentinel.conceptualiser import HypothesisSpec
 from macrosentiment.sentinel.reviewer import _risk_envelope
 from macrosentiment.store import Store
 
+from .test_burnin_and_validation import _synthetic_multiyear_bundle
+
 BAL = STRATEGY_PROFILES["balanced"]
 
 
 def test_parameter_single_source_of_truth_and_anxiety_lock() -> None:
+    # Item 2 / 3 explicit decisions: $300 minimum fractional notional, kappa 0.50 (single source of truth)
+    assert DEFAULT_MIN_TRADE_NOTIONAL == 300.0 and pytest.approx(0.50) == DEFAULT_FEAR_KAPPA
+    assert Settings().min_trade_notional == 300.0 and Settings().fear_kappa == pytest.approx(0.50)
+    assert FuturesPaperBroker(lot_step=0.001).min_trade_notional == 300.0  # broker default matches Settings
+    assert FuturesPaperBroker().min_trade_notional == 0.0  # whole-lot mode has no USD filter
+
     # Item 4: ANXIETY settled at 0.90 across core.risk and Settings
     assert REGIME_MULTIPLIER[Regime.ANXIETY] == pytest.approx(0.90)
     assert Settings().anxiety_mult == pytest.approx(0.90)
@@ -314,3 +332,185 @@ def test_sentinel_cvar_tail_risk_gate_for_fear_layer_mutations() -> None:
 
     # Sanity check: SPECS still intact
     assert set(PILOT_CONCENTRATED_ROOTS).issubset(set(SPECS))
+
+
+# ---- Follow-up direct tests (re-review items 9, 10, 12) -------------------------------------------------------
+
+
+def _bundle_cfg(**kw) -> BacktestConfig:
+    base = dict(
+        label="direct", preset="balanced", starting_equity=10_000.0, fractional=True, cal_days=50,
+        margin_model="cme", min_trade_notional=100.0,
+    )  # fmt: skip
+    base.update(kw)
+    return BacktestConfig(**base)  # type: ignore[arg-type]
+
+
+def test_run_trim_ablation_direct() -> None:
+    bundle = _synthetic_multiyear_bundle(n_days=140)
+    out = run_trim_ablation(bundle, _bundle_cfg(), dataset_label="synth_trim_ab")
+    for key in (
+        "dataset", "full", "no_trim", "delta_return_pct", "delta_excess_sharpe", "delta_cvar_95_pct",
+        "twin_trim_ablation_pct", "keep_trims", "recommendation",
+    ):  # fmt: skip
+        assert key in out
+    assert out["dataset"] == "synth_trim_ab"
+    assert out["full"]["label"].endswith("[trims ON]") and out["no_trim"]["label"].endswith("[trims OFF]")
+    assert out["delta_return_pct"] == pytest.approx(
+        round(out["full"]["total_ret_pct"] - out["no_trim"]["total_ret_pct"], 3), abs=1e-9
+    )
+    assert out["delta_excess_sharpe"] == pytest.approx(
+        round(out["full"]["excess_sharpe_vs_tbill"] - out["no_trim"]["excess_sharpe_vs_tbill"], 3), abs=1e-9
+    )
+    assert isinstance(out["keep_trims"], bool)
+    assert out["recommendation"].startswith("KEEP" if out["keep_trims"] else "DISABLE")
+
+
+def test_calibrate_fear_layer_oos_direct() -> None:
+    bundle = _synthetic_multiyear_bundle(n_days=180)
+    out = calibrate_fear_layer_oos(
+        bundle, _bundle_cfg(), dataset_label="synth_fear_cal", kappas=(0.35, 0.50), floors=(0.35,),
+        n_folds=2, purge_days=2,
+    )  # fmt: skip
+    rows = out["candidates"]
+    assert {(r["fear_kappa"], r["fear_floor"]) for r in rows} == {(0.35, 0.35), (0.5, 0.35)}
+    assert [r["loss"] for r in rows] == sorted(r["loss"] for r in rows)
+    for r in rows:
+        # loss = 10 * CVaR95_pct + 1.5 * |worst-fold DD pct| - 0.50 * pooled WF excess Sharpe (NOT 100x)
+        expected = r["cvar_95_pct"] * 10.0 + abs(r["wf_worst_max_dd_pct"]) * 1.5 - r["wf_pooled_excess_sharpe"] * 0.5
+        assert r["loss"] == pytest.approx(expected, abs=2e-3)
+        assert r["cvar_pass"] == (r["fear_cvar_reduction_pct"] >= 0.0)
+    assert out["recommended"] is not None and out["recommended"] in rows
+    passing = [r for r in rows if r["cvar_pass"]]
+    assert out["any_cvar_pass"] is bool(passing)
+    assert out["recommended"]["loss"] == min(r["loss"] for r in (passing or rows))
+    assert "10*CVaR95_pct" in out["criterion"]
+
+
+def test_enforce_margin_call_bypasses_min_trade_notional_in_fractional_mode() -> None:
+    b = FuturesPaperBroker(
+        starting_equity=10_000.0, lot_step=0.001, min_trade_notional=DEFAULT_MIN_TRADE_NOTIONAL, margin_model="cme"
+    )
+    t0 = datetime(2026, 6, 8, 16, 0, tzinfo=UTC)
+    b.rebalance_direction_book(
+        ts=t0, root="CL", contract="CLN26", target_qty=2.5, ref_price=80.0, atr_1d=2.0, regime=Regime.CALM
+    )
+    assert b.direction_position("CL") == pytest.approx(2.5)
+    # Make the USD filter reject every routine resize, then force a margin deficit: only the explicit
+    # de-risking bypass (and the liquidation fallback) can make progress; it must terminate.
+    b.min_trade_notional = 1_000_000.0
+    b.cash = 500.0
+    assert b.excess_margin({"CL": Regime.CALM}) < 0.0
+    fills = b.enforce_margin_call(t0, {"CL": 80.0}, {"CL": Regime.CALM})
+    assert fills, "margin call must produce forced de-risking fills even when below min_trade_notional"
+    assert all(f.reason.startswith("margin_call") for f in fills)
+    assert b.excess_margin({"CL": Regime.CALM}) >= 0.0 or not b.positions
+    assert abs(b.direction_position("CL")) < 2.5
+
+
+def _trim_ctx(prof, *, regime: Regime, direction_position: float, **kw) -> SimpleNamespace:
+    feats = SimpleNamespace(
+        stretch=kw.pop("stretch", 3.0), held_contract="CLN26", g_tilde=kw.pop("g_tilde", 0.0),
+        f_tilde=0.0, structural_stress=False,
+    )  # fmt: skip
+    return SimpleNamespace(
+        root="CL", regime=regime, direction_position=direction_position, features=feats,
+        regime_params=SimpleNamespace(euph_enter_g=1.5), g_hist=deque(kw.pop("g_hist")),
+        euphoria_episode_id="CL:euphoria:1", crowded_short_episode_id="CL:cshort:1",
+        hours=SimpleNamespace(latest_divergence=kw.pop("div", None)),
+        trim_frac=prof.trim_frac, trim_max_cum=prof.trim_max_cum,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["balanced", "patient", "active"])
+def test_overlay_trims_follow_active_profile_and_reason_text(name: str) -> None:
+    prof = STRATEGY_PROFILES[name]
+    pct = f"{int(round(prof.trim_frac * 100))}%"
+    long_ctx = _trim_ctx(prof, regime=Regime.EUPHORIA, direction_position=3, g_hist=[1.8, 1.0])
+    short_ctx = _trim_ctx(
+        prof, regime=Regime.CALM, direction_position=-3, stretch=-3.0, g_tilde=-2.0, g_hist=[-2.0, -1.2]
+    )
+    div_hi = SwingDivergence("high", datetime(2026, 6, 8, 15, tzinfo=UTC))
+    div_ctx = _trim_ctx(prof, regime=Regime.CALM, direction_position=3, g_hist=[0.0], div=div_hi)
+    hyps = {h.id: h for h in default_hypotheses()}
+    assert isinstance(hyps["H2a-S"], H2aSCrowdedShortTrim) and isinstance(hyps["H4a"], H4aSwingDivergenceTrim)
+    for hid, ctx in (("H2a", long_ctx), ("H2a-S", short_ctx), ("H4a", div_ctx)):
+        cand = hyps[hid].evaluate(ctx)  # type: ignore[arg-type]
+        assert cand is not None and cand.action is Action.REDUCE, hid
+        assert cand.reduce_fraction == pytest.approx(prof.trim_frac), hid
+        assert cand.max_cum_reduce == pytest.approx(prof.trim_max_cum), hid
+        assert pct in cand.reason and "10%" not in cand.reason, (hid, cand.reason)
+        # Engine-side scaling agrees with the signal-side value (single source of truth).
+        applied = _apply_profile(cand, prof)
+        assert (applied.reduce_fraction, applied.max_cum_reduce) == (cand.reduce_fraction, cand.max_cum_reduce)
+    assert (STRATEGY_PROFILES["patient"].trim_frac, STRATEGY_PROFILES["patient"].trim_max_cum) == (0.05, 0.20)
+    assert (STRATEGY_PROFILES["active"].trim_frac, STRATEGY_PROFILES["active"].trim_max_cum) == (0.15, 0.40)
+
+
+def test_entry_gate_enum_and_typo_rejection(tmp_path: Path) -> None:
+    assert normalize_binding_gate("lot_rounding (vol_target)") is EntryGate.LOT_ROUNDING
+    assert normalize_binding_gate("lot_step (vol_target)") is EntryGate.LOT_STEP
+    assert normalize_binding_gate("gross_notional_3x_cap") is EntryGate.GROSS_NOTIONAL_CAP
+    assert normalize_binding_gate("entry_threshold |D|<0.06") is EntryGate.ENTRY_THRESHOLD
+    assert normalize_binding_gate("pilot_stage1_root_blocked") is EntryGate.PILOT_STAGE_CAP
+    assert normalize_binding_gate("pilot_max_contracts_per_root(1)") is EntryGate.PILOT_STAGE_CAP
+    assert normalize_binding_gate("sector_or_name_cap") is EntryGate.SECTOR_OR_NAME_CAP
+    assert normalize_binding_gate("hold_band") is EntryGate.HOLD_BAND
+    assert {g.value for g in EntryGate} == ENTRY_GATE_NAMES and "lot_rounding" in ENTRY_GATE_NAMES
+    with pytest.raises(ValueError):
+        normalize_binding_gate("lot_roundng")  # typo must not silently become a new gate
+
+    s = Settings(
+        db_path=tmp_path / "g.sqlite3", world_db_path=tmp_path / "g_w.sqlite3", feed="synthetic",
+        starting_equity=10_000.0, fractional=False, active_roots=("CL",), warmup_days=30, conflicts_enabled=False,
+    )  # fmt: skip
+    eng = Engine(s, Store(s.db_path), hub=Hub())
+    ts = datetime(2026, 6, 8, 16, 0, tzinfo=UTC)
+    try:
+        eng._record_gate_block(ts, "CL", EntryGate.LOT_ROUNDING, "ok")
+        eng._record_gate_block(ts, "CL", "min_trade_notional", "str values normalise too")
+        assert eng._entry_gate_blocks == {"lot_rounding": 1, "min_trade_notional": 1}
+        with pytest.raises(ValueError):
+            eng._record_gate_block(ts, "CL", "lot_roundng", "typo")
+        assert set(eng._entry_gate_blocks) <= ENTRY_GATE_NAMES  # nothing invented in the logs
+    finally:
+        eng.close()
+        eng.store.close()
+
+
+def test_concentration_cap_budget_does_not_starve_a_single_trade_on_the_3_root_pilot() -> None:
+    assert book_risk_budget_roots(8) == pytest.approx(8.0)
+    assert book_risk_budget_roots(len(PILOT_CONCENTRATED_ROOTS)) == pytest.approx(5.0)
+    assert book_risk_budget_roots(1) == pytest.approx(5.0)
+    eq, r = 250_000.0, 0.006
+    one_trade = eq * r  # one full per-trade stop-risk budget
+    sector_of = {k: s.sector for k, s in SPECS.items()}
+    fixed = concentration_cap(
+        one_trade, root="CL", sector_of=sector_of, root_risk={}, risk_budget=eq * r * book_risk_budget_roots(3)
+    )
+    assert fixed == pytest.approx(one_trade)  # 20% x 5 trades = exactly one full trade
+    old = concentration_cap(one_trade, root="CL", sector_of=sector_of, root_risk={}, risk_budget=eq * r * 2.0)
+    assert old == pytest.approx(0.4 * one_trade)  # the previous max(n_eff~2, 1) anchor clipped it to 0.4x
+
+
+def test_store_audit_chain_is_thread_safe(tmp_path: Path) -> None:
+    store = Store(tmp_path / "audit.sqlite3")
+    store.start_run({"t": "audit"})
+    errors: list[BaseException] = []
+
+    def worker(tag: int) -> None:
+        try:
+            for i in range(40):
+                store.append_audit(ts=f"2026-06-08T16:00:{i:02d}+00:00", kind="t", payload={"tag": tag, "i": i})
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    ok, n, msg = store.verify_audit_chain()
+    assert ok and n == 240, (ok, n, msg)
+    store.close()

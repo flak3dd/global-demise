@@ -71,6 +71,16 @@ SECTOR_CAP_FRAC: float = 0.40  # any one sector <= 40% of total book risk
 NAME_CAP_FRAC: float = 0.20  # any single commodity <= 20% of total book risk
 
 
+def book_risk_budget_roots(n_active_roots: int, name_cap_frac: float = NAME_CAP_FRAC) -> float:
+    """Number of per-trade risk budgets that make up the book risk budget used by :func:`concentration_cap`.
+
+    ``max(active roots, 1 / name_cap_frac)``: the full 8-root book uses 8; a concentrated subset such as the
+    3-root CL/GC/HG pilot uses 5, so the 20% single-name cap equals exactly one full per-trade stop-risk budget
+    instead of being clipped below it (the earlier ``max(n_eff, 1)`` anchor gave 0.4x on the pilot).
+    """
+    return max(float(n_active_roots), 1.0 / name_cap_frac)
+
+
 def concentration_cap(
     proposed_risk: float,
     *,

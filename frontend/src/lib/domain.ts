@@ -5,7 +5,6 @@ import type {
   EventLevel,
   PanicKindName,
   RegimeName,
-  SectorName,
 } from "../api/types";
 
 /** Canonical CME/CBOT 8-commodity universe order (Spec v3.2 §2.1). */
@@ -38,12 +37,6 @@ export const REGIME_BLURB: Record<RegimeName, string> = {
   anxiety: "Volatility or option skew is elevated — position size scaled down (Anxiety regime).",
   panic: "Sharp market stress — new entries restricted unless rebound rules confirm.",
   euphoria: "Crowded positioning and stretched price — open longs trimmed in 10% steps.",
-};
-
-export const SECTOR_LABEL: Record<SectorName, string> = {
-  energy: "Energy",
-  metals: "Metals",
-  grains: "Grains",
 };
 
 export type Tone = "ok" | "warn" | "bad" | "neutral";
@@ -107,7 +100,6 @@ export const LEVELS: readonly EventLevel[] = ["info", "warn", "error", "trade"];
 export const POS = "#2dd4bf";
 export const NEG = "#fb7185";
 export const INFO = "#60a5fa";
-export const GEO = "#f97316";
 
 /**
  * Synthetic replay speed presets.
@@ -119,13 +111,6 @@ export const SPEED_PRESETS: readonly { label: string; intervalS: number; tip: st
   { label: "20×", intervalS: 0.15, tip: "20× pace (0.15s per 5m bar)" },
   { label: "60×", intervalS: 0.05, tip: "60× max pace (0.05s per 5m bar)" },
 ];
-
-/** Default confirmation minutes for pending hysteresis transitions (Spec v3.2 §4). */
-export function dwellMinutes(from: RegimeName, to: RegimeName): number {
-  if (to === "panic") return 0;
-  if (from === "panic") return 60;
-  return 30;
-}
 
 /** Decimal places appropriate for a contract's minimum tick increment. */
 export function priceDigitsForTick(tick: number | undefined): number {

@@ -464,16 +464,6 @@ def held_contract(
     return cycle_contracts(spec, d, count=1, buffer_bdays=buffer_bdays, hol=hol)[0]
 
 
-def second_listed_contract(
-    spec: ContractSpec,
-    d: date,
-    buffer_bdays: int = 5,
-    hol: frozenset[date] = frozenset(),
-) -> tuple[int, int]:
-    """Second listed contract in ``spec``'s roll cycle (used by H1 per spec §5)."""
-    return cycle_contracts(spec, d, count=2, buffer_bdays=buffer_bdays, hol=hol)[1]
-
-
 def contract_code(spec: ContractSpec, y: int, m: int) -> str:
     return f"{spec.root}{MONTH_CODES[m - 1]}{y % 100:02d}"
 

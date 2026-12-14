@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from macrosentiment.config import STRATEGY_PROFILES, StrategyProfile
+from macrosentiment.config import DEFAULT_FEAR_KAPPA, STRATEGY_PROFILES, StrategyProfile
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityFeatures
 from macrosentiment.core.risk import REGIME_MULTIPLIER
@@ -470,7 +470,9 @@ class DirectionModelSpec(_StrictModel):
 
 
 class FearSizingSpec(_StrictModel):
-    fear_kappa: float = Field(default=0.50, ge=HARD_BOUNDS["fear_kappa"][0], le=HARD_BOUNDS["fear_kappa"][1])
+    fear_kappa: float = Field(
+        default=DEFAULT_FEAR_KAPPA, ge=HARD_BOUNDS["fear_kappa"][0], le=HARD_BOUNDS["fear_kappa"][1]
+    )
     fear_floor: float = Field(default=0.35, ge=HARD_BOUNDS["fear_floor"][0], le=HARD_BOUNDS["fear_floor"][1])
     regime_mult: dict[str, float] = Field(
         default_factory=lambda: {r.value: float(v) for r, v in REGIME_MULTIPLIER.items()}

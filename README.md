@@ -1,6 +1,6 @@
 # MacroSentiment α — Commodities Edition (v3.2)
 
-Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-12**).
+Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-14**).
 
 - **Backend (`backend/`):** Python 3.11 + FastAPI + SQLite WAL deterministic multi-commodity engine streaming all 8 CME/CBOT futures curves, causal `F`/`G` sentiment channels, per-commodity regimes (`θ_c`), futures margin, contract rolls, and 6 simultaneous ablation ledgers over `/ws`.
 - **Frontend (`frontend/`):** React 19 + TypeScript + TradingView Lightweight Charts **Multi-Commodity Seismograph Console**.
@@ -71,7 +71,7 @@ apply. Whole-lot helpers are off (`min_lot_frac` "hold 1 micro" rule and `hold_f
 rebalance band stays relative (`band × |target|`, floor = 1 lot step) and fills under
 `MSA_MIN_TRADE_NOTIONAL` are skipped (exits/flips to flat always go through, and **risk-reducing trims are exempt**
 — refusing a de-risking fill to save commission inverts the intent of the threshold). Commission is the per-contract
-fee (\$0.85 micro / \$2.25 full) × |qty|, with a `MSA_MIN_COMMISSION` floor per fill. Overlay trims cut 10% of the
+fee (\$0.85 micro / \$2.25 full) × |qty|, with a `MSA_MIN_COMMISSION` floor per fill. Overlay trims cut the active profile's trim step (8% under `balanced`) of the
 position in lot steps; rolls carry the fractional quantity. The `profile_active` / `profile_patient` shadows size
 in lot steps too; `fractional_shadow` is kept but now largely duplicates the live book.
 
@@ -161,7 +161,7 @@ flowchart LR
 Every run maintains **6 simultaneous books** on identical prices and slippage:
 1. `full_v32` — Full v3.2 system (`H5+H6` direction book + `M_fear` + `apply_timing` + overlays/tacticals + circuit breaker).
 2. `no_fear_twin` — `H5+H6` direction book with `M_fear = 1`, `w_iv = 0`, and no `apply_timing`.
-3. `no_trim_twin` — Full fear sizing & timing, with `10%` `H2a`/`H2a-S`/`H4a` overlay trims disabled.
+3. `no_trim_twin` — Full fear sizing & timing, with the profile's `H2a`/`H2a-S`/`H4a` overlay trims (8% step / 25% cap under `balanced`) disabled.
 4. `passive_roll` — Equal-risk passive long futures roll benchmark.
 5. `tbill_cash` — Risk-free collateral T-bill yield hurdle.
 6. `fractional_shadow` — Un-floored fractional contracts isolating pure signal alpha from \$250k whole-lot rounding.
@@ -198,12 +198,12 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 | `MSA_WORLD_DB_PATH` | `data/world_intel.sqlite3` | CFR cache/snapshots + outlook forecast log |
 | `MSA_STARTING_EQUITY` | `250000` | Single-source-of-truth §11.1 whole-lot pilot equity (USD); set `10000` for small-account fractional paper research |
 | `MSA_PILOT_CONCENTRATED` | `0` | `1` concentrates active execution on `CL,GC,HG` (whole-lot pilot) with `NG,SI,ZC,ZS,ZW` watch-only |
-| `MSA_PRE_EVENT_TRIM` | `1` | Trim existing open gap exposure before Tier-A releases (EIA, WASDE, OPEC+, FOMC, NFP); required before live capital |
-| `MSA_FEAR_KAPPA` / `MSA_FEAR_FLOOR` | `0.50` / `0.35` | `M_fear` hyperbolic scale & floor (calibrate OOS via `--calibrate-fear` with CVaR tail-risk gate) |
+| `MSA_PRE_EVENT_TRIM` | `1` | Trim existing open gap exposure before Tier-A releases (EIA, WASDE, OPEC+, FOMC, and NFP for GC/SI only; NFP is Tier B, sizing-only, for other roots); required before live capital |
+| `MSA_FEAR_KAPPA` / `MSA_FEAR_FLOOR` | `0.50` / `0.35` | `M_fear` hyperbolic scale & floor; kappa 0.50 re-confirmed 2026-12-14 on the post-fix composite tail-risk + walk-forward-Sharpe criterion (`--calibrate-fear`, CVaR95 non-worsening gate; STRATEGY.md §13.2) |
 | `MSA_ACTIVE_ROOTS` | all 8 (`CL,GC,NG,SI,HG,ZC,ZS,ZW`) | Comma-separated active execution roots (`MCL` + `MGC` … when `MSA_PREFER_MICRO=true`) |
 | `MSA_FRACTIONAL` | `1` (`make`/live; `Settings()` default off) | Fractional-contract paper mode — see below. `0` = whole lots, as before |
 | `MSA_LOT_STEP` | `0.001` | Fractional quantity step (exec contracts) |
-| `MSA_MIN_TRADE_NOTIONAL` | `100` | Fractional mode: skip opens/resizes smaller than this (USD notional); exits always fill |
+| `MSA_MIN_TRADE_NOTIONAL` | `300` | Fractional mode: skip routine opens/resizes smaller than this (USD notional); exits, trims and breaker/margin de-risking always fill. $300 adopted 2026-12-14 (see STRATEGY.md §13.1) |
 | `MSA_MIN_COMMISSION` | `0.10` | Fractional mode: per-fill commission floor (USD); otherwise per-contract fee × \|qty\| |
 | `MSA_SELECTED_ROOT` | `CL` | Default focused commodity in the console |
 | `MSA_PREFER_MICRO` | `true` | Execute via `MCL`/`MGC`/`SIL`/`MHG` micro contracts where available |
