@@ -39,9 +39,11 @@ DEFAULT_FEAR_FLOOR: float = 0.35
 #   At $10k fractional ($300): CME k=0.50 +1.13% vs T-bills (ExSh +0.148) vs k=0.35 -0.52%; CFD +0.09% vs -0.17%.
 #   (An earlier pre-fix table had ranked k=0.35 ahead on composite loss; that ordering did not survive the fix.)
 # Minimum notional for routine fractional resizes/opens (USD), adopted 2026-12-14. On the cached 5y OOS archive at
-#   $10k: CME $100 -> $300 = -4.83% -> +0.42% vs T-bills, ExSh -0.625 -> +0.070, fills 1,635 -> 584;
-#   CFD $100 -> $300 = -1.78% -> +0.10%, ExSh -0.315 -> +0.026, fills 592 -> 255. Exits and risk-reducing
-#   trims are exempt, so the threshold never blocks de-risking.
+#   $10k (post-follow-up kappa=0.50 & fixed concentration_cap budget, STRATEGY.md §11.2):
+#     CME $100 -> $300 = -3.86% -> +1.13% vs T-bills, ExSh -0.434 -> +0.148, fills 1,703 -> 632;
+#     CFD $100 -> $300 = -1.55% -> +0.09% vs T-bills, ExSh -0.244 -> +0.021, fills 599 -> 270.
+#   (Pre-follow-up archive run before concentration_cap fix: CME -4.83% -> +0.42%, 1,635 -> 584; CFD -1.78% -> +0.10%, 592 -> 255.)
+#   Exits and risk-reducing trims are exempt, so the threshold never blocks de-risking.
 DEFAULT_MIN_TRADE_NOTIONAL: float = 300.0
 # Research-only / deprecated profiles blocked from live capital (Active: -7.69% vs T-bills, Sharpe -0.50, 3,424 fills)
 RESEARCH_ONLY_PROFILES: frozenset[str] = frozenset({"active"})

@@ -195,22 +195,47 @@ def test_oos_gate_evaluation_and_live_enforcement(tmp_path: Path):
         h3_excess_sharpe=0.0,
         h3_excess_return_pct=0.0,
         h3_trades=0,
+        signal_suite_passed=True,
     )
     assert rep_h56_only.approved_for_live is True
     assert rep_h56_only.components["H5+H6"].passed is True
     assert rep_h56_only.components["H3"].passed is False
 
-    # Save & reload roundtrip
+    # Save & reload roundtrip (save() populates signature_mode/integrity_sha256)
     gate_file = tmp_path / "oos_gate.json"
-    rep_h56_only.save(gate_file)
+    saved_rep = rep_h56_only.save(gate_file)
     reloaded = OOSGateReport.load(gate_file)
-    assert reloaded == rep_h56_only
+    assert reloaded == saved_rep
 
     # Live check passes for H5+H6 alone, blocks when H3 is enabled
     ok_56, blockers_56 = check_live_trading_allowed(reloaded, enabled_hypotheses={"H5", "H6"})
     assert ok_56 is True and blockers_56 == []
     ok_h3, blockers_h3 = check_live_trading_allowed(reloaded, enabled_hypotheses={"H5", "H6", "H3"})
     assert ok_h3 is False and any("H3" in b for b in blockers_h3)
+
+    # 1b. signal_suite_passed=None must block approval and live trading
+    rep_no_suite = evaluate_oos_gate(
+        dataset="cme_5y",
+        oos_window="2023-01-01 -> 2026-12-01",
+        oos_days=500,
+        strategy_profile="balanced",
+        anxiety_mult=0.90,
+        portfolio_excess_sharpe=0.72,
+        portfolio_return_pct=28.0,
+        tbill_return_pct=12.0,
+        fear_ablation_pct=3.5,
+        max_dd_pct=-6.4,
+        h56_excess_sharpe=0.75,
+        h56_excess_return_pct=15.0,
+        h56_trades=95,
+        h3_excess_sharpe=0.0,
+        h3_excess_return_pct=0.0,
+        h3_trades=0,
+        signal_suite_passed=None,
+    )
+    assert rep_no_suite.approved_for_live is False
+    ok_ns, blockers_ns = check_live_trading_allowed(rep_no_suite, enabled_hypotheses={"H5", "H6"})
+    assert ok_ns is False and any("signal_suite_passed=None" in b for b in blockers_ns)
 
     # 2. Failing H5+H6 blocks live trading completely
     rep_fail = evaluate_oos_gate(
@@ -295,6 +320,7 @@ def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
         h3_excess_sharpe=0.0,
         h3_excess_return_pct=0.0,
         h3_trades=0,
+        signal_suite_passed=True,
     )
     pass_h56.save(missing_gate)
     live_eng.start()
@@ -320,10 +346,91 @@ def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
         h3_excess_sharpe=0.45,
         h3_excess_return_pct=4.5,
         h3_trades=22,
+        signal_suite_passed=True,
     )
     pass_both.save(missing_gate)
     live_eng.set_hypothesis("H3", True)
     assert live_eng.hypotheses["H3"].enabled is True
+
+
+def test_oos_gate_tamper_hmac_and_live_account_bypass_prevention(tmp_path: Path):
+    from dataclasses import replace as dc_replace
+
+    gate_file = tmp_path / "oos_gate.json"
+    rep = evaluate_oos_gate(
+        dataset="cme_5y",
+        oos_window="2022 -> 2026",
+        oos_days=600,
+        strategy_profile="balanced",
+        anxiety_mult=0.90,
+        portfolio_excess_sharpe=0.80,
+        portfolio_return_pct=31.0,
+        tbill_return_pct=12.0,
+        fear_ablation_pct=2.5,
+        max_dd_pct=-5.5,
+        h56_excess_sharpe=0.68,
+        h56_excess_return_pct=13.0,
+        h56_trades=120,
+        h3_excess_sharpe=0.0,
+        h3_excess_return_pct=0.0,
+        h3_trades=0,
+        signal_suite_passed=True,
+    )
+    key = b"test-secret-signing-key"
+    signed = rep.save(gate_file, signing_key=key)
+
+    # Valid HMAC passes
+    ok_signed, reasons_signed = check_live_trading_allowed(
+        signed, enabled_hypotheses={"H5", "H6"}, signing_key=key, require_hmac=True
+    )
+    assert ok_signed is True and reasons_signed == []
+
+    # Tampering with a metric invalidates integrity_sha256 & HMAC
+    tampered = dc_replace(signed, portfolio_excess_sharpe=9.99)
+    ok_tampered, reasons_tampered = check_live_trading_allowed(
+        tampered, enabled_hypotheses={"H5", "H6"}, signing_key=key, require_hmac=True
+    )
+    assert ok_tampered is False and any("integrity_sha256" in r for r in reasons_tampered)
+
+    # Missing HMAC when signing key is active is blocked
+    unsigned = rep.save(gate_file, signing_key=None)
+    ok_unsigned, reasons_unsigned = check_live_trading_allowed(
+        unsigned, enabled_hypotheses={"H5", "H6"}, signing_key=key, require_hmac=True
+    )
+    assert ok_unsigned is False and any("HMAC-SHA256" in r for r in reasons_unsigned)
+
+    # MSA_REQUIRE_OOS_GATE=0 (require_oos_gate_for_live=False) is ONLY allowed on IBKR paper accounts (DU*/DF*)
+    missing_gate = tmp_path / "missing.json"
+    ibkr_paper_settings = Settings(
+        db_path=tmp_path / "ibkr_paper.sqlite3",
+        feed="synthetic",
+        active_roots=("CL",),
+        warmup_days=10,
+        autostart=False,
+        execution_adapter="ibkr",
+        broker_account_id="DU1234567",
+        require_oos_gate_for_live=False,
+        oos_gate_path=missing_gate,
+    )
+    paper_ibkr_eng = Engine(ibkr_paper_settings, Store(ibkr_paper_settings.db_path), hub=Hub())
+    paper_ibkr_eng.start()
+    assert paper_ibkr_eng.status == "running"
+
+    # Reusing MSA_REQUIRE_OOS_GATE=0 on a live U* account MUST still enforce the OOS gate!
+    ibkr_live_settings = Settings(
+        db_path=tmp_path / "ibkr_live.sqlite3",
+        feed="synthetic",
+        active_roots=("CL",),
+        warmup_days=10,
+        autostart=False,
+        execution_adapter="ibkr",
+        broker_account_id="U1234567",
+        require_oos_gate_for_live=False,
+        oos_gate_path=missing_gate,
+    )
+    live_ibkr_eng = Engine(ibkr_live_settings, Store(ibkr_live_settings.db_path), hub=Hub())
+    with pytest.raises(EngineError, match="OOS excess-Sharpe gate"):
+        live_ibkr_eng.start()
 
 
 def test_stitched_backtest_runner_smoke():

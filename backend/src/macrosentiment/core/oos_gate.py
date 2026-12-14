@@ -8,10 +8,14 @@ surfaces the gate verdict read-only in ``StateSnapshot.engine.oos_gate`` and ``G
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
-from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+import os
+import re
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +25,31 @@ DEFAULT_MIN_OOS_DAYS = 252
 DEFAULT_MIN_H3_TRADES = 10
 DEFAULT_MIN_EXCESS_SHARPE = 0.0
 MIN_CARRY_COVERAGE_PCT = 80.0
+DEFAULT_MAX_GATE_AGE_DAYS = 90
+_IBKR_PAPER_ACCT_RE = re.compile(r"^(DU|DF)[0-9A-Z]{5,12}$")
+
+
+def is_ibkr_paper_account(account_id: str) -> bool:
+    """True when ``account_id`` matches Interactive Brokers paper-account prefixes (``DU*`` / ``DF*``)."""
+    return bool(_IBKR_PAPER_ACCT_RE.fullmatch((account_id or "").strip().upper()))
+
+
+def resolve_oos_gate_signing_key() -> bytes | None:
+    """Resolve optional HMAC-SHA256 signing key for ``oos_gate.json`` from file or env."""
+    for file_env in ("MSA_OOS_GATE_SIGNING_KEY_FILE", "MSA_BURNIN_SIGNING_KEY_FILE"):
+        p = (os.environ.get(file_env) or "").strip()
+        if p:
+            try:
+                raw = Path(p).expanduser().read_text(encoding="utf-8").strip()
+                if raw:
+                    return raw.encode("utf-8")
+            except OSError:
+                pass
+    for val_env in ("MSA_OOS_GATE_SIGNING_KEY", "MSA_BURNIN_SIGNING_KEY"):
+        raw = (os.environ.get(val_env) or "").strip()
+        if raw:
+            return raw.encode("utf-8")
+    return None
 
 
 @dataclass(frozen=True)
@@ -75,8 +104,13 @@ class OOSGateReport:
     pooled_psr: float | None = None
     active_roots_traded: int | None = None
     lomo_drop_top1_exsh: float | None = None
+    code_commit: str | None = None
+    config_hash: str | None = None
+    integrity_sha256: str | None = None
+    hmac_sha256: str | None = None
+    signature_mode: str | None = None
 
-    def as_dict(self) -> dict[str, Any]:
+    def _canonical_payload_dict(self) -> dict[str, Any]:
         return {
             "generated_at": self.generated_at,
             "dataset": self.dataset,
@@ -99,10 +133,56 @@ class OOSGateReport:
             "pooled_psr": self.pooled_psr,
             "active_roots_traded": self.active_roots_traded,
             "lomo_drop_top1_exsh": self.lomo_drop_top1_exsh,
+            "code_commit": self.code_commit,
+            "config_hash": self.config_hash,
             "components": {k: v.as_dict() for k, v in self.components.items()},
             "approved_for_live": self.approved_for_live,
             "blockers": list(self.blockers),
         }
+
+    def canonical_bytes(self) -> bytes:
+        return json.dumps(self._canonical_payload_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def compute_integrity_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_bytes()).hexdigest()
+
+    def verify_integrity(
+        self,
+        *,
+        signing_key: bytes | None = None,
+        require_hmac: bool = False,
+        max_age_days: int = DEFAULT_MAX_GATE_AGE_DAYS,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """Verify canonical SHA-256 digest, optional HMAC-SHA256 signature, and freshness."""
+        issues: list[str] = []
+        expected_digest = self.compute_integrity_sha256()
+        if not self.integrity_sha256 or not hmac.compare_digest(self.integrity_sha256, expected_digest):
+            issues.append("OOS gate artifact failed integrity_sha256 verification (missing or tampered)")
+        if signing_key is not None:
+            expected_hmac = hmac.new(signing_key, self.canonical_bytes(), hashlib.sha256).hexdigest()
+            if not self.hmac_sha256 or not hmac.compare_digest(self.hmac_sha256, expected_hmac):
+                issues.append("OOS gate artifact failed HMAC-SHA256 signature verification")
+        elif require_hmac:
+            issues.append("OOS gate artifact requires HMAC-SHA256 signature, but no signing key is configured")
+        if max_age_days > 0:
+            try:
+                ts = datetime.fromisoformat(self.generated_at.replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=UTC)
+                ref_now = now or datetime.now(UTC)
+                if (ref_now - ts) > timedelta(days=max_age_days):
+                    issues.append(f"OOS gate artifact expired (older than {max_age_days} days)")
+            except (ValueError, TypeError):
+                issues.append("OOS gate artifact has invalid generated_at timestamp")
+        return issues
+
+    def as_dict(self) -> dict[str, Any]:
+        d = self._canonical_payload_dict()
+        d["integrity_sha256"] = self.integrity_sha256
+        d["hmac_sha256"] = self.hmac_sha256
+        d["signature_mode"] = self.signature_mode
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> OOSGateReport:
@@ -148,13 +228,28 @@ class OOSGateReport:
             lomo_drop_top1_exsh=(
                 float(data["lomo_drop_top1_exsh"]) if data.get("lomo_drop_top1_exsh") is not None else None
             ),
+            code_commit=(str(data["code_commit"]) if data.get("code_commit") is not None else None),
+            config_hash=(str(data["config_hash"]) if data.get("config_hash") is not None else None),
+            integrity_sha256=(str(data["integrity_sha256"]) if data.get("integrity_sha256") is not None else None),
+            hmac_sha256=(str(data["hmac_sha256"]) if data.get("hmac_sha256") is not None else None),
+            signature_mode=(str(data["signature_mode"]) if data.get("signature_mode") is not None else None),
         )
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, *, signing_key: bytes | None = None) -> OOSGateReport:
+        key = signing_key if signing_key is not None else resolve_oos_gate_signing_key()
+        digest = self.compute_integrity_sha256()
+        sig = hmac.new(key, self.canonical_bytes(), hashlib.sha256).hexdigest() if key else None
+        signed = replace(
+            self,
+            integrity_sha256=digest,
+            hmac_sha256=sig,
+            signature_mode="hmac_sha256" if sig else "digest_only_unsigned",
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.as_dict(), indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps(signed.as_dict(), indent=2) + "\n", encoding="utf-8")
         tmp.replace(path)
+        return signed
 
     @classmethod
     def load(cls, path: Path) -> OOSGateReport | None:
@@ -198,6 +293,8 @@ def evaluate_oos_gate(
     pooled_psr: float | None = None,
     active_roots_traded: int | None = None,
     lomo_drop_top1_exsh: float | None = None,
+    code_commit: str | None = None,
+    config_hash: str | None = None,
 ) -> OOSGateReport:
     """Build an auditable OOS gate verdict for the direction book and ``H3`` against T-bill cash."""
     vs_tbill = round(portfolio_return_pct - tbill_return_pct, 2)
@@ -296,7 +393,10 @@ def evaluate_oos_gate(
     if signal_suite_passed is False:
         blockers.append("Frozen 13-check Signal/LOMO validation suite did not pass")
         approved = False
-    return OOSGateReport(
+    elif signal_suite_passed is not True:
+        blockers.append("Frozen 13-check Signal/LOMO validation suite has not been run (signal_suite_passed=None)")
+        approved = False
+    rep = OOSGateReport(
         generated_at=datetime.now(UTC).isoformat(),
         dataset=dataset,
         oos_window=oos_window,
@@ -323,7 +423,10 @@ def evaluate_oos_gate(
         pooled_psr=(round(float(pooled_psr), 4) if pooled_psr is not None else None),
         active_roots_traded=active_roots_traded,
         lomo_drop_top1_exsh=(round(float(lomo_drop_top1_exsh), 4) if lomo_drop_top1_exsh is not None else None),
+        code_commit=code_commit,
+        config_hash=config_hash,
     )
+    return replace(rep, integrity_sha256=rep.compute_integrity_sha256(), signature_mode="digest_only_unsigned")
 
 
 def check_live_trading_allowed(
@@ -333,6 +436,9 @@ def check_live_trading_allowed(
     gate_path: Path | None = None,
     strategy_profile: str | None = None,
     pre_event_trim_enabled: bool = True,
+    signing_key: bytes | None = None,
+    require_hmac: bool = False,
+    max_age_days: int = DEFAULT_MAX_GATE_AGE_DAYS,
 ) -> tuple[bool, list[str]]:
     """Verify whether live capital execution is allowed for the currently enabled hypotheses."""
     if report is None:
@@ -343,6 +449,18 @@ def check_live_trading_allowed(
         ]
 
     reasons: list[str] = list(report.blockers)
+    key = signing_key if signing_key is not None else resolve_oos_gate_signing_key()
+    for issue in report.verify_integrity(signing_key=key, require_hmac=require_hmac, max_age_days=max_age_days):
+        if issue not in reasons:
+            reasons.append(issue)
+    if report.signal_suite_passed is False:
+        msg = "Frozen 13-check Signal/LOMO validation suite did not pass"
+        if msg not in reasons:
+            reasons.append(msg)
+    elif report.signal_suite_passed is not True:
+        msg = "Frozen 13-check Signal/LOMO validation suite has not been run (signal_suite_passed=None)"
+        if msg not in reasons:
+            reasons.append(msg)
     if strategy_profile and strategy_profile.lower() in RESEARCH_ONLY_PROFILES:
         msg = (
             f"Profile '{strategy_profile}' is research-only (negative OOS Sharpe / excessive churn) "

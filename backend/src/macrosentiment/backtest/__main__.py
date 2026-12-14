@@ -125,6 +125,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Run doubled (2x) roll-cost shock + 2020-style repeated negative-price bar stress suite",
     )
     ap.add_argument("--roll-cost-mult", type=float, default=1.0, help="Roll-cost multiplier (default: 1.0)")
+    ap.add_argument(
+        "--next-open",
+        action="store_true",
+        help="Sensitivity mode: charge close->next_open overnight gap on non-roll fills instead of same-close fills",
+    )
     ap.add_argument("--sentinel-db", type=Path, default=_REPO_ROOT / "data" / "sentinel.sqlite3", help="Sentinel DB")
     ap.add_argument("--write-gate", action="store_true", help="Write OOS promotion gate verdict to data/oos_gate.json")
     ap.add_argument("--gate-path", type=Path, default=_REPO_ROOT / "data" / "oos_gate.json", help="OOS gate JSON path")
@@ -200,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{args.profile}"
             + (" [CL/GC/HG]" if args.pilot_roots else "")
             + (" [H6-only]" if args.disable_h5 else "")
+            + (" [next-open]" if args.next_open else "")
             + (f" [anx={anx:.2f}]" if anx else "")
         )
         cfg = BacktestConfig(
@@ -217,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             roll_cost_mult=args.roll_cost_mult,
             min_trade_notional=args.min_trade_notional,
             pre_event_trim_enabled=not args.no_pre_event_trim,
+            next_open_fills=args.next_open,
         )
         res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
         results.append(res)
@@ -253,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         roll_cost_mult=args.roll_cost_mult,
         min_trade_notional=args.min_trade_notional,
         pre_event_trim_enabled=not args.no_pre_event_trim,
+        next_open_fills=args.next_open,
     )
 
     wf_result = None

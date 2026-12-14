@@ -120,7 +120,7 @@ from macrosentiment.core.features import (
     validate_commodity_bar,
 )
 from macrosentiment.core.gates import EntryGate, normalize_binding_gate
-from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed
+from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed, is_ibkr_paper_account
 from macrosentiment.core.ops_resilience import (
     ClockSyncStatus,
     audit_runtime_security,
@@ -3578,13 +3578,30 @@ class Engine:
         self.oos_gate = OOSGateReport.load(self.settings.oos_gate_path)
         return self.oos_gate
 
+    def _is_paper_broker_account(self) -> bool:
+        """True only for the simulated ``paper`` adapter or an IBKR paper account (``DU*`` / ``DF*``)."""
+        adapter = self.settings.execution_adapter.strip().lower()
+        if adapter == "paper":
+            return True
+        if adapter == "ibkr":
+            return is_ibkr_paper_account(self.settings.broker_account_id)
+        return False
+
+    def _oos_gate_enforced(self) -> bool:
+        """OOS gate is always enforced on non-paper live accounts, even if MSA_REQUIRE_OOS_GATE=0."""
+        if not self._is_live_execution():
+            return False
+        if self.settings.require_oos_gate_for_live:
+            return True
+        return not self._is_paper_broker_account()
+
     def _check_live_oos_gate(self, extra_hyp: str | None = None) -> tuple[bool, list[str]]:
         if not self._is_live_execution():
             return True, []
         if self.compiled_strategy is not None and self.compiled_strategy.manifest.research_only:
             mid = self.compiled_strategy.manifest.id
             return False, [f"Strategy manifest '{mid}' is research-only: no live capital"]
-        if not self.settings.require_oos_gate_for_live:
+        if not self._oos_gate_enforced():
             return True, []
         report = self._reload_oos_gate()
         enabled = {hid for hid, h in self.hypotheses.items() if h.enabled}
@@ -3615,7 +3632,8 @@ class Engine:
             pre_event_trim_enabled=self.settings.pre_event_trim_enabled,
         )
         return {
-            "enforced": self._is_live_execution() and self.settings.require_oos_gate_for_live,
+            "enforced": self._oos_gate_enforced(),
+            "paper_broker_account": self._is_paper_broker_account(),
             "execution_adapter": self.settings.execution_adapter,
             "gate_path": str(self.settings.oos_gate_path),
             "present": report is not None,

@@ -83,6 +83,7 @@ class BacktestConfig:
     fear_floor: float = DEFAULT_FEAR_FLOOR
     min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL
     pre_event_trim_enabled: bool = True
+    next_open_fills: bool = False  # sensitivity mode: charge close->next_open gap on non-roll fills
 
 
 @dataclass
@@ -585,7 +586,7 @@ def _run_window(
             nonzero_targets_during_negative = 0
             all_outputs_finite = True
 
-            for d_key in sorted_days:
+            for day_idx, d_key in enumerate(sorted_days):
                 day_slice = {r: [b] for r, b in oos_by_day[d_key].items()}
                 neg_roots_today = [r for r, bl in day_slice.items() if bl[0].close <= 0.0]
                 negative_bars_processed += len(neg_roots_today)
@@ -633,8 +634,30 @@ def _run_window(
                     daily_eq.append((eng.market_time, eq))
                 no_fear_eq_vals.append(eng.ledgers.no_fear.cash)
 
+                next_day_bars = (
+                    oos_by_day[sorted_days[day_idx + 1]]
+                    if (cfg.next_open_fills and day_idx + 1 < len(sorted_days))
+                    else None
+                )
                 for fl in eng.broker.fills[fills_seen:]:
                     net_f = fl.realized_pnl  # already net of commission (FuturesPaperBroker)
+                    if next_day_bars is not None and fl.hypothesis != "ROLL":
+                        cur_b = oos_by_day[d_key].get(fl.root)
+                        nxt_b = next_day_bars.get(fl.root)
+                        if (
+                            cur_b is not None
+                            and nxt_b is not None
+                            and math.isfinite(nxt_b.open)
+                            and nxt_b.open > 0.0
+                            and cur_b.close > 0.0
+                        ):
+                            gap_pnl = (
+                                -fl.qty
+                                * (nxt_b.open - cur_b.close)
+                                * SPECS[fl.root].exec_point_value(eng.settings.prefer_micro)
+                            )
+                            eng.broker.cash += gap_pnl
+                            net_f += gap_pnl
                     if fl.sleeve == "direction" or fl.hypothesis in ("H5+H6", "H5", "H6"):
                         cum_realized_by_sleeve["H5+H6"] += net_f
                     elif fl.hypothesis == "H3" or fl.hypothesis.startswith("RULE:"):
@@ -642,6 +665,11 @@ def _run_window(
                     else:
                         cum_realized_by_sleeve["other"] += net_f
                 fills_seen = len(eng.broker.fills)
+
+                if cfg.next_open_fills:
+                    eq = eng.broker.equity()
+                    if daily_eq and math.isfinite(eq):
+                        daily_eq[-1] = (daily_eq[-1][0], eq)
 
                 unrl_h56 = sum(
                     p.unrealized_pnl
