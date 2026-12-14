@@ -33,6 +33,7 @@ from macrosentiment.core.oos_gate import OOSGateReport, evaluate_oos_gate
 from macrosentiment.core.regime import Regime, RegimeMachine, RegimeParams, quantile_remap_params
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.sentiment_gate import evaluate_sentiment
+from macrosentiment.core.strategy_spec import CompiledStrategy
 from macrosentiment.data.commodities_feed import UniverseWarmupBundle
 from macrosentiment.engine import Engine, Hub
 from macrosentiment.sentinel.challenger import _params as _sentinel_params
@@ -62,6 +63,7 @@ class BacktestConfig:
     edge_cost_gate_enabled: bool = True  # matches live Settings.from_env()
     roll_cost_mult: float = 1.0  # stress-test multiplier on calendar-roll spread & commission (1.0 = normal)
     auto_reset_breaker_days: int | None = None  # None = strict (no manual reset during OOS)
+    compiled_strategy: CompiledStrategy | None = None  # optional declarative StrategyManifest runner
 
 
 @dataclass
@@ -402,7 +404,7 @@ def _run_window(
                 require_oos_gate_for_live=False,
             )
             store = Store(settings.db_path)
-            eng = Engine(settings, store, hub=Hub())
+            eng = Engine(settings, store, hub=Hub(), compiled_strategy=cfg.compiled_strategy)
             eng.broker.roll_cost_mult = max(0.0, float(cfg.roll_cost_mult))
             eng._world_step = lambda: None  # type: ignore[method-assign]
             eng._sentiment_report = lambda slot: (  # type: ignore[method-assign]
@@ -579,7 +581,7 @@ def _run_window(
                     net_f = fl.realized_pnl - fl.commission
                     if fl.sleeve == "direction" or fl.hypothesis in ("H5+H6", "H5", "H6"):
                         cum_realized_by_sleeve["H5+H6"] += net_f
-                    elif fl.hypothesis == "H3":
+                    elif fl.hypothesis == "H3" or fl.hypothesis.startswith("RULE:"):
                         cum_realized_by_sleeve["H3"] += net_f
                     else:
                         cum_realized_by_sleeve["other"] += net_f
@@ -590,7 +592,11 @@ def _run_window(
                     for p in eng.broker.positions.values()
                     if p.sleeve == "direction" or p.hypothesis in ("H5+H6", "H5", "H6")
                 )
-                unrl_h3 = sum(p.unrealized_pnl for p in eng.broker.positions.values() if p.hypothesis == "H3")
+                unrl_h3 = sum(
+                    p.unrealized_pnl
+                    for p in eng.broker.positions.values()
+                    if p.hypothesis == "H3" or p.hypothesis.startswith("RULE:")
+                )
                 cur_h56_cum = cum_realized_by_sleeve["H5+H6"] + unrl_h56
                 cur_h3_cum = cum_realized_by_sleeve["H3"] + unrl_h3
                 denom = max(prev_eq, 1.0)
@@ -656,7 +662,11 @@ def _run_window(
             h3_ex_ret_pct = (prev_h3_cum / cfg.starting_equity) * 100.0
 
             h56_trades = sum(1 for fl in eng.broker.fills if fl.sleeve == "direction")
-            h3_trades = sum(1 for t in eng.broker.closed_trades if t.hypothesis == "H3")
+            h3_trades = sum(
+                1
+                for t in eng.broker.closed_trades
+                if t.hypothesis == "H3" or t.hypothesis.startswith("RULE:")
+            )
             stop_exits = sum(1 for t in eng.broker.closed_trades if "stop" in t.exit_reason)
 
             # De-duplicated explicit execution costs: non-roll commissions + roll costs + non-roll fill slippage
@@ -811,6 +821,79 @@ def run_stitched_backtest(
     """Run a strict zero-lookahead stitched historical backtest on ``bundle``."""
     res, _, _ = _run_window(bundle, cfg, dataset_label=dataset_label)
     return res
+
+
+def run_manifest_backtest(
+    bundle: UniverseWarmupBundle,
+    compiled: CompiledStrategy,
+    *,
+    starting_equity: float = 10_000.0,
+    fractional: bool = True,
+    margin_model: str = "cfd",
+    cal_days: int = 252,
+    dataset_label: str = "stitched_cme_historical",
+) -> BacktestResult:
+    """Run a strictly causal stitched historical backtest for a compiled declarative ``StrategyManifest``."""
+    kw = compiled.to_backtest_kwargs(
+        starting_equity=starting_equity,
+        fractional=fractional,
+        margin_model=margin_model,
+    )
+    cfg = BacktestConfig(**kw, cal_days=cal_days, compiled_strategy=compiled)
+    return run_stitched_backtest(bundle, cfg, dataset_label=dataset_label)
+
+
+def run_manifest_walk_forward(
+    bundle: UniverseWarmupBundle,
+    compiled: CompiledStrategy,
+    *,
+    n_folds: int = 5,
+    purge_days: int = 5,
+    starting_equity: float = 10_000.0,
+    fractional: bool = True,
+    margin_model: str = "cfd",
+    cal_days: int = 252,
+    dataset_label: str = "stitched_cme_historical",
+) -> WalkForwardResult:
+    """Run a purged expanding-window walk-forward CV for a compiled declarative ``StrategyManifest``."""
+    kw = compiled.to_backtest_kwargs(
+        starting_equity=starting_equity,
+        fractional=fractional,
+        margin_model=margin_model,
+    )
+    cfg = BacktestConfig(**kw, cal_days=cal_days, compiled_strategy=compiled)
+    return run_walk_forward_backtest(
+        bundle, cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+    )
+
+
+def load_cached_backtest_bundle(cache_dir: Path) -> tuple[UniverseWarmupBundle, str]:
+    """Load the frozen 5-year stitched archive + PIT news archive read-only from ``cache_dir``."""
+    import gzip
+    import pickle
+
+    from macrosentiment.data.news_archive import load_archived_news
+
+    pkl_path = Path(cache_dir) / "stitched_5y.pkl.gz"
+    if not pkl_path.is_file():
+        raise FileNotFoundError(f"Cached 5y stitched archive not found: {pkl_path}")
+    with gzip.open(pkl_path, "rb") as fh:
+        obj = pickle.load(fh)
+    if isinstance(obj, tuple) and len(obj) >= 2:
+        bundle = obj[0] if hasattr(obj[0], "bars_by_root") else obj[1]
+        meta = obj[1] if hasattr(obj[0], "bars_by_root") else obj[0]
+        label = str(getattr(meta, "source", "stitched_5y"))
+    else:
+        bundle, label = obj, "stitched_5y"
+
+    news_db = Path(cache_dir) / "news_archive.sqlite3"
+    if news_db.is_file():
+        news = tuple(load_archived_news(news_db))
+        if hasattr(bundle, "archived_news"):
+            bundle = replace(bundle, archived_news=news)
+        else:
+            object.__setattr__(bundle, "archived_news", news)
+    return bundle, label
 
 
 def run_walk_forward_backtest(

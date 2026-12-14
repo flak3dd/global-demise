@@ -788,6 +788,33 @@ class SleeveRetireRequest(BaseModel):
     reason: str = Field(default="operator_retire", max_length=200)
 
 
+class StrategyValidateRequest(BaseModel):
+    manifest: str | dict[str, Any] = Field(
+        description="Raw YAML/JSON manifest string (<= 64 KiB) or structured manifest JSON object."
+    )
+    format: Literal["auto", "json", "yaml"] = "auto"
+
+
+class StrategyShadowRequest(BaseModel):
+    manifest: str | dict[str, Any] = Field(
+        description="Raw YAML/JSON manifest string (<= 64 KiB) or structured manifest JSON object."
+    )
+    format: Literal["auto", "json", "yaml"] = "auto"
+    risk_scale: float = Field(default=1.0, ge=0.05, le=1.0)
+
+
+class StrategyBacktestRequest(BaseModel):
+    manifest: str | dict[str, Any] = Field(
+        description="Raw YAML/JSON manifest string (<= 64 KiB) or structured manifest JSON object."
+    )
+    format: Literal["auto", "json", "yaml"] = "auto"
+    starting_equity: float = Field(default=10_000.0, ge=1_000.0, le=10_000_000.0)
+    fractional: bool = True
+    margin_model: Literal["cfd", "cme"] = "cfd"
+    walk_forward: bool = False
+    n_folds: int = Field(default=5, ge=2, le=8)
+
+
 class BurnInStartRequest(BaseModel):
     operator: str = Field(min_length=1, max_length=80)
     sandbox: str = Field(default="ibkr_paper", max_length=60)

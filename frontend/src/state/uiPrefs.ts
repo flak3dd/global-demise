@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-/** Workspace pages (keyboard shortcuts 1–6), routed by URL hash (`#/overview`, `#/markets`, …). */
-export type WorkspaceTab = "trading" | "positions" | "market" | "world" | "risk" | "ledgers";
+/** Workspace pages (keyboard shortcuts 1–7), routed by URL hash (`#/overview`, `#/markets`, …). */
+export type WorkspaceTab = "trading" | "positions" | "market" | "world" | "risk" | "ledgers" | "studio";
 /** Alias retained for compatibility across components. */
 export type AdvancedTab = WorkspaceTab;
 
@@ -66,6 +66,14 @@ export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
     short: "Ledgers",
     scope: "portfolio",
     hint: "Validation books, strategy-profile shadow ledgers & the active profile's parameters",
+  },
+  {
+    id: "studio",
+    slug: "studio",
+    label: "Strategy Studio",
+    short: "Studio",
+    scope: "portfolio",
+    hint: "Declarative YAML strategy authoring, AST sandbox validation, 5y backtests & shadow leaderboard",
   },
 ];
 

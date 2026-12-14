@@ -242,7 +242,7 @@ def test_live_risk_knobs_match_the_spec_and_readme():
     """
     from pathlib import Path
 
-    spec = (Path(__file__).resolve().parents[2] / "macrosentiment_v3.2_commodities.md").read_text()
+    spec = (Path(__file__).resolve().parents[2] / "STRATEGY.md").read_text()
     readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
     s = Settings.from_env()
 

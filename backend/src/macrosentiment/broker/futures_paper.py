@@ -1199,11 +1199,15 @@ class ManagedShadowSleeve:
     hypotheses_override: dict[str, bool] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     status: Literal["active", "promoted", "rolled_back", "retired"] = "active"
+    runtime: Any | None = None  # optional DeclarativeShadowRuntime for StrategyManifest sleeves
 
     def view(self) -> dict[str, Any]:
-        eq = round(self.book.cash, 2)
+        tac_unrl = self.runtime.unrealized_tactical_pnl() if self.runtime is not None else 0.0
+        total_eq = self.book.cash + tac_unrl
+        eq = round(total_eq, 2)
         base_eq = self.starting_equity if self.starting_equity > 0 else 1.0
-        return {
+        tac_trades = int(self.runtime.tactical_trades) if self.runtime is not None else 0
+        out: dict[str, Any] = {
             "sleeve_id": self.sleeve_id,
             "label": self.label,
             "kind": self.kind,
@@ -1212,9 +1216,9 @@ class ManagedShadowSleeve:
             "config_hash": self.config_hash,
             "starting_equity": round(self.starting_equity, 2),
             "equity": eq,
-            "return_pct": round((self.book.cash / base_eq - 1.0) * 100.0, 3),
+            "return_pct": round((total_eq / base_eq - 1.0) * 100.0, 3),
             "max_dd_pct": round(self.book.max_drawdown * 100.0, 3),
-            "trades": self.book.trades,
+            "trades": self.book.trades + tac_trades,
             "positions": {k: round(v, 4) for k, v in self.book.positions.items() if abs(v) > 1e-9},
             "profile_name": self.profile.name,
             "profile": self.profile.as_dict(),
@@ -1226,6 +1230,9 @@ class ManagedShadowSleeve:
             "hypotheses_override": dict(self.hypotheses_override),
             "metadata": dict(self.metadata),
         }
+        if self.runtime is not None:
+            out["strategy_runtime"] = self.runtime.view()
+        return out
 
 
 class ParallelLedgerSuite:
@@ -1348,6 +1355,7 @@ class ParallelLedgerSuite:
         hypotheses_override: dict[str, bool] | None = None,
         metadata: dict[str, Any] | None = None,
         created_ts: str | None = None,
+        runtime: Any | None = None,
     ) -> ManagedShadowSleeve:
         """Create (or reuse if identical ``sleeve_id``) an isolated shadow/canary paper sleeve."""
         if sleeve_id in self.managed_sleeves:
@@ -1383,6 +1391,7 @@ class ParallelLedgerSuite:
             hypotheses_override=dict(hypotheses_override or {}),
             metadata=dict(metadata or {}),
             status="active",
+            runtime=runtime,
         )
         self.managed_sleeves[sleeve_id] = sleeve
         return sleeve
@@ -1469,6 +1478,8 @@ class ParallelLedgerSuite:
         entry_ok: dict[str, bool] | None = None,
         carry_comps: dict[str, float] | None = None,
         trend_comps: dict[str, float] | None = None,
+        features_by_root: dict[str, Any] | None = None,
+        world_risk_by_root: dict[str, Any] | None = None,
     ) -> None:
         """``sigma_target``/``book_risk_frac`` are the live profile's effective values (used by the original
         twins); profile shadows apply their own ``size_mult`` to ``base_*`` (defaults: the same values).
@@ -1763,13 +1774,38 @@ class ParallelLedgerSuite:
                 timed = apply_timing(cur_p, tgt, fear_risings.get(root, False), band=prof.rebalance_band)
                 book.set_target(root, contract, float(timed), px, reg, self.prefer_micro)
 
-            # 6. Isolated dynamic shadow & canary sleeves (routed manual edits + Sentinel canary books)
+            # 6. Isolated dynamic shadow & canary sleeves (routed manual edits + Sentinel canary books + manifests)
             for sleeve in self.managed_sleeves.values():
                 if sleeve.target_roots is not None and root not in sleeve.target_roots:
                     continue
                 sbook = sleeve.book
                 sprof = sleeve.profile
                 s_eq = max(sbook.cash, 1.0)
+                if sleeve.runtime is not None and features_by_root is not None and root in features_by_root:
+                    s_cur = sbook.positions.get(root, 0.0)
+                    s_timed = sleeve.runtime.compute_direction_target(
+                        features=features_by_root[root],
+                        regime=reg,
+                        equity=s_eq,
+                        price=px,
+                        atr=atr,
+                        point_value=pv,
+                        n_eff=n_eff,
+                        margin_per_contract=mpc,
+                        m_cb=m_cb,
+                        m_corr=m_corrs.get(root, 1.0),
+                        m_event=m_events.get(root, 1.0),
+                        fear_rising=fear_risings.get(root, False),
+                        entry_ok=(entry_ok is None or entry_ok.get(root, True)),
+                        cur_qty=s_cur,
+                        base_sigma_target=b_sigma,
+                        base_book_risk_frac=b_risk,
+                        risk_scale=sleeve.risk_scale,
+                        lot_step=self.lot_step,
+                        world_risk=world_risk_by_root.get(root) if world_risk_by_root else None,
+                    )
+                    sbook.set_target(root, contract, float(s_timed), px, reg, self.prefer_micro)
+                    continue
                 s_dir = d_c
                 if sleeve.hypotheses_override:
                     h5_on = sleeve.hypotheses_override.get("H5", True)
@@ -1829,6 +1865,84 @@ class ParallelLedgerSuite:
                     tgt_sp = int(gate_increase(float(cur_sp), float(s_whole), s_allowed))
                     s_timed = apply_timing(cur_sp, tgt_sp, fear_risings.get(root, False), band=sprof.rebalance_band)
                     sbook.set_target(root, contract, float(s_timed), px, reg, self.prefer_micro)
+
+    def on_bar_managed_tactical(
+        self,
+        *,
+        bar: Any,
+        regime: Regime,
+        retracted_clusters: set[str],
+    ) -> None:
+        """Mark and exit open declarative tactical positions inside manifest-backed shadow sleeves."""
+        for sleeve in self.managed_sleeves.values():
+            if sleeve.runtime is None:
+                continue
+            sbook = sleeve.book
+
+            def _add_cash(delta: float, _b: ShadowSleeveBook = sbook) -> None:
+                _b.cash += delta
+                _b.peak = max(_b.peak, _b.cash)
+                if _b.peak > 0:
+                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak - _b.cash) / _b.peak)
+
+            sleeve.runtime.mark_and_exit_tactical(
+                bar=bar,
+                regime=regime,
+                retracted_clusters=retracted_clusters,
+                prefer_micro=self.prefer_micro,
+                margin_model=self.margin_model,
+                book_cash_setter=_add_cash,
+            )
+
+    def evaluate_managed_tactical(
+        self,
+        *,
+        ctx: Any,
+        world_risk: Any | None,
+        m_cb: float,
+        m_event: float,
+        edge_cost_gate_enabled: bool,
+    ) -> None:
+        """Evaluate declarative tactical/overlay rules inside isolated manifest-backed shadow sleeves."""
+        for sleeve in self.managed_sleeves.values():
+            if sleeve.runtime is None:
+                continue
+            if sleeve.target_roots is not None and ctx.root not in sleeve.target_roots:
+                continue
+            sbook = sleeve.book
+
+            def _add_cash(delta: float, _b: ShadowSleeveBook = sbook) -> None:
+                _b.cash += delta
+                _b.peak = max(_b.peak, _b.cash)
+                if _b.peak > 0:
+                    _b.max_drawdown = max(_b.max_drawdown, (_b.peak - _b.cash) / _b.peak)
+
+            def _trim(
+                r: str,
+                con: str,
+                px: float,
+                reg: Regime,
+                frac: float,
+                _b: ShadowSleeveBook = sbook,
+            ) -> None:
+                cur = _b.positions.get(r, 0.0)
+                if abs(cur) > 1e-6:
+                    _b.set_target(r, con, cur * (1.0 - frac), px, reg, self.prefer_micro)
+
+            sleeve.runtime.evaluate_tactical(
+                ctx=ctx,
+                equity=max(sbook.cash + sleeve.runtime.unrealized_tactical_pnl(), 1.0),
+                world_risk=world_risk,
+                prefer_micro=self.prefer_micro,
+                margin_model=self.margin_model,
+                lot_step=self.lot_step,
+                m_cb=m_cb,
+                m_event=m_event,
+                risk_scale=sleeve.risk_scale,
+                edge_cost_gate_enabled=edge_cost_gate_enabled,
+                book_cash_setter=_add_cash,
+                apply_overlay_trim_fn=_trim,
+            )
 
     def apply_fractional_trim(self, root: str, contract: str, price: float, regime: Regime, frac: float = 0.10) -> None:
         cur = self.fractional_shadow.positions.get(root, 0.0)

@@ -1,6 +1,6 @@
 # MacroSentiment α — Commodities Edition (v3.2)
 
-Multi-commodity futures paper-trading & regime research console implementing [macrosentiment_v3.2_commodities.md](macrosentiment_v3.2_commodities.md) (**Version 3.2 — 2026-11-14**).
+Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-12**).
 
 - **Backend (`backend/`):** Python 3.11 + FastAPI + SQLite WAL deterministic multi-commodity engine streaming all 8 CME/CBOT futures curves, causal `F`/`G` sentiment channels, per-commodity regimes (`θ_c`), futures margin, contract rolls, and 6 simultaneous ablation ledgers over `/ws`.
 - **Frontend (`frontend/`):** React 19 + TypeScript + TradingView Lightweight Charts **Multi-Commodity Seismograph Console**.

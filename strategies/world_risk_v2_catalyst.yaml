@@ -1,0 +1,97 @@
+schema_version: msa.strategy.v1
+id: world_risk_v2_catalyst
+name: World Risk v2 — Asymmetric Catalyst & Surprise
+version: 2.0.0
+author: core
+description: >-
+  Replaces the static symmetric conflict tax with velocity-based CFR surprise, asymmetric 0.50x
+  adverse-shock haircuts when geopolitical escalations oppose core direction, faster de-escalation
+  relief decay, and a strict Tier-1 trend-opposed geopolitical catalyst-squeeze sleeve.
+
+universe:
+  - CL
+  - NG
+  - GC
+  - SI
+  - HG
+  - ZC
+  - ZS
+  - ZW
+
+hypotheses:
+  H5: true
+  H6: true
+  H1: true
+  H2a: true
+  H2a-S: true
+  H4a: true
+  H3: true
+
+direction_model:
+  enabled: true
+  carry_weight: 0.50
+  trend_weight: 0.50
+  deadband: 0.00
+  entry_threshold: 0.06
+  rebalance_band: 0.25
+
+fear_sizing:
+  fear_kappa: 0.50
+  fear_floor: 0.35
+  regime_mult:
+    calm: 1.00
+    anxiety: 0.90
+    euphoria: 0.50
+    panic: 0.35
+
+world_risk:
+  mode: velocity_surprise
+  conflict_weight: 0.15
+  adverse_cut_mult: 0.50
+  adverse_window_days: 5
+  whole_lot_safe_adverse: true
+  relief_decay_mult: 0.50
+  require_explicit_match_for_shock: true
+
+risk_envelope:
+  base_preset: balanced
+  size_mult: 1.00
+  risk_mult: 1.00
+  h3_min_urgency: 0.65
+  dir_k_stop: 4.00
+  tactical_horizon_mult: 1.25
+  tactical_k_stop_mult: 1.20
+  tactical_target_r: 2.50
+  trail_atr_mult: 2.00
+  trim_frac: 0.08
+  trim_max_cum: 0.25
+  max_margin_frac: 0.40
+  tactical_reserve_frac: 0.10
+  max_gap_loss_frac: 0.020
+  tactical_risk_cap_mult: 1.00
+  min_lot_frac: 0.60
+  hold_frac: 0.50
+
+tactical_rules:
+  - id: H3_GEO_OPPOSED
+    enabled: true
+    description: Tier-1 explicit geopolitical escalation opposing core trend (short-squeeze / repricing catalyst)
+    when: >-
+      cluster.present
+      and cluster.channel == 'GEOPOLITICAL'
+      and cluster.tier1
+      and cluster.explicit_match
+      and cluster.urgency >= 0.80
+      and not cluster.retracted
+      and not cluster.rumor_only
+      and cluster.age_hours <= 24.0
+      and (direction * cluster.side) < -0.05
+    action: FOLLOW_CLUSTER_SIDE
+    contract: held
+    risk_frac: 0.0030
+    stop_atr_source: atr_1h
+    k_stop: 2.5
+    target_r: 2.0
+    horizon_days: 4.0
+    cooldown_days: 5.0
+    require_post_shock_hold: true

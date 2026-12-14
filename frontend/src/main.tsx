@@ -4,6 +4,7 @@ import "./styles/tokens.css";
 import "./styles/layout.css";
 import "./styles/app.css";
 import "./styles/world.css";
+import "./styles/studio.css";
 import "./styles/sections.css";
 import "./styles/refine-core.css";
 import "./styles/refine-tables.css";

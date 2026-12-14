@@ -358,6 +358,7 @@ class Settings:
     api_token: str | None = None
     db_path: Path = field(default_factory=lambda: _REPO_ROOT / "data" / "macrosentiment_v32.sqlite3")
     frontend_dist: Path = field(default_factory=lambda: _REPO_ROOT / "frontend" / "dist")
+    strategies_dir: Path = field(default_factory=lambda: _REPO_ROOT / "strategies")
 
     # §11.1 Pilot defaults: $250,000 paper equity, Gold + Crude Micro Pilot (MGC + MCL) active
     starting_equity: float = 200_000.0  # user-set paper equity (MSA_STARTING_EQUITY)
@@ -500,6 +501,7 @@ class Settings:
             api_token=_read_api_token(),
             db_path=Path(os.environ.get("MSA_DB_PATH", d.db_path)),
             frontend_dist=Path(os.environ.get("MSA_FRONTEND_DIST", d.frontend_dist)),
+            strategies_dir=Path(os.environ.get("MSA_STRATEGIES_DIR", d.strategies_dir)),
             starting_equity=float(os.environ.get("MSA_STARTING_EQUITY", d.starting_equity)),
             active_roots=_parse_roots(os.environ.get("MSA_ACTIVE_ROOTS"), d.active_roots),
             selected_root=os.environ.get("MSA_SELECTED_ROOT", d.selected_root).strip().upper(),

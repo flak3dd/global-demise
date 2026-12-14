@@ -171,6 +171,13 @@ from macrosentiment.core.staged_pilot import (
     apply_staged_pilot_cap,
     resolve_pilot_limits,
 )
+from macrosentiment.core.strategy_runner import (
+    SHOCK_CATALYST_MIN_REGIME_MULT,
+    CausalWorldRiskTracker,
+    DeclarativeShadowRuntime,
+    ManifestRuleHypothesis,
+)
+from macrosentiment.core.strategy_spec import CompiledStrategy
 from macrosentiment.data.commodities_feed import LiveCommodityFeed, RawPriceTick, SyntheticCommodityFeed
 from macrosentiment.data.sentiment_live import GEO_CLASSIFIER_VERSION, NarrativeClusterTracker, ScoredNewsItem
 from macrosentiment.provenance import ProvenanceArchive, decision_id
@@ -298,10 +305,14 @@ class Engine:
         hub: Hub | None = None,
         *,
         execution_adapter: ExecutionAdapter | None = None,
+        compiled_strategy: CompiledStrategy | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.hub = hub or Hub()
+        self.world_risk_tracker = CausalWorldRiskTracker()
+        self.compiled_strategy: CompiledStrategy | None = compiled_strategy
+        self._manifest_rule_hyp: ManifestRuleHypothesis | None = None
         # World-risk hardening state: per-root reduce-only event holds, provenance archive, feed-health state.
         self._event_hold: dict[str, datetime] = {}
         self._event_hold_sig: dict[str, str] = {}
@@ -442,6 +453,17 @@ class Engine:
 
         self.locks = EpisodeLocks()
         self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
+        if self.compiled_strategy is not None:
+            cs = self.compiled_strategy
+            self.fear_kappa = cs.manifest.fear_sizing.fear_kappa
+            self.regime_mult_overrides = dict(cs.manifest.fear_sizing.regime_mult)
+            self.direction_deadband = cs.manifest.direction_model.deadband
+            for h_id, h_on in cs.to_hypotheses_map().items():
+                if h_id in self.hypotheses:
+                    self.hypotheses[h_id].enabled = bool(h_on)
+            if cs.tactical_rules:
+                self._manifest_rule_hyp = ManifestRuleHypothesis(cs, self.world_risk_tracker)
+                self.hypotheses[self._manifest_rule_hyp.id] = self._manifest_rule_hyp
         self.oos_gate: OOSGateReport | None = OOSGateReport.load(settings.oos_gate_path)
         if is_live_adapter and settings.require_oos_gate_for_live:
             # Keep H3 off by default in live mode unless its OOS excess-Sharpe gate explicitly passed.
@@ -946,6 +968,7 @@ class Engine:
                 per_root = {}
                 for r in UNIVERSE_ORDER:
                     cc = ch.contribution(r, now)
+                    self.world_risk_tracker.record_pressure(r, now, cc.pressure)
                     per_root[r] = {"pressure": cc.pressure, "worsening": cc.worsening, "delta_f": cc.delta_f,
                                    "as_of": cc.as_of.isoformat() if cc.as_of else None}
                 self.provenance.cfr(now, CONFLICT_CHANNEL_VERSION, ch.version, ch.n_observations, ch.enabled, per_root)
@@ -957,6 +980,15 @@ class Engine:
         if not self.settings.world_risk_inputs:
             return 0.0  # study toggle: CFR dF off (news shock is zeroed in _features_update)
         try:
+            if self.compiled_strategy is not None:
+                wr_spec = self.compiled_strategy.manifest.world_risk
+                if wr_spec.mode == "off":
+                    return 0.0
+                if wr_spec.mode == "velocity_surprise":
+                    cc = self.world.channel.contribution(root, ts)
+                    _, p_delta = self.world_risk_tracker.pressure_delta(root, ts)
+                    raw = 2.0 * wr_spec.conflict_weight * p_delta + cc.worsening
+                    return max(0.0, min(0.15, raw))
             return self.world.channel.fear_add(root, ts)
         except Exception:  # fail-safe: a broken conflict cache must never stop trading or inflate fear
             log.exception("conflict channel read failed (ΔF=0)")
@@ -1346,20 +1378,46 @@ class Engine:
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
         m_reg = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
         m_cb = self.breaker.risk_scale()
-        mf = m_fear(feats.f_tilde, kappa=self.fear_kappa)
+        fear_floor = (
+            self.compiled_strategy.manifest.fear_sizing.fear_floor if self.compiled_strategy is not None else 0.35
+        )
+        mf = m_fear(feats.f_tilde, kappa=self.fear_kappa, floor=fear_floor)
 
-        carry_on = self.hypotheses["H5"].enabled
-        trend_on = self.hypotheses["H6"].enabled
-        if carry_on and trend_on:
-            d_eff = feats.direction
-        elif carry_on:
-            d_eff = max(-1.0, min(1.0, feats.carry_comp))
-        elif trend_on:
-            d_eff = max(-1.0, min(1.0, feats.trend_comp))
+        adv_scale = 1.0
+        manifest_filter_ok = True
+        whole_lot_adv_block = False
+        if self.compiled_strategy is not None:
+            wr_spec = self.compiled_strategy.manifest.world_risk
+            wr_ctx = self.world_risk_tracker.context_for(
+                root,
+                bar.ts,
+                window_days=wr_spec.adverse_window_days,
+                require_explicit=wr_spec.require_explicit_match_for_shock,
+            )
+            d_eff, adv_mult, manifest_filter_ok = self.compiled_strategy.evaluate_direction(
+                feats,
+                regime=slot.regime.state.value,
+                direction_position=self.broker.direction_position(root),
+                world_risk=wr_ctx,
+            )
+            if adv_mult < 0.999:
+                if self.lot_step is None and wr_spec.whole_lot_safe_adverse and not wr_ctx.tier1:
+                    whole_lot_adv_block = True
+                else:
+                    adv_scale = adv_mult
         else:
-            d_eff = 0.0
-        if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
-            d_eff = 0.0
+            carry_on = self.hypotheses["H5"].enabled
+            trend_on = self.hypotheses["H6"].enabled
+            if carry_on and trend_on:
+                d_eff = feats.direction
+            elif carry_on:
+                d_eff = max(-1.0, min(1.0, feats.carry_comp))
+            elif trend_on:
+                d_eff = max(-1.0, min(1.0, feats.trend_comp))
+            else:
+                d_eff = 0.0
+            if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
+                d_eff = 0.0
 
         if root not in self.active_roots:
             return 0, 0.0, "watch_only", m_corr, ev_state.m_event
@@ -1399,7 +1457,7 @@ class Engine:
         whole, frac, binding = target_contracts_detailed(
             equity=sizing_equity,
             direction=d_eff,
-            sigma_target_ann=self.settings.eff_sigma_target,
+            sigma_target_ann=self.settings.eff_sigma_target * adv_scale,
             sigma_fc_ann=max(feats.vol_fc_ann, 0.05),
             price=px,
             point_value=pv,
@@ -1407,7 +1465,7 @@ class Engine:
             stop_atr=atr,
             k_stop=self.profile.dir_k_stop,
             daily_atr=atr,
-            risk_frac=self.settings.eff_book_risk_frac,
+            risk_frac=self.settings.eff_book_risk_frac * adv_scale,
             margin_per_contract=mpc,
             margin_available=margin_avail,
             m_fear_c=mf,
@@ -1517,6 +1575,11 @@ class Engine:
             if gated != adjusted_whole:
                 adjusted_whole = gated
                 binding = f"entry_threshold |D|<{self.profile.entry_threshold:g}"
+        if (not manifest_filter_ok) or whole_lot_adv_block:
+            gated = self.broker.quantize(gate_increase(float(cur_pos), float(adjusted_whole), False))
+            if gated != adjusted_whole:
+                adjusted_whole = gated
+                binding = "geo_adverse_entry_gate" if whole_lot_adv_block else "manifest_custom_filter"
         if self.lot_step is not None:
             adjusted_whole = self.broker.quantize(adjusted_whole)
         timed = apply_timing(
@@ -1553,6 +1616,8 @@ class Engine:
         mcorr_map: dict[str, float] = {}
         mev_map: dict[str, float] = {}
         entry_ok_map: dict[str, bool] = {}
+        features_map: dict[str, CommodityFeatures] = {}
+        wr_map: dict[str, Any] = {}
 
         for root in UNIVERSE_ORDER:
             slot = self.slots[root]
@@ -1579,6 +1644,8 @@ class Engine:
             rep_now = self._sentiment_report(slot)
             slot.signals = rep_now
             entry_ok_map[root] = rep_now is None or rep_now.ok
+            features_map[root] = feats
+            wr_map[root] = self.world_risk_tracker.context_for(root, b.ts)
 
             cur_qty = self.broker.direction_position(root)
             ec = self._evaluate_direction_edge_cost(slot, cur_qty, timed)
@@ -1834,6 +1901,8 @@ class Engine:
                 entry_ok=entry_ok_map,
                 carry_comps=carry_map,
                 trend_comps=trend_map,
+                features_by_root=features_map,
+                world_risk_by_root=wr_map,
             )
 
         if closed_for_prob > 0:
@@ -1906,6 +1975,14 @@ class Engine:
         if new_news:
             for ni in new_news:
                 self._persist_news(ni)
+                cleared_roots = self.world_risk_tracker.ingest_news(ni)
+                if cleared_roots and self.compiled_strategy is not None:
+                    r_decay = self.compiled_strategy.manifest.world_risk.relief_decay_mult
+                    if r_decay < 0.999:
+                        for cr in cleared_roots:
+                            sl_cr = self.slots.get(cr)
+                            if sl_cr is not None and sl_cr.features._news_ewma.value is not None:
+                                sl_cr.features._news_ewma.value *= r_decay
                 if ni.urgency >= 0.60:
                     self._emit_event(
                         ni.available_ts,
@@ -2152,6 +2229,11 @@ class Engine:
                 self._update_breaker(bar.ts, trades_closed=closed_prob)
                 eq_now = self.broker.equity()
                 self.ledgers.mark_bar(root, bar.held_contract, bar.close, eq_now)
+                self.ledgers.on_bar_managed_tactical(
+                    bar=bar,
+                    regime=slot.regime.state,
+                    retracted_clusters=self.news_tracker.retracted_clusters,
+                )
 
                 # 5. Evaluate Intraday Overlays (H2a, H2a-S, H4a) & Tactical Hypotheses (H1, H3)
                 if root in self.active_roots and bar.active_session and not bar.limit_locked:
@@ -2444,6 +2526,14 @@ class Engine:
             h3_require_tier1=self.settings.h3_require_tier1,
         )
         prof = self.profile
+        wr_shadow = self.world_risk_tracker.context_for(root, bar.ts)
+        self.ledgers.evaluate_managed_tactical(
+            ctx=ctx,
+            world_risk=wr_shadow,
+            m_cb=self.breaker.risk_scale(),
+            m_event=ev_state.m_event,
+            edge_cost_gate_enabled=self.settings.edge_cost_gate_enabled,
+        )
 
         prev_closed = len(self.broker.closed_trades)
         for hyp in self.hypotheses.values():
@@ -2524,6 +2614,12 @@ class Engine:
                 tac_free = self.broker.margin_free_for_tactical(self._regimes_map())
                 atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
                 max_by_margin = tac_free / mpc if self.lot_step else math.floor(tac_free / mpc)
+                base_mreg = self._regime_mult(slot.regime.state)
+                tac_mreg = (
+                    max(base_mreg, SHOCK_CATALYST_MIN_REGIME_MULT)
+                    if cand.hypothesis.startswith("RULE:")
+                    else base_mreg
+                )
                 units = position_size(
                     equity=eq,
                     risk_frac=cand.risk_frac,
@@ -2531,7 +2627,7 @@ class Engine:
                     k_stop=cand.k_stop,
                     point_value=pv,
                     daily_atr=atr_d,
-                    m_regime=self._regime_mult(slot.regime.state),
+                    m_regime=tac_mreg,
                     m_cb=self.breaker.risk_scale(),
                     m_event=ev_state.m_event,
                     max_gap_loss_frac=prof.max_gap_loss_frac,
@@ -2656,6 +2752,8 @@ class Engine:
                         tac_order_id, qty=abs(fill.qty), price=fill.price, cost_usd=fill.commission
                     )
                     self.locks.consume(cand.hypothesis, cand.lock_key)
+                    if cand.hypothesis.startswith("RULE:") and self._manifest_rule_hyp is not None:
+                        self._manifest_rule_hyp.record_rule_fill(cand.hypothesis, root, bar.ts)
                     self._record_fill(fill, tac_rep)
                     self._emit_event(
                         bar.ts,
@@ -3516,6 +3614,47 @@ class Engine:
         )
         self._broadcast_status()
         return sleeve_id
+
+    def deploy_strategy_shadow(self, compiled: CompiledStrategy, *, risk_scale: float = 1.0) -> dict[str, Any]:
+        """Mount a compiled declarative ``StrategyManifest`` into an isolated paper shadow sleeve.
+
+        Guarantee: the live book (``base_profile``, ``profile``, ``broker``, ``config_hash``) is NEVER mutated.
+        """
+        eq_now = max(1.0, self.broker.equity())
+        ts = self.market_time or datetime.now(UTC)
+        kwargs = compiled.to_shadow_sleeve_kwargs(
+            starting_equity=eq_now,
+            created_ts=ts.isoformat(),
+            risk_scale=risk_scale,
+        )
+        sleeve = self.ledgers.register_managed_sleeve(
+            **kwargs,
+            runtime=DeclarativeShadowRuntime(compiled),
+        )
+        self._emit_event(
+            ts,
+            "strategy_shadow_deployed",
+            "info",
+            f"Mounted strategy manifest '{compiled.manifest.id}' (#{compiled.strategy_hash[:8]}) "
+            f"into isolated shadow sleeve {sleeve.sleeve_id} (live book untouched)",
+            {
+                "strategy_id": compiled.manifest.id,
+                "strategy_version": compiled.manifest.version,
+                "strategy_hash": compiled.strategy_hash,
+                "author": compiled.manifest.author,
+                "sleeve_id": sleeve.sleeve_id,
+                "live_config_hash": self.config_hash,
+            },
+        )
+        self._broadcast_status()
+        return {
+            "strategy_id": compiled.manifest.id,
+            "strategy_version": compiled.manifest.version,
+            "strategy_hash": compiled.strategy_hash,
+            "sleeve": sleeve.view(),
+            "live_config_hash": self.config_hash,
+            "live_untouched": True,
+        }
 
     def retire_shadow_sleeve(self, sleeve_id: str, reason: str = "operator_retire") -> dict[str, Any]:
         """Retire an isolated manual shadow sleeve cleanly without touching the live book."""

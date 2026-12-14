@@ -1,0 +1,74 @@
+schema_version: msa.strategy.v1
+id: patient_v32
+name: MacroSentiment Alpha v3.2 (Patient)
+version: 3.2.2
+author: core
+description: >-
+  Lower-turnover, half-vol-target commodity strategy with a 35% no-trade rebalance band,
+  0.12 minimum direction conviction, and wider 5.0 ATR disaster stops.
+
+universe:
+  - CL
+  - NG
+  - GC
+  - SI
+  - HG
+  - ZC
+  - ZS
+  - ZW
+
+hypotheses:
+  H5: true
+  H6: true
+  H1: true
+  H2a: true
+  H2a-S: true
+  H4a: true
+  H3: true
+
+direction_model:
+  enabled: true
+  carry_weight: 0.50
+  trend_weight: 0.50
+  deadband: 0.00
+  entry_threshold: 0.12
+  rebalance_band: 0.35
+
+fear_sizing:
+  fear_kappa: 0.50
+  fear_floor: 0.35
+  regime_mult:
+    calm: 1.00
+    anxiety: 0.90
+    euphoria: 0.50
+    panic: 0.35
+
+world_risk:
+  mode: static_v1
+  conflict_weight: 0.15
+  adverse_cut_mult: 1.00
+  adverse_window_days: 5
+  whole_lot_safe_adverse: true
+  relief_decay_mult: 1.00
+  require_explicit_match_for_shock: true
+
+risk_envelope:
+  base_preset: patient
+  size_mult: 0.50
+  risk_mult: 1.00
+  h3_min_urgency: 0.75
+  dir_k_stop: 5.00
+  tactical_horizon_mult: 2.50
+  tactical_k_stop_mult: 1.50
+  tactical_target_r: 3.00
+  trail_atr_mult: 2.75
+  trim_frac: 0.05
+  trim_max_cum: 0.20
+  max_margin_frac: 0.40
+  tactical_reserve_frac: 0.10
+  max_gap_loss_frac: 0.020
+  tactical_risk_cap_mult: 1.00
+  min_lot_frac: 0.40
+  hold_frac: 0.75
+
+tactical_rules: []

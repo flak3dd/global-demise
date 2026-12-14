@@ -1062,7 +1062,7 @@ def page(groups):
       <p>Diagram size and stage count are not evidence of edge. The strategy review's own verdict is
       that the machinery passes and the evidence is incomplete; nothing in these views contradicts
       that, and nothing here is a performance claim.
-      <code>STRATEGY_REVIEW_v3.2.md</code></p></div>
+      <code>STRATEGY.md</code></p></div>
     <div class="reg"><h4>Regenerate, don't hand-edit</h4>
       <p>Run <span class="mono">python3 docs/design/gen_workflow_map.py</span> from the repo root.
       Line counts, cell areas and label anchors are recomputed and asserted, so drift after a

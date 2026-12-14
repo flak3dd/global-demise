@@ -47,11 +47,22 @@ from macrosentiment.api.schemas import (
     SleeveRetireRequest,
     SpeedRequest,
     StateSnapshot,
+    StrategyBacktestRequest,
+    StrategyShadowRequest,
+    StrategyValidateRequest,
     TickPoint,
     TradeView,
 )
 from macrosentiment.config import Settings
 from macrosentiment.core.ops_resilience import SlidingWindowRateLimiter
+from macrosentiment.core.strategy_spec import (
+    StrategyManifest,
+    StrategySpecError,
+    compile_strategy,
+    discover_manifests,
+    load_manifest_text,
+    strategy_schema_bundle,
+)
 from macrosentiment.engine import Engine, EngineError, Hub
 from macrosentiment.store import Store
 
@@ -101,6 +112,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         return request.app.state.engine
 
     control_limiter = SlidingWindowRateLimiter(max_events=120, window_s=60.0)
+    backtest_limiter = SlidingWindowRateLimiter(max_events=10, window_s=60.0)
+    _bt_cache: dict[str, Any] = {}
 
     def require_token(x_api_key: str | None = Header(default=None)) -> None:
         if settings.api_token is None:
@@ -586,6 +599,151 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             apply_to_live=req.apply_to_live,
         )
         return {"ok": True, **res}
+
+    # ---- Declarative Strategy Manifests (public authoring boundary; zero engine-code access) ----
+    def _parse_and_compile_manifest(payload: str | dict[str, Any], fmt: str) -> Any:
+        try:
+            if isinstance(payload, str):
+                manifest = load_manifest_text(payload, fmt=fmt)  # type: ignore[arg-type]
+            else:
+                manifest = StrategyManifest.model_validate(payload)
+            return compile_strategy(manifest)
+        except (StrategySpecError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @app.get("/api/strategies/schema")
+    def get_strategy_schema() -> dict[str, Any]:
+        """Self-describing JSON Schema, read-only Feature Dictionary, hard bounds, and immutable guards."""
+        return strategy_schema_bundle()
+
+    @app.get("/api/strategies")
+    def list_strategies(eng: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """List validated declarative strategy manifests discovered on disk."""
+        items = []
+        for path, compiled in discover_manifests(eng.settings.strategies_dir):
+            m = compiled.manifest
+            items.append(
+                {
+                    "id": m.id,
+                    "name": m.name,
+                    "version": m.version,
+                    "author": m.author,
+                    "description": m.description,
+                    "strategy_hash": compiled.strategy_hash,
+                    "universe": list(m.universe),
+                    "world_risk_mode": m.world_risk.mode,
+                    "n_tactical_rules": len(compiled.tactical_rules),
+                    "file": path.name,
+                }
+            )
+        return {"strategies_dir": str(eng.settings.strategies_dir), "count": len(items), "strategies": items}
+
+    @app.get("/api/strategies/{strategy_id}")
+    def get_strategy_detail(strategy_id: str, eng: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """Return the raw YAML manifest and compiled metadata for a discovered strategy on disk."""
+        for path, compiled in discover_manifests(eng.settings.strategies_dir):
+            m = compiled.manifest
+            if m.id == strategy_id:
+                return {
+                    "id": m.id,
+                    "name": m.name,
+                    "version": m.version,
+                    "author": m.author,
+                    "description": m.description,
+                    "strategy_hash": compiled.strategy_hash,
+                    "file": path.name,
+                    "manifest_yaml": path.read_text(encoding="utf-8"),
+                    "manifest": m.canonical_dict(),
+                    "compiled_profile": compiled.to_strategy_profile().as_dict(),
+                    "hypotheses": compiled.to_hypotheses_map(),
+                    "tactical_rules": [
+                        {"id": r.spec.id, "action": r.spec.action, "node_count": r.predicate.node_count}
+                        for r in compiled.tactical_rules
+                    ],
+                }
+        raise HTTPException(status_code=404, detail=f"Strategy '{strategy_id}' not found")
+
+    @app.post("/api/strategies/validate", dependencies=[Depends(enforce_rate_limit)])
+    def validate_strategy(req: StrategyValidateRequest) -> dict[str, Any]:
+        """Dry-run schema, hard-bounds, and AST-sandbox validation without touching engine state."""
+        compiled = _parse_and_compile_manifest(req.manifest, req.format)
+        return {
+            "ok": True,
+            "strategy_id": compiled.manifest.id,
+            "strategy_hash": compiled.strategy_hash,
+            "manifest": compiled.manifest.canonical_dict(),
+            "compiled_profile": compiled.to_strategy_profile().as_dict(),
+            "hypotheses": compiled.to_hypotheses_map(),
+            "tactical_rules": [
+                {"id": r.spec.id, "action": r.spec.action, "node_count": r.predicate.node_count}
+                for r in compiled.tactical_rules
+            ],
+        }
+
+    @app.post("/api/strategies/shadow", dependencies=guarded)
+    def deploy_strategy_shadow(req: StrategyShadowRequest, eng: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """Compile and mount a declarative manifest into an isolated paper shadow sleeve (live untouched)."""
+        compiled = _parse_and_compile_manifest(req.manifest, req.format)
+        res = eng.deploy_strategy_shadow(compiled, risk_scale=req.risk_scale)
+        return {"ok": True, **res}
+
+    @app.post("/api/strategies/backtest", dependencies=guarded)
+    async def backtest_strategy(
+        req: StrategyBacktestRequest,
+        request: Request,
+        eng: Engine = Depends(get_engine),
+    ) -> dict[str, Any]:
+        """Run an isolated causal 5-year stitched backtest (or purged Walk-Forward) for a declarative manifest."""
+        client_key = request.client.host if request.client else "local"
+        if not backtest_limiter.allow(client_key):
+            raise HTTPException(status_code=429, detail="Strategy backtest rate limit exceeded (max 10/min)")
+        compiled = _parse_and_compile_manifest(req.manifest, req.format)
+        cache_dir = Path(eng.settings.db_path).parent / "historical_cache"
+
+        def _run() -> dict[str, Any]:
+            from macrosentiment.backtest.runner import (
+                load_cached_backtest_bundle,
+                run_manifest_backtest,
+                run_manifest_walk_forward,
+            )
+
+            ckey = str(cache_dir.resolve())
+            if ckey not in _bt_cache:
+                _bt_cache[ckey] = load_cached_backtest_bundle(cache_dir)
+            bundle, ds_label = _bt_cache[ckey]
+            res = run_manifest_backtest(
+                bundle,
+                compiled,
+                starting_equity=req.starting_equity,
+                fractional=req.fractional,
+                margin_model=req.margin_model,
+                dataset_label=ds_label,
+            )
+            wf = (
+                run_manifest_walk_forward(
+                    bundle,
+                    compiled,
+                    n_folds=req.n_folds,
+                    starting_equity=req.starting_equity,
+                    fractional=req.fractional,
+                    margin_model=req.margin_model,
+                    dataset_label=ds_label,
+                )
+                if req.walk_forward
+                else None
+            )
+            return {
+                "ok": True,
+                "strategy_id": compiled.manifest.id,
+                "strategy_hash": compiled.strategy_hash,
+                "result": res.as_dict(),
+                "walk_forward": wf.as_dict() if wf is not None else None,
+            }
+
+        try:
+            return await asyncio.to_thread(_run)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
 
     # ---- Streaming WebSocket --------------------------------------------------------------
     @app.websocket("/ws")

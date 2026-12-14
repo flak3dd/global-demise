@@ -795,3 +795,191 @@ export interface ActionResult {
 /** Partial runtime StrategyProfile adjustment (POST /api/profile): only set fields are applied;
  *  null switches a nullable helper (min_lot_frac / hold_frac) off. Bounds mirror config.PROFILE_BOUNDS. */
 export type ProfileUpdates = Partial<Record<string, number | null>>;
+
+// ---- Declarative Strategy Arm & Strategy Studio types -------------------------------------
+export interface StrategyFeatureMeta {
+  type: string;
+  description: string;
+}
+
+export interface StrategySchemaBundle {
+  schema_version: string;
+  json_schema: Record<string, unknown>;
+  feature_dictionary: Record<string, StrategyFeatureMeta>;
+  hard_bounds: Record<string, [number, number]>;
+  allowed_functions: string[];
+  allowed_universe: string[];
+  immutable_engine_guards: string[];
+}
+
+export interface StrategySummaryItem {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  strategy_hash: string;
+  universe: string[];
+  world_risk_mode: string;
+  n_tactical_rules: number;
+  file?: string;
+}
+
+export interface StrategyListResponse {
+  strategies_dir: string;
+  count: number;
+  strategies: StrategySummaryItem[];
+}
+
+export interface StrategyCompiledRuleMeta {
+  id: string;
+  action: string;
+  node_count: number;
+}
+
+export interface StrategyDetailResponse extends StrategySummaryItem {
+  manifest_yaml: string;
+  manifest: Record<string, unknown>;
+  compiled_profile: Record<string, unknown>;
+  hypotheses: Record<string, boolean>;
+  tactical_rules: StrategyCompiledRuleMeta[];
+}
+
+export interface StrategyValidateResponse {
+  ok: boolean;
+  strategy_id: string;
+  strategy_hash: string;
+  manifest: Record<string, unknown>;
+  compiled_profile: Record<string, unknown>;
+  hypotheses: Record<string, boolean>;
+  tactical_rules: StrategyCompiledRuleMeta[];
+}
+
+export interface StrategyShadowRuntimeView {
+  strategy_id: string;
+  strategy_hash: string;
+  world_risk_mode: string;
+  tactical_rules: string[];
+  tactical_trades: number;
+  tactical_realized_pnl?: number;
+  tactical_unrealized_pnl?: number;
+  open_tactical: Record<string, unknown>[];
+}
+
+export interface ShadowSleeveView {
+  sleeve_id: string;
+  label: string;
+  kind: string;
+  status: string;
+  created_ts: string;
+  config_hash: string;
+  starting_equity?: number;
+  equity?: number;
+  return_pct: number;
+  max_dd_pct: number;
+  trades: number;
+  positions?: Record<string, number>;
+  profile_name?: string;
+  risk_scale?: number;
+  metadata?: Record<string, unknown>;
+  strategy_runtime?: StrategyShadowRuntimeView;
+}
+
+export interface SleevesResponse {
+  live_config_locked: boolean;
+  active_count: number;
+  sleeves: ShadowSleeveView[];
+}
+
+export interface StrategyShadowDeployResponse {
+  ok: boolean;
+  sleeve_id: string;
+  strategy_id: string;
+  strategy_hash: string;
+  live_untouched: boolean;
+  sleeve: ShadowSleeveView;
+}
+
+export interface StrategyBacktestResultView {
+  dataset?: string;
+  margin_model?: string;
+  fractional?: boolean;
+  n_days?: number;
+  total_return_pct?: number;
+  cagr_pct?: number;
+  sharpe?: number;
+  sortino?: number;
+  calmar?: number;
+  max_dd_pct?: number;
+  ann_vol_pct?: number;
+  trades?: number;
+  win_rate?: number;
+  profit_factor?: number;
+  hypotheses?: Record<string, Record<string, number>>;
+}
+
+export interface StrategyWalkForwardView {
+  n_folds?: number;
+  median_test_sharpe?: number;
+  min_test_sharpe?: number;
+  mean_test_return_pct?: number;
+  oos_gate?: { passed?: boolean; reasons?: string[] };
+  folds?: Array<{
+    fold: number;
+    test_return_pct?: number;
+    test_sharpe?: number;
+    test_max_dd_pct?: number;
+    test_trades?: number;
+  }>;
+}
+
+export interface StrategyBacktestResponse {
+  ok: boolean;
+  strategy_id: string;
+  strategy_hash: string;
+  result: StrategyBacktestResultView;
+  walk_forward: StrategyWalkForwardView | null;
+}
+
+export interface PublicLeaderboardEntry {
+  strategy_id: string;
+  name: string;
+  version: string;
+  author_handle: string;
+  world_risk_mode: string;
+  n_tactical_rules: number;
+  universe_size: number;
+  strategy_hash: string;
+  latest_revision: number;
+  backtest: {
+    tier: string;
+    sharpe: number | null;
+    cagr_pct: number | null;
+    total_return_pct: number | null;
+    max_dd_pct: number | null;
+    trades: number | null;
+    win_rate: number | null;
+    oos_passed: boolean | null;
+    finished_ts: string | null;
+  } | null;
+  shadow_live: {
+    sleeve_id: string;
+    status: string;
+    return_pct: number | null;
+    max_dd_pct: number | null;
+    trades: number;
+    open_positions_count: number;
+    world_risk_mode: string | null;
+    tactical_trades: number;
+    open_tactical_count: number;
+    capital_at_risk_usd: number;
+  } | null;
+}
+
+export interface PublicLeaderboardResponse {
+  ok: boolean;
+  sanitized: boolean;
+  bridge_status: string;
+  count: number;
+  entries: PublicLeaderboardEntry[];
+}

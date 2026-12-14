@@ -57,6 +57,9 @@ import { useOutlook } from "./state/world";
 const WorldView = lazy(() =>
   import("./components/world/WorldView").then((m) => ({ default: m.WorldView })),
 );
+const StrategyStudio = lazy(() =>
+  import("./components/StrategyStudio").then((m) => ({ default: m.StrategyStudio })),
+);
 
 type Probe = "unknown" | "down" | "auth";
 
@@ -188,6 +191,7 @@ const PAGE_SECTIONS: Record<WorkspaceTab, readonly string[]> = {
   world: ["wd-map", "wd-matrix", "wd-wire"],
   risk: ["rk-stats", "rk-limits", "rk-sizing", "rk-strategies", "rk-activity"],
   ledgers: ["lg-books", "lg-profile"],
+  studio: ["st-editor", "st-backtest", "st-leaderboard"],
 };
 
 function activeComms(view: ConsoleView): CommoditySnapshot[] {
@@ -449,6 +453,28 @@ function WorkspaceContent({ view }: { view: ConsoleView }) {
   if (tab === "market") return <MarketsPage view={view} />;
   if (tab === "risk") return <RiskPage view={view} />;
   if (tab === "ledgers") return <LedgersPage view={view} />;
+  if (tab === "studio") {
+    return (
+      <div className="ws-view ws-view-studio">
+        <PageHead
+          title="Strategy Studio"
+          desc="Author, validate, 5y-backtest, and shadow-deploy declarative strategies without touching engine code."
+          ids={PAGE_SECTIONS.studio}
+        />
+        <Suspense
+          fallback={
+            <Panel id="studio-loading" title="Declarative Strategy Studio" scope="portfolio">
+              <div className="panel-pad">
+                <Skeleton lines={6} />
+              </div>
+            </Panel>
+          }
+        >
+          <StrategyStudio view={view} />
+        </Suspense>
+      </div>
+    );
+  }
 
   if (tab === "positions") {
     const p = view.snapshot?.portfolio;
