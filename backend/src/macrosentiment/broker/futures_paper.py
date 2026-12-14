@@ -194,7 +194,7 @@ class FuturesPaperBroker:
         lot_step: float | None = None,
         min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL,
         min_commission: float = 0.0,
-        margin_model: str = "cfd",
+        margin_model: str = "cme",
         roll_cost_mult: float = 1.0,
         cfd_dated: bool = False,
     ) -> None:

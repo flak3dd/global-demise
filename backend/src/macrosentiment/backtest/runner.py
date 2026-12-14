@@ -19,6 +19,7 @@ import math
 import sqlite3
 import statistics
 import tempfile
+import threading
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -37,7 +38,13 @@ from macrosentiment.config import (
 from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityBar
 from macrosentiment.core.oos_gate import OOSGateReport, evaluate_oos_gate
-from macrosentiment.core.regime import Regime, RegimeMachine, RegimeParams, quantile_remap_params
+from macrosentiment.core.regime import (
+    CalibrationGuard,
+    Regime,
+    RegimeMachine,
+    RegimeParams,
+    calibrate_regime_params,
+)
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.sentiment_gate import evaluate_sentiment
 from macrosentiment.core.strategy_spec import CompiledStrategy
@@ -304,6 +311,9 @@ class StressSuiteResult:
         }
 
 
+_REGIME_MULT_LOCK = threading.RLock()
+
+
 def _sharpe_and_psr(daily_excess_rets: Sequence[float]) -> tuple[float, float]:
     """Annualised Sharpe on daily excess returns + Probabilistic Sharpe Ratio P(SR > 0)."""
     n = len(daily_excess_rets)
@@ -361,7 +371,8 @@ def _equity_metrics(daily_eq: list[tuple[datetime, float]], start_eq: float, tbi
         dd = (e - peak) / peak if peak > 0 else 0.0
         if dd < max_dd:
             max_dd = dd
-    calmar = (cagr / abs(max_dd)) if abs(max_dd) > 1e-9 else 0.0
+    # Calmar on EXCESS CAGR over T-bills: flat cash yield must not make a losing strategy look attractive.
+    calmar = ((cagr - tbill_rate) / abs(max_dd)) if abs(max_dd) > 1e-9 else 0.0
     return {
         "final_equity": round(final_eq, 2),
         "total_ret_pct": round(total_ret * 100.0, 2),
@@ -397,6 +408,9 @@ def _run_window(
     oos_end_date: date | None = None,
 ) -> tuple[BacktestResult, list[float], dict[str, Any]]:
     """Run one strictly causal backtest window; optionally split by ``train_end_date`` + purge gap."""
+    # ShadowSleeveBook twins read the module-global REGIME_MULTIPLIER, so an ANXIETY override must be applied under a
+    # process-wide lock (concurrent backtests would otherwise race each other and the live engine's reads).
+    _REGIME_MULT_LOCK.acquire()
     orig_anx = REGIME_MULTIPLIER[Regime.ANXIETY]
     eff_anx = orig_anx if cfg.anxiety_mult is None else float(cfg.anxiety_mult)
     REGIME_MULTIPLIER[Regime.ANXIETY] = eff_anx
@@ -500,15 +514,17 @@ def _run_window(
                 gt_hist = list(slot.features.g_tilde_history)
                 nz = next((i for i, v in enumerate(ft_hist) if abs(v) > 1e-9), len(ft_hist))
                 base_p = RegimeParams()
+                remap_core, _calib_diag = calibrate_regime_params(
+                    ft_hist[nz:],
+                    fr_hist[nz:],
+                    fv_hist[nz:],
+                    gt_hist[nz:],
+                    n_total=len(ft_hist),
+                    base=base_p,
+                    guard=CalibrationGuard(min_valid=120),
+                )
                 remapped = replace(
-                    quantile_remap_params(
-                        ft_hist[nz:],
-                        fr_hist[nz:],
-                        fv_hist[nz:],
-                        gt_hist[nz:],
-                        base=base_p,
-                        min_obs=120,
-                    ),
+                    remap_core,
                     max_gap_min=10_080,
                     confirm_min=1_440,
                     min_state_min=2_880,
@@ -605,7 +621,7 @@ def _run_window(
                 no_fear_eq_vals.append(eng.ledgers.no_fear.cash)
 
                 for fl in eng.broker.fills[fills_seen:]:
-                    net_f = fl.realized_pnl - fl.commission
+                    net_f = fl.realized_pnl  # already net of commission (FuturesPaperBroker)
                     if fl.sleeve == "direction" or fl.hypothesis in ("H5+H6", "H5", "H6"):
                         cum_realized_by_sleeve["H5+H6"] += net_f
                     elif fl.hypothesis == "H3" or fl.hypothesis.startswith("RULE:"):
@@ -671,7 +687,7 @@ def _run_window(
             pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
             fills_by_root: dict[str, int] = {r: 0 for r in UNIVERSE_ORDER}
             for fl in eng.broker.fills:
-                pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl - fl.commission
+                pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl
                 fills_by_root[fl.root] = fills_by_root.get(fl.root, 0) + 1
             for pos in eng.broker.positions.values():
                 pnl_by_root[pos.root] = pnl_by_root.get(pos.root, 0.0) + pos.unrealized_pnl
@@ -688,7 +704,7 @@ def _run_window(
             h56_ex_ret_pct = (prev_h56_cum / cfg.starting_equity) * 100.0
             h3_ex_ret_pct = (prev_h3_cum / cfg.starting_equity) * 100.0
 
-            h56_trades = sum(1 for fl in eng.broker.fills if fl.sleeve == "direction")
+            h56_trades = sum(1 for t in eng.broker.closed_trades if t.sleeve == "direction")
             h3_trades = sum(
                 1
                 for t in eng.broker.closed_trades
@@ -729,8 +745,9 @@ def _run_window(
                 for i in range(1, len(no_fear_eq_vals))
                 if no_fear_eq_vals[i - 1] > 0
             ]
-            cvar_95_val = cvar(daily_raw_rets, alpha=0.05) * 100.0
-            nf_cvar_95_val = cvar(nf_raw_rets, alpha=0.05) * 100.0
+            nf_ex_rets = [r - rf_daily for r in nf_raw_rets]
+            cvar_95_val = cvar(daily_ex_rets, alpha=0.05) * 100.0
+            nf_cvar_95_val = cvar(nf_ex_rets, alpha=0.05) * 100.0
             fear_cvar_red = (
                 ((nf_cvar_95_val - cvar_95_val) / nf_cvar_95_val) * 100.0 if nf_cvar_95_val > 1e-9 else 0.0
             )
@@ -869,6 +886,7 @@ def _run_window(
             return res, daily_ex_rets, trace
     finally:
         REGIME_MULTIPLIER[Regime.ANXIETY] = orig_anx
+        _REGIME_MULT_LOCK.release()
 
 
 def run_stitched_backtest(

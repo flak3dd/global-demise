@@ -364,3 +364,31 @@ def test_cfd_realistic_twin_zero_tbill_swap_spread_and_50pct_mco():
     assert mco_suite.cfd_realistic.mco_liquidations == 1
     assert mco_suite.cfd_realistic.positions.get("CL", 0.0) == 0.0
     assert mco_suite.cfd_realistic.cash >= 0.0
+
+
+def test_cfd_broker_charges_spread_not_commission_and_pays_no_tbill():
+    """CFD economics: no exchange commission, half-spread in the fill price, financing debit, 0% T-bill yield."""
+    from macrosentiment.broker.futures_paper import cfd_spread_bps
+
+    cfd = FuturesPaperBroker(starting_equity=10_000.0, lot_step=0.001, margin_model="cfd")
+    cme = FuturesPaperBroker(starting_equity=10_000.0, lot_step=0.001, margin_model="cme")
+    spec = SPECS["CL"]
+    assert cfd.commission(spec, 1.0) == 0.0
+    assert cme.commission(spec, 1.0) > 0.0
+    ts = datetime(2026, 11, 20, 19, 30, tzinfo=UTC)
+    f_cfd, _ = cfd.rebalance_direction_book(
+        ts=ts, root="CL", contract="CLZ26", target_qty=0.05, ref_price=80.0, atr_1d=2.0, regime=Regime.CALM
+    )
+    f_cme, _ = cme.rebalance_direction_book(
+        ts=ts, root="CL", contract="CLZ26", target_qty=0.05, ref_price=80.0, atr_1d=2.0, regime=Regime.CALM
+    )
+    assert f_cfd is not None and f_cme is not None
+    assert f_cfd.price > f_cme.price  # buyer pays half the OTC spread on top of the slippage ticks
+    assert f_cfd.slippage_pts >= 0.5 * (cfd_spread_bps(spec, Regime.CALM) / 10_000.0) * 80.0
+    assert cfd.accrue_daily_tbill() == 0.0 and cme.accrue_daily_tbill() > 0.0
+    cash_before = cfd.cash
+    fin = cfd.accrue_daily_cfd_financing()
+    assert fin > 0.0 and cfd.cash == pytest.approx(cash_before - fin)
+    assert cme.accrue_daily_cfd_financing() == 0.0
+    dated = FuturesPaperBroker(starting_equity=10_000.0, lot_step=0.001, margin_model="cfd", cfd_dated=True)
+    assert dated.accrue_daily_cfd_financing() == 0.0

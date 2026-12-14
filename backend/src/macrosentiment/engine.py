@@ -1731,7 +1731,7 @@ class Engine:
 
             prices_map[root] = b.close
             contracts_map[root] = b.held_contract
-            dirs_map[root] = feats.direction
+            dirs_map[root] = self._effective_direction(feats)
             carry_map[root] = feats.carry_comp
             trend_map[root] = feats.trend_comp
             rv_map[root] = feats.rv_ewma_ann

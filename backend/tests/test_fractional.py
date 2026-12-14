@@ -91,11 +91,12 @@ def test_fractional_pnl_matches_notional_move_and_commission_scales():
     # A large fractional fill pays the proportional fee, not the floor
     assert b.commission(spec, 2.5) == pytest.approx(2.5 * fee_per_contract(spec, True))
     # Margin scales with quantity (CFD 5% for Gold; legacy CME keeps fixed exec_margin)
-    b.rebalance_direction_book(
+    b_cfd = _frac_broker(margin_model="cfd")
+    b_cfd.rebalance_direction_book(
         ts=T0, root="GC", contract="GCZ26", target_qty=0.05, ref_price=3_900.0, atr_1d=40.0, regime=Regime.CALM
     )
-    gc_pos = b.positions["direction:GC"]
-    assert b.direction_margin_used({"GC": Regime.CALM}) == pytest.approx(0.05 * gc_pos.notional_usd)
+    gc_pos = b_cfd.positions["direction:GC"]
+    assert b_cfd.direction_margin_used({"GC": Regime.CALM}) == pytest.approx(0.05 * gc_pos.notional_usd)
 
     b_cme = FuturesPaperBroker(
         starting_equity=10_000.0, prefer_micro=True, lot_step=0.001, min_trade_notional=100.0, min_commission=0.10,
