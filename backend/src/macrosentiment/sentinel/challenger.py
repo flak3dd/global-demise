@@ -18,11 +18,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from macrosentiment.config import STRATEGY_PROFILES
+from macrosentiment.config import DEFAULT_FEAR_FLOOR, DEFAULT_FEAR_KAPPA, STRATEGY_PROFILES
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.sizing_c import m_fear
 
-from .analyst import ForecastRow, max_drawdown
+from .analyst import ForecastRow, cvar_tail_comparison, max_drawdown
 from .archivist import Archivist, canon, iso
 from .conceptualiser import SPECS, HypothesisSpec, latest_status, set_status
 from .stitcher import StitchedBar, StitchedDataset, stitch_bars
@@ -33,7 +33,8 @@ TARGET_VOL = 0.10
 MAX_W = 2.0
 _BAL = STRATEGY_PROFILES["balanced"]
 CHAMPION: dict[str, Any] = {
-    "fear_kappa": 0.5,
+    "fear_kappa": DEFAULT_FEAR_KAPPA,
+    "fear_floor": DEFAULT_FEAR_FLOOR,
     "regime_mult": {r.value: m for r, m in REGIME_MULTIPLIER.items()},
     "deadband": 0.0,
     "rebalance_band": _BAL.rebalance_band,
@@ -72,6 +73,7 @@ class EvalResult:
 def _params(mutation: Mapping[str, Any]) -> dict[str, Any]:
     p: dict[str, Any] = {
         "fear_kappa": CHAMPION["fear_kappa"],
+        "fear_floor": CHAMPION["fear_floor"],
         "regime_mult": dict(CHAMPION["regime_mult"]),
         "deadband": CHAMPION["deadband"],
         "rebalance_band": CHAMPION["rebalance_band"],
@@ -80,6 +82,8 @@ def _params(mutation: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "fear_kappa" in mutation:
         p["fear_kappa"] = float(mutation["fear_kappa"])
+    if "fear_floor" in mutation:
+        p["fear_floor"] = max(0.20, min(0.75, float(mutation["fear_floor"])))
     if "regime_mult" in mutation:
         p["regime_mult"].update({k: float(v) for k, v in mutation["regime_mult"].items()})
     if "deadband" in mutation:
@@ -104,7 +108,11 @@ def _weight(b: StitchedBar, p: Mapping[str, Any], w_prev: float = 0.0) -> float:
         return 0.0
     reg = str(b.regime or "calm")
     m_reg = p["regime_mult"].get(reg, 1.0)
-    mf = m_fear(float(b.f_tilde or 0.0), kappa=p["fear_kappa"])
+    mf = m_fear(
+        float(b.f_tilde or 0.0),
+        kappa=float(p.get("fear_kappa", DEFAULT_FEAR_KAPPA)),
+        floor=float(p.get("fear_floor", DEFAULT_FEAR_FLOOR)),
+    )
     iv = b.iv30_pct
     vol = iv / 100.0 if iv and iv > 1 else 0.30
     raw_w = max(-MAX_W, min(MAX_W, d * m_reg * mf * (TARGET_VOL * p["size_mult"]) / vol))
@@ -175,6 +183,7 @@ def eval_replay(spec: HypothesisSpec, data: LabData) -> EvalResult:
     ch_mdd = max_drawdown(eq_c)
     cp_mdd = max_drawdown(eq_k)
     turn_ratio = (turn_ch / turn_c) if turn_c > 1e-12 else (1.0 if turn_ch <= 1e-12 else 99.0)
+    tail_cmp = cvar_tail_comparison(c_ex, k_ex, alpha=0.05)
     summary = {
         "challenger_excess_total": sum(c_ex),
         "champion_excess_total": sum(k_ex),
@@ -182,6 +191,10 @@ def eval_replay(spec: HypothesisSpec, data: LabData) -> EvalResult:
         "challenger_max_dd": ch_mdd,
         "champion_max_dd": cp_mdd,
         "marginal_dd": ch_mdd - cp_mdd,
+        "challenger_cvar_95": tail_cmp["challenger_cvar"],
+        "champion_cvar_95": tail_cmp["champion_cvar"],
+        "cvar_reduction_pct": tail_cmp["cvar_reduction_pct"],
+        "cvar_tail_ok": tail_cmp["tail_risk_ok"],
         "champion_decisions": n_dec_c,
         "challenger_turnover": turn_ch,
         "champion_turnover": turn_c,

@@ -305,6 +305,14 @@ export interface PortfolioView {
   operator_flatten_trades?: number;
   operator_net_pnl?: number;
   system_net_pnl?: number;
+  // Daily utilisation & entry gate-block telemetry.
+  realised_vol_ann?: number;
+  target_vol_ann?: number;
+  vol_utilization_ratio?: number;
+  gross_notional_utilization_ratio?: number;
+  underutilized?: boolean;
+  entry_gate_blocks?: Record<string, number>;
+  pre_event_trims?: number;
 }
 
 export interface HypothesisView {

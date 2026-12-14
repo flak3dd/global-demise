@@ -1,4 +1,4 @@
-.PHONY: run run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
+.PHONY: run run-pilot run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-ablate-trims backtest-calibrate-fear backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
 
 # Plain `make` = `make run` = build the UI and start LIVE paper trading (real CME/CFTC/Cboe data + live
 # news wires, CFR conflicts feeding the capped conflict channel). `make synthetic` = offline replay.
@@ -41,9 +41,12 @@ live: build
 
 serve: live
 
-# Strategy profiles (MSA_STRATEGY_PROFILE; `make run` = balanced). Same live feed and base risk settings;
-# the profile scales size/thresholds/stops/horizons (see README "Strategy profiles"). Uses :8000 and the
-# default DB like `make run` — stop the balanced instance first, or set MSA_PORT + MSA_DB_PATH to run side by side.
+# Concentrated whole-lot pilot (CL, GC, HG active; NG, SI, ZC, ZS, ZW watch-only; $250k whole-lot)
+run-pilot: build
+	cd backend && MSA_FEED=live MSA_STARTING_EQUITY=250000 MSA_FRACTIONAL=0 MSA_MARGIN_MODEL=cme MSA_PILOT_CONCENTRATED=1 MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
+
+# Strategy profiles (MSA_STRATEGY_PROFILE; `make run` = balanced). Note: `active` is research-only
+# (OOS -7.69% vs T-bills, Sharpe -0.50, 3,424 fills) and blocked from live capital.
 run-active: build
 	cd backend && MSA_FEED=live MSA_STRATEGY_PROFILE=active MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
 
@@ -55,32 +58,28 @@ synthetic: build
 	cd backend && MSA_FEED=synthetic uv run python -m macrosentiment
 
 # ---- Offline backtest (deterministic seed-42 synthetic replay) ---------------------------------------
-# Same engine/broker/breaker, replayed headless on 5-min synthetic bars (78 bars per session) beside
-# the live engine: isolated port + DB + world DB per run. `backtest` replays the EXACT boosted live
-# boot env (3x/3x, sigma 0.90, active profile, 90d warmup); `backtest-baseline` replays the legacy
-# wrapper defaults (sigma 0.10, balanced 1.0/1.0). Identical MSA_SEED => both walk the SAME price
-# paths, so any fill/PnL divergence is pure sizing config. MSA_BAR_INTERVAL_S=0.05 ~ 0.1 s/bar wall.
-# Progress: `make backtest-status` (or `python3 scripts/backtest_report.py`). Stop: `make backtest-stop`.
+# Canonical 0.10 vol target (balanced vs patient); the legacy 0.90 / 3x boosted env was removed so
+# utilisation is measured and fixed at source instead of compensated by an inflated vol target.
 backtest:
 	@mkdir -p $(CURDIR)/data/backtest
 	@cd backend && MSA_FEED=synthetic MSA_PORT=8001 MSA_WARMUP_DAYS=90 \
-		MSA_DB_PATH=$(CURDIR)/data/backtest/boosted.sqlite3 \
-		MSA_WORLD_DB_PATH=$(CURDIR)/data/backtest/world_boosted.sqlite3 \
-		MSA_SIZE_MULT=3.0 MSA_RISK_MULT=3.0 MSA_SIGMA_TARGET=0.90 MSA_BOOK_RISK_FRAC=0.006 \
-		MSA_STRATEGY_PROFILE=active MSA_BAR_INTERVAL_S=0.05 MSA_CONFLICTS=0 \
+		MSA_DB_PATH=$(CURDIR)/data/backtest/balanced.sqlite3 \
+		MSA_WORLD_DB_PATH=$(CURDIR)/data/backtest/world_balanced.sqlite3 \
+		MSA_SIGMA_TARGET=0.10 MSA_BOOK_RISK_FRAC=0.006 \
+		MSA_STRATEGY_PROFILE=balanced MSA_BAR_INTERVAL_S=0.05 MSA_CONFLICTS=0 \
 		nohup uv run --no-sync python -m macrosentiment \
-		>> $(CURDIR)/data/backtest/boosted.log 2>&1 < /dev/null &
-	@echo "backtest(BOOSTED) launching on :8001 -> data/backtest/boosted.log"
+		>> $(CURDIR)/data/backtest/balanced.log 2>&1 < /dev/null &
+	@echo "backtest(BALANCED canonical 0.10) launching on :8001 -> data/backtest/balanced.log"
 
 backtest-baseline:
 	@mkdir -p $(CURDIR)/data/backtest
 	@cd backend && MSA_FEED=synthetic MSA_PORT=8002 MSA_WARMUP_DAYS=90 \
-		MSA_DB_PATH=$(CURDIR)/data/backtest/legacy.sqlite3 \
-		MSA_WORLD_DB_PATH=$(CURDIR)/data/backtest/world_legacy.sqlite3 \
-		MSA_SIGMA_TARGET=0.10 MSA_BOOK_RISK_FRAC=0.006 MSA_BAR_INTERVAL_S=0.05 MSA_CONFLICTS=0 \
+		MSA_DB_PATH=$(CURDIR)/data/backtest/patient.sqlite3 \
+		MSA_WORLD_DB_PATH=$(CURDIR)/data/backtest/world_patient.sqlite3 \
+		MSA_STRATEGY_PROFILE=patient MSA_SIGMA_TARGET=0.10 MSA_BOOK_RISK_FRAC=0.006 MSA_BAR_INTERVAL_S=0.05 MSA_CONFLICTS=0 \
 		nohup uv run --no-sync python -m macrosentiment \
-		>> $(CURDIR)/data/backtest/legacy.log 2>&1 < /dev/null &
-	@echo "backtest(LEGACY baseline) launching on :8002 -> data/backtest/legacy.log"
+		>> $(CURDIR)/data/backtest/patient.log 2>&1 < /dev/null &
+	@echo "backtest(PATIENT canonical 0.10) launching on :8002 -> data/backtest/patient.log"
 
 backtest-status:
 	@python3 scripts/backtest_report.py 8001 8002
@@ -99,6 +98,12 @@ backtest-cv:
 
 backtest-ablate-anxiety:
 	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --equity 250000 --whole-lots --ablate-anxiety
+
+backtest-ablate-trims:
+	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --equity 250000 --whole-lots --ablate-trims
+
+backtest-calibrate-fear:
+	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --equity 250000 --whole-lots --calibrate-fear
 
 backtest-stress:
 	cd backend && uv run python -m macrosentiment.backtest --years 5 --profile balanced --equity 250000 --whole-lots --stress-test

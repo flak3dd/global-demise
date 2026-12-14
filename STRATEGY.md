@@ -402,8 +402,19 @@ All eight institutional controls are implemented in code and governed by the ope
 | **P0 (OPEN)** | **Procure 10-year licensed individual-contract `F1/F2/F3` archive & pass 13-check Signal/LOMO Suite** | Free CNBC data leaves `H5` carry inactive on `89.8%` of OOS (`10.2% < 80%` required) and leaves `USD 250k` concentrated in `HG` (`66.3%`). Use `scripts/ingest_licensed_curve.py` (`fetch-databento` or `normalize` CSI/FirstRate) + `backtest --csv-dir ... --signal-suite --write-gate` targeting `PSR >= 0.95`, `>= 4` active roots, and LOMO drop-top-1 `>= +0.25`. |
 | **P0 (OPEN)** | **Execute 20-session IBKR Paper Shadow Burn-In** | All code, 9/9 wire tests, preflight CLI (`make burnin-preflight`), and Web/iOS burn-in UI are ready, but live IBKR Gateway/TWS has not yet been connected (`live_ibkr_paper_ready: false`). Requires paid CME non-pro Level 1 data, `20` sessions, `0` hard breaches, weekly `< 2s` kill drills, and signed report in `audit_log`. |
 | **P1 (OPEN)** | **Resolve `USD 250k` whole-lot breadth vs equity tier** | At `USD 250k` (`sigma_target=0.10`, `book_risk_frac=0.006`), `5/8` non-micro or higher-margin roots (`NG`, `SI`, `ZC`, `ZS`, `ZW`) floor to `0` whole lots, giving `0.62%` realized vol vs `10%` target. Requires either full `F1/F2/F3` carry signal strength, higher pilot equity (`core/capital_tier.py`), or reviewed Stage 2 root/budget approval. |
-| **P2 (OPEN)** | **Specify & implement §7.2 pre-event gap trim** | Five operational ambiguities documented in §8.2(8) plus full WASDE/FOMC/CPI/OPEC calendar coverage must be defined before adding reduce-only pre-event trims. |
+| **P2 (DONE)** | **Pre-event existing-position trim (`core/pit.py`, `futures_paper.py`, `engine.py`)** | Implemented scheduled Tier-A calendar (EIA Petroleum/NatGas, USDA WASDE, OPEC+ Ministerial, FOMC, NFP) + reduce-only `apply_pre_event_trim` cutting existing exposure into the 2% gap / grain limit-lock cap; required before live capital (`MSA_PRE_EVENT_TRIM=1`). |
 | **P2 (OPEN)** | **Validate Conflict Channel & Calibrate CFD Quotes** | `conflict_channel.py` weights (`0.15` / cap `0.15`) are unvalidated OOS; CFD spreads/financing remain uncalibrated against 20 sessions of live dealer quotes (only needed if CFD fallback is ever pursued). |
+
+### 13.1 Nine-Point Institutional Audit & Empirical Calibration (2026-12-14)
+1. **Daily Utilisation & Gate-Block Logging:** `Engine` now publishes `realised_vol_ann / target_vol_ann`, `gross_notional / cap`, `underutilized` (`< 20%`), and per-gate `entry_gate_blocks` on every daily settlement (`utilisation_report` + `audit_log` + `StateSnapshot.portfolio`). On free 5y OOS data, utilisation is `5.7%` vol / `0.4%` gross cap on `$250k` whole-lot (blocked `7,712` times by `lot_rounding` because absent H5 carry halves `|D|`), and `11.1%–15.8%` vol on `$10k` fractional. Accidental `MSA_SIGMA_TARGET=0.90` / `3x` Makefile backtest target removed.
+2. **Honest Carry Claim & Concentrated Pilot:** `OOSGateReport` and `BacktestResult` now carry `h5_carry_active`, `h5_carry_active_pct`, and `effective_direction_label` (`H6-only` whenever `< 80%` carry coverage). Added `PILOT_CONCENTRATED_ROOTS = ("CL", "GC", "HG")` (`MSA_PILOT_CONCENTRATED=1`, `make run-pilot`, `backtest --pilot-roots`).
+3. **Small-Size Fractional Churn & `active` Guard:** Routine daily fractional same-side partial resizes now respect `min_trade_notional` (exits, overlay trims, pre-event trims, and breaker cuts remain exempt). On `$10k` CME fractional, lifting `min_trade_notional` to `$300` cut fills `1,765 -> 507` (`-71%`), fees `$187.10 -> $56.40`, and improved 5y return by `+558 bps` (`-5.52% -> +0.06%` vs T-bills, Excess Sharpe `-0.72 -> +0.02`). `active` profile is locked in `RESEARCH_ONLY_PROFILES` and blocked from live capital in `check_live_trading_allowed`.
+4. **`ANXIETY` Locked at `0.90`:** `REGIME_MULTIPLIER[Regime.ANXIETY] == Settings.anxiety_mult == 0.90`.
+5. **Small Trims Proven via Profile-Parity Twin & Controlled A/B (`--ablate-trims`):** Fixed `no_trim_twin` / `no_fear_twin` to inherit active `StrategyProfile` mechanics. Controlled A/B of small `8% / 25%` trims vs trims-OFF yielded `dRet = +0.000%` (`$250k` whole-lot) and `dRet = -0.060%` / `dExSh = -0.015` (`$10k` CFD) — trims remain small (`8% / 25%`) and are not inflated without positive OOS proof.
+6. **`H3` & `H2b` Disabled Live; `H1` Capped:** `H3` is auto-disabled on live boot unless its OOS gate clears `>= 10` trades and positive excess Sharpe (`strategies/balanced_v32.yaml` & `patient_v32.yaml` set `H3: false`); `H2b` stays `research_only`; `H1` stays bounded by `10%` tactical reserve and `1.5%` (`0.75%` panic) open-risk cap.
+7. **`M_fear` OOS Calibration with CVaR Tail-Risk Criterion (`--calibrate-fear`):** Added `cvar_tail_risk` gate in `sentinel/reviewer.py` (fear-layer mutations cannot promote if 95% CVaR worsens) and purged 5-fold walk-forward OOS calibrator `calibrate_fear_layer_oos`. On `$250k` CME 5y OOS (`no_fear` CVaR95 `0.1710%`): `kappa=0.50` achieves the lowest tail loss (`CVaR95 0.0708%`, `-58.6%` reduction, full ExSh `+0.607`), `kappa=0.35` minimizes composite tail+Sharpe loss (`CVaR95 0.0736%`, `-57.0%`, WF pooled ExSh `+0.591`, median `+1.098`), while `kappa=0.25` lifts WF pooled ExSh to `+0.708` at `+12.6%` higher tail loss (`0.0797%`). `floor` is invariant across `[0.25, 0.50]`.
+8. **Pre-Event Existing-Position Trim:** Active on EIA, WASDE, OPEC+, FOMC, and NFP Tier-A releases (reduces `$250k` CME 95% CVaR from `0.078% -> 0.071%`, `-9%` tail loss, and enforces grain limit-lock / 2% gap safety; mandatory for live execution).
+9. **Parameter Single Source of Truth:** Removed the silent `if prof != STRATEGY_PROFILES["balanced"]` skip in `engine.py` (which had bypassed `8%/25%` trims and `2.5R` tactical targets at runtime under `balanced`), unified `signals.py` defaults to `STRATEGY_PROFILES["balanced"]`, aligned `Settings.starting_equity = PILOT_STARTING_EQUITY = 250_000.0`, and synced `README.md` with `STRATEGY_PROFILES`.
 
 ---
 
@@ -415,10 +426,12 @@ All eight institutional controls are implemented in code and governed by the ope
 cd backend && uv run pytest -q && uv run ruff check src tests
 cd frontend && npm run typecheck
 
-# 2. Run 5-fold purged CV, signal-arm isolation, LOMO suite, ANXIETY ablation & stress suite
+# 2. Run 5-fold purged CV, signal-arm isolation, LOMO suite, ANXIETY/trim ablations, M_fear CVaR calibration & stress suite
 make backtest-signal-suite
 make backtest-cv
 make backtest-ablate-anxiety
+make backtest-ablate-trims
+make backtest-calibrate-fear
 make backtest-stress
 
 # 3. Ingest & audit a licensed 10-year F1/F2/F3 archive (Databento / CSI / FirstRate)

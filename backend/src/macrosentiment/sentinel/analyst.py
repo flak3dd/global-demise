@@ -160,6 +160,44 @@ def sortino(rets: Sequence[float], periods: int = PERIODS_PER_YEAR) -> float | N
     return None if dn <= 1e-15 else _mean(rets) / dn * math.sqrt(periods)
 
 
+def cvar(rets: Sequence[float], alpha: float = 0.05) -> float:
+    """Empirical Conditional Value-at-Risk (Expected Shortfall) at tail probability ``alpha``.
+
+    Returns the mean loss magnitude of the worst ``alpha`` fraction of periods as a non-negative
+    decimal (e.g. ``0.012`` = 1.2% average tail loss in the worst 5% of periods; lower is safer).
+    """
+    if not rets:
+        return 0.0
+    a = max(0.005, min(0.50, float(alpha)))
+    ordered = sorted(float(r) for r in rets if math.isfinite(r))
+    if not ordered:
+        return 0.0
+    tail_n = max(1, int(math.ceil(len(ordered) * a)))
+    tail = ordered[:tail_n]
+    return max(0.0, -sum(tail) / len(tail))
+
+
+def cvar_tail_comparison(
+    challenger_rets: Sequence[float],
+    champion_rets: Sequence[float],
+    *,
+    alpha: float = 0.05,
+) -> dict[str, float | bool]:
+    """Compare 95% CVaR tail risk of a challenger against the champion (for risk-reduction layers)."""
+    ch_cvar = cvar(challenger_rets, alpha=alpha)
+    cp_cvar = cvar(champion_rets, alpha=alpha)
+    delta = ch_cvar - cp_cvar  # <= 0 means challenger reduces or preserves tail risk
+    reduction_pct = ((cp_cvar - ch_cvar) / cp_cvar * 100.0) if cp_cvar > 1e-12 else 0.0
+    return {
+        "alpha": alpha,
+        "challenger_cvar": round(ch_cvar, 6),
+        "champion_cvar": round(cp_cvar, 6),
+        "cvar_delta": round(delta, 6),
+        "cvar_reduction_pct": round(reduction_pct, 2),
+        "tail_risk_ok": ch_cvar <= cp_cvar + 1e-12,
+    }
+
+
 def skew_kurt(xs: Sequence[float]) -> tuple[float, float]:
     """Sample skewness and (non-excess) kurtosis; (0, 3) when degenerate."""
     n = len(xs)

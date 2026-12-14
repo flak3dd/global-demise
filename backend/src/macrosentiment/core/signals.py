@@ -10,8 +10,12 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
+from macrosentiment.config import STRATEGY_PROFILES
 from macrosentiment.core.features import CommodityBar, CommodityFeatures, WilderAtr
 from macrosentiment.core.regime import Regime, RegimeParams
+
+# Single source of truth for default overlay/tactical parameters (rebalanced `balanced` profile).
+_BALANCED_DEFAULTS = STRATEGY_PROFILES["balanced"]
 
 
 class Action(StrEnum):
@@ -50,11 +54,11 @@ class Candidate:
     sleeve: str = "overlay"  # direction | overlay | tactical
     stop_atr: float = 0.0
     k_stop: float = 2.0
-    target_r: float = 2.0
+    target_r: float = _BALANCED_DEFAULTS.tactical_target_r
     horizon: timedelta = timedelta(days=5)
     risk_frac: float = 0.0015
-    reduce_fraction: float = 0.10
-    max_cum_reduce: float = 0.30
+    reduce_fraction: float = _BALANCED_DEFAULTS.trim_frac
+    max_cum_reduce: float = _BALANCED_DEFAULTS.trim_max_cum
 
 
 # ---- Episodes & Universe-wide Declustering (§4.4, §10.1) ----------------------------------
@@ -338,7 +342,7 @@ class SignalContext:
     event_blackout: bool
     active_clusters: Sequence[NarrativeClusterSummary] = ()
     credit_stress_active: bool = False
-    h3_min_urgency: float = 0.60  # strategy profile (balanced 0.60)
+    h3_min_urgency: float = _BALANCED_DEFAULTS.h3_min_urgency  # single source of truth: balanced profile (0.65)
     h3_require_relevance: bool = False  # engine passes Settings.h3_require_relevance (default True)
     h3_require_tier1: bool = False  # engine passes Settings.h3_require_tier1 (default True)
     suppressed: list[tuple[str, str, str]] = field(default_factory=list)  # (hypothesis, cluster_id, reason)
@@ -406,7 +410,7 @@ class H1DemandMacroPanic(Hypothesis):
             sleeve="tactical",
             stop_atr=ctx.atr_1d,
             k_stop=2.0,
-            target_r=2.0,
+            target_r=_BALANCED_DEFAULTS.tactical_target_r,
             horizon=timedelta(days=10),
             risk_frac=0.0015,
         )
@@ -423,16 +427,17 @@ class H2aCrowdedLongTrim(Hypothesis):
             return None
         if not greed_rolling_over(ctx.g_hist, peak_min=ctx.regime_params.euph_enter_g):
             return None
+        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
         return Candidate(
             hypothesis=self.id,
             action=Action.REDUCE,
             root=ctx.root,
             contract=ctx.features.held_contract,
             lock_key=ctx.euphoria_episode_id,
-            reason="EUPHORIA + stretch >= 2.5 + G rolling over -> 10% long trim",
+            reason=f"EUPHORIA + stretch >= 2.5 + G rolling over -> {pct}% long trim",
             sleeve="overlay",
-            reduce_fraction=0.10,
-            max_cum_reduce=0.30,
+            reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
+            max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
         )
 
 
@@ -447,16 +452,17 @@ class H2aSCrowdedShortTrim(Hypothesis):
             return None
         if not greed_turning_up(ctx.g_hist, trough_max=-ctx.regime_params.euph_enter_g):
             return None
+        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
         return Candidate(
             hypothesis=self.id,
             action=Action.REDUCE,
             root=ctx.root,
             contract=ctx.features.held_contract,
             lock_key=ctx.crowded_short_episode_id,
-            reason="crowded_short + stretch <= -2.5 + G turning up -> 10% short trim",
+            reason=f"crowded_short + stretch <= -2.5 + G turning up -> {pct}% short trim",
             sleeve="overlay",
-            reduce_fraction=0.10,
-            max_cum_reduce=0.30,
+            reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
+            max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
         )
 
 
@@ -468,6 +474,7 @@ class H4aSwingDivergenceTrim(Hypothesis):
         div = ctx.hours.latest_divergence
         if div is None or ctx.direction_position == 0:
             return None
+        pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
         if div.kind == "high" and ctx.direction_position > 0:
             return Candidate(
                 hypothesis=self.id,
@@ -475,10 +482,10 @@ class H4aSwingDivergenceTrim(Hypothesis):
                 root=ctx.root,
                 contract=ctx.features.held_contract,
                 lock_key=f"{ctx.root}:swing:{div.fractal_ts.isoformat()}",
-                reason="Causal t+2 1h fractal high greed-fade divergence -> 10% long trim",
+                reason=f"Causal t+2 1h fractal high greed-fade divergence -> {pct}% long trim",
                 sleeve="overlay",
-                reduce_fraction=0.10,
-                max_cum_reduce=0.30,
+                reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
+                max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
             )
         if div.kind == "low" and ctx.direction_position < 0:
             return Candidate(
@@ -487,10 +494,10 @@ class H4aSwingDivergenceTrim(Hypothesis):
                 root=ctx.root,
                 contract=ctx.features.held_contract,
                 lock_key=f"{ctx.root}:swing:{div.fractal_ts.isoformat()}",
-                reason="Causal t+2 1h fractal low greed-bounce divergence -> 10% short trim",
+                reason=f"Causal t+2 1h fractal low greed-bounce divergence -> {pct}% short trim",
                 sleeve="overlay",
-                reduce_fraction=0.10,
-                max_cum_reduce=0.30,
+                reduce_fraction=_BALANCED_DEFAULTS.trim_frac,
+                max_cum_reduce=_BALANCED_DEFAULTS.trim_max_cum,
             )
         return None
 
@@ -540,7 +547,7 @@ class H3CommodityPlaybook(Hypothesis):
                 sleeve="tactical",
                 stop_atr=ctx.atr_1h,
                 k_stop=2.5,
-                target_r=2.0,
+                target_r=_BALANCED_DEFAULTS.tactical_target_r,
                 horizon=timedelta(days=3),
                 risk_frac=0.0025,
             )
@@ -560,6 +567,8 @@ def default_hypotheses() -> list[Hypothesis]:
     # book net of roll costs). MSA_ENABLE_H2B=1 lifts the research-only gate so the audited
     # POST /api/hypotheses/H2b toggle can enable it; the default stays research-only.
     h2b_promoted = os.environ.get("MSA_ENABLE_H2B", "").strip().lower() in {"1", "true", "yes", "on"}
+    trim_pct = int(round(_BALANCED_DEFAULTS.trim_frac * 100))
+    trim_cap = int(round(_BALANCED_DEFAULTS.trim_max_cum * 100))
     return [
         DirectionBookHypothesis(
             id="H5",
@@ -584,24 +593,24 @@ def default_hypotheses() -> list[Hypothesis]:
         ),
         H2aCrowdedLongTrim(
             id="H2a",
-            name="Euphoria Crowded-Long Trim (10%)",
+            name=f"Euphoria Crowded-Long Trim ({trim_pct}%)",
             action=Action.REDUCE,
             track="Track 1 — Direction Overlay",
-            description="EUPHORIA + price stretch ≥ 2.5 + G rollover → 10% step cut (30% cap).",
+            description=f"EUPHORIA + price stretch ≥ 2.5 + G rollover → {trim_pct}% step cut ({trim_cap}% cap).",
         ),
         H2aSCrowdedShortTrim(
             id="H2a-S",
-            name="Crowded-Short Contango Trim (10%)",
+            name=f"Crowded-Short Contango Trim ({trim_pct}%)",
             action=Action.REDUCE,
             track="Track 1 — Direction Overlay",
-            description="Symmetric mirror: crowded_short + stretch ≤ -2.5 + G bounce → 10% step cut.",
+            description=f"Symmetric mirror: crowded_short + stretch ≤ -2.5 + G bounce → {trim_pct}% step cut.",
         ),
         H4aSwingDivergenceTrim(
             id="H4a",
-            name="Swing Greed-Divergence Trim (10%)",
+            name=f"Swing Greed-Divergence Trim ({trim_pct}%)",
             action=Action.REDUCE,
             track="Track 1 — Direction Overlay",
-            description="Causal t+2 1h Panama fractal divergence vs G~ → 10% step cut (30% cap).",
+            description=f"Causal t+2 1h Panama fractal divergence vs G~ → {trim_pct}% step cut ({trim_cap}% cap).",
         ),
         H3CommodityPlaybook(
             id="H3",

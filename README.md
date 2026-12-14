@@ -26,34 +26,34 @@ make test && make lint
 ### Strategy profiles (`MSA_STRATEGY_PROFILE`)
 
 ```bash
-make run              # balanced (default) — identical to the pre-profile engine
-make run-active       # larger positions, traded more often, tighter stops, shorter tactical horizons
+make run              # balanced (default) — rebalanced patient-style bands & wider stops at ×1.0 size
+make run-pilot        # concentrated whole-lot pilot ($250k CME: CL, GC, HG active; other 5 watch-only)
 make run-patient      # smaller positions held longer, higher entry bar, wider stops, slower trims
+make run-active       # RESEARCH ONLY (OOS -7.69% vs T-bills, Sharpe -0.50, 3,424 fills — blocked from live)
 ```
 
-All three use the same live feed and base risk (`MSA_SIGMA_TARGET`, `MSA_BOOK_RISK_FRAC`); the profile scales them
-and sets the other knobs from one table in `backend/src/macrosentiment/config.py` (`STRATEGY_PROFILES`).
-`run-active`/`run-patient` use :8000 and the default DB like `make run`, so stop the balanced instance first (or
-set `MSA_PORT` + `MSA_DB_PATH` to run one beside it). Any single knob can be overridden on top of a profile:
+All three use the same live feed and base risk (`MSA_SIGMA_TARGET=0.10`, `MSA_BOOK_RISK_FRAC=0.006`); the profile
+scales them and sets every execution knob from one single-source-of-truth table in
+`backend/src/macrosentiment/config.py` (`STRATEGY_PROFILES`). Any single knob can be overridden on top of a profile:
 
-| Knob | env override | balanced | active | patient |
+| Knob | env override | balanced | active *(research only)* | patient |
 |---|---|---|---|---|
 | size multiplier (× vol target `MSA_SIGMA_TARGET`) | `MSA_SIZE_MULT` | 1.0 | 1.75 | 0.5 |
 | stop-risk multiplier (× `MSA_BOOK_RISK_FRAC` and tactical risk; hard cap) | `MSA_RISK_MULT` | 1.0 | 1.75 | 1.0 |
-| rebalance no-trade band | `MSA_REBALANCE_BAND` | 0.15 | 0.06 | 0.30 |
-| direction entry threshold \|D\| (open/add only) | `MSA_ENTRY_THRESHOLD` | 0 | 0 | 0.12 |
-| H3 narrative urgency to enter | `MSA_H3_MIN_URGENCY` | 0.60 | 0.50 | 0.70 |
-| direction stop (daily ATRs) | `MSA_DIR_K_STOP` | 3.0 | 2.25 | 4.5 |
-| tactical horizon × (H1 10d / H3 3d) | `MSA_TACTICAL_HORIZON_MULT` | 1.0 | 0.5 | 2.5 |
-| tactical stop × (H1 2.0 / H3 2.5 ATR) | `MSA_TACTICAL_K_STOP_MULT` | 1.0 | 0.8 | 1.5 |
-| tactical profit target (R) | `MSA_TACTICAL_TARGET_R` | 2.0 | 1.5 | 3.0 |
-| tactical trailing stop (stop-ATRs) | `MSA_TRAIL_ATR_MULT` | 1.5 | 1.0 | 2.5 |
-| overlay trim step / cumulative cap | `MSA_TRIM_FRAC` / `MSA_TRIM_MAX_CUM` | 0.10 / 0.30 | 0.15 / 0.40 | 0.05 / 0.20 |
+| rebalance no-trade band | `MSA_REBALANCE_BAND` | 0.25 | 0.06 | 0.35 |
+| direction entry threshold \|D\| (open/add only) | `MSA_ENTRY_THRESHOLD` | 0.06 | 0.0 | 0.12 |
+| H3 narrative urgency to enter | `MSA_H3_MIN_URGENCY` | 0.65 | 0.50 | 0.75 |
+| direction stop (daily ATRs) | `MSA_DIR_K_STOP` | 4.0 | 2.25 | 5.0 |
+| tactical horizon × (H1 10d / H3 3d) | `MSA_TACTICAL_HORIZON_MULT` | 1.25 | 0.5 | 2.5 |
+| tactical stop × (H1 2.0 / H3 2.5 ATR) | `MSA_TACTICAL_K_STOP_MULT` | 1.20 | 0.8 | 1.5 |
+| tactical profit target (R) | `MSA_TACTICAL_TARGET_R` | 2.5 | 1.5 | 3.0 |
+| tactical trailing stop (stop-ATRs) | `MSA_TRAIL_ATR_MULT` | 2.0 | 1.0 | 2.75 |
+| overlay trim step / cumulative cap | `MSA_TRIM_FRAC` / `MSA_TRIM_MAX_CUM` | 0.08 / 0.25 | 0.15 / 0.40 | 0.05 / 0.20 |
 | margin cap / tactical reserve (of equity) | `MSA_MAX_MARGIN_FRAC` / `MSA_TACTICAL_RESERVE_FRAC` | 0.40 / 0.10 | 0.70 / 0.175 | 0.40 / 0.10 |
 | gap-loss cap per position | `MSA_MAX_GAP_LOSS_FRAC` | 0.02 | 0.035 | 0.02 |
 | tactical open-risk cap × (1.5% calm / 0.75% panic) | `MSA_TACTICAL_RISK_CAP_MULT` | 1.0 | 1.75 | 1.0 |
 | hold 1 lot when fractional target ≥ (stop/gap/margin caps must still allow 1 lot) | `MSA_MIN_LOT_FRAC` | 0.6 | 0.6 | 0.4 |
-| exit hysteresis (lots) | `MSA_HOLD_FRAC` | off | off | 0.75 |
+| exit hysteresis (lots) | `MSA_HOLD_FRAC` | 0.50 | off | 0.75 |
 
 Active lifts every hard cap (margin, reserve, gap loss, stop-risk, tactical open risk) by exactly its ×1.75 size
 multiplier; patient keeps balanced's caps (its ×0.5 vol target makes it smaller). The gross-notional ≤ 3× equity
@@ -196,7 +196,10 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 | `MSA_CONFLICT_TRADING` | `1` | Conflict channel on: capped ΔF ≤ 0.15 on fear for exposed markets. `0` = previous behaviour, bit-identical |
 | `MSA_CONFLICT_WEIGHT` | `0.15` | ΔF per unit of conflict pressure (the 0.15 cap applies regardless) |
 | `MSA_WORLD_DB_PATH` | `data/world_intel.sqlite3` | CFR cache/snapshots + outlook forecast log |
-| `MSA_STARTING_EQUITY` | `10000` | Paper equity (USD) |
+| `MSA_STARTING_EQUITY` | `250000` | Single-source-of-truth §11.1 whole-lot pilot equity (USD); set `10000` for small-account fractional paper research |
+| `MSA_PILOT_CONCENTRATED` | `0` | `1` concentrates active execution on `CL,GC,HG` (whole-lot pilot) with `NG,SI,ZC,ZS,ZW` watch-only |
+| `MSA_PRE_EVENT_TRIM` | `1` | Trim existing open gap exposure before Tier-A releases (EIA, WASDE, OPEC+, FOMC, NFP); required before live capital |
+| `MSA_FEAR_KAPPA` / `MSA_FEAR_FLOOR` | `0.50` / `0.35` | `M_fear` hyperbolic scale & floor (calibrate OOS via `--calibrate-fear` with CVaR tail-risk gate) |
 | `MSA_ACTIVE_ROOTS` | all 8 (`CL,GC,NG,SI,HG,ZC,ZS,ZW`) | Comma-separated active execution roots (`MCL` + `MGC` … when `MSA_PREFER_MICRO=true`) |
 | `MSA_FRACTIONAL` | `1` (`make`/live; `Settings()` default off) | Fractional-contract paper mode — see below. `0` = whole lots, as before |
 | `MSA_LOT_STEP` | `0.001` | Fractional quantity step (exec contracts) |

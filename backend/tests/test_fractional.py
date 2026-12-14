@@ -147,13 +147,13 @@ def test_fractional_roll_trim_and_snapshot_round_trip():
     tiny.rebalance_direction_book(
         ts=T0, root="CL", contract="CLZ26", target_qty=0.05, ref_price=70.0, atr_1d=2.0, regime=Regime.CALM
     )
-    # A 10% cut of 0.05 contracts is 0.005 ($35 at $70 x PV 100): under MSA_MIN_TRADE_NOTIONAL ($100), but it is a
-    # *de-risking* fill, so it is exempt from the USD filter and goes through (review §5: the filter rejected every
-    # trim, leaving 0 overlay trims executed vs 42 below_min_trim).
+    # An 8% cut (balanced default) of 0.05 contracts is 0.004 ($28 at $70 x PV 100): under MSA_MIN_TRADE_NOTIONAL
+    # ($100), but it is a *de-risking* fill, so it is exempt from the USD filter and goes through (review §5: the
+    # filter rejected every trim, leaving 0 overlay trims executed vs 42 below_min_trim).
     tiny_fill, tiny_status = tiny.apply_overlay_trim(ts=T0, root="CL", hypothesis="H2a", ref_price=70.0, atr_1d=2.0,
                                                     regime=Regime.CALM)  # fmt: skip
-    assert tiny_status == "filled" and tiny_fill is not None and tiny_fill.qty == pytest.approx(-0.005)
-    assert tiny.direction_position("CL") == pytest.approx(0.045)
+    assert tiny_status == "filled" and tiny_fill is not None and tiny_fill.qty == pytest.approx(-0.004)
+    assert tiny.direction_position("CL") == pytest.approx(0.046)
     # Quantity rounding is still enforced independently of the USD filter: with the filter off, a trim that rounds
     # to 0 lots is skipped (spec §7.1 never rounds 0 up to 1).
     zero = _frac_broker(min_trade_notional=0.0)

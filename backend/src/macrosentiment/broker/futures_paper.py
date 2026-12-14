@@ -10,6 +10,9 @@ from typing import Any, Literal
 from macrosentiment.config import (
     DEFAULT_CFD_MIN_MCO_BUFFER,
     DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP,
+    DEFAULT_FEAR_FLOOR,
+    DEFAULT_FEAR_KAPPA,
+    PILOT_STARTING_EQUITY,
     STRATEGY_PROFILES,
     StrategyProfile,
     max_gross_leverage,
@@ -180,7 +183,7 @@ class FuturesPaperBroker:
 
     def __init__(
         self,
-        starting_equity: float = 250_000.0,
+        starting_equity: float = PILOT_STARTING_EQUITY,
         prefer_micro: bool = True,
         tbill_rate: float = 0.0425,
         tactical_reserve_frac: float = 0.10,
@@ -573,6 +576,7 @@ class FuturesPaperBroker:
         regime: Regime,
         limit_locked: bool = False,
         reason: str = "daily_rebalance",
+        bypass_min_trade: bool = False,
     ) -> tuple[FuturesFill | None, int]:
         """Rebalance direction sleeve to ``target_qty``; returns ``(fill, closed_trades_count)``."""
         if limit_locked:
@@ -584,8 +588,11 @@ class FuturesPaperBroker:
         if self.lot_step:
             target_qty = self.quantize(target_qty)
             same_side = pos is not None and target_qty != 0 and (pos.qty > 0) == (target_qty > 0)
-            shrinking = pos is not None and same_side and abs(target_qty) < abs(pos.qty)
-            if same_side and self.below_min_trade(spec, target_qty - cur_qty, ref_price, reducing=shrinking):
+            # Only explicit de-risking paths (overlay/pre-event trims, stops, breaker cuts) bypass the USD
+            # dust filter; routine daily same-side partial resizes (both adds and tiny shrinks) respect
+            # `min_trade_notional` so fractional tiers do not bleed commission on daily micro-wiggles.
+            # Full exits (`target_qty == 0`) and flips always execute regardless of notional.
+            if same_side and self.below_min_trade(spec, target_qty - cur_qty, ref_price, reducing=bypass_min_trade):
                 target_qty = cur_qty  # resize too small to be worth a fill; exits/flips always go through
             elif target_qty != 0 and not same_side and self.below_min_trade(spec, target_qty, ref_price):
                 if pos is None:
@@ -689,10 +696,10 @@ class FuturesPaperBroker:
         ref_price: float,
         atr_1d: float,
         regime: Regime,
-        frac: float = 0.10,
-        max_cum: float = 0.30,
+        frac: float = STRATEGY_PROFILES["balanced"].trim_frac,
+        max_cum: float = STRATEGY_PROFILES["balanced"].trim_max_cum,
     ) -> tuple[FuturesFill | None, str]:
-        """§5.1: Cut 10% of pre-trim direction-book position (truncated, 30% cumulative cap)."""
+        """§5.1: Cut ``frac`` of pre-trim direction-book position (truncated, ``max_cum`` cumulative cap)."""
         key = f"direction:{root}"
         pos = self.positions.get(key)
         if pos is None or pos.qty == 0:
@@ -716,10 +723,11 @@ class FuturesPaperBroker:
             remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
             cut = min(step_units, remaining_cap, abs(pos.qty))
         if cut <= 0:
-            return None, "below_min_trim" if step_units == 0 else "cum_trim_cap_30pct"
+            return None, "below_min_trim" if step_units == 0 else "cum_trim_cap"
 
         sgn = 1 if pos.qty > 0 else -1
         new_qty = round(pos.qty - sgn * cut, 9) if self.lot_step else pos.qty - sgn * cut
+        pct_tag = int(round(frac * 100))
         fill, _ = self.rebalance_direction_book(
             ts=ts,
             root=root,
@@ -728,12 +736,97 @@ class FuturesPaperBroker:
             ref_price=ref_price,
             atr_1d=atr_1d,
             regime=regime,
-            reason=f"{hypothesis}_trim_10pct",
+            reason=f"{hypothesis}_trim_{pct_tag}pct",
+            bypass_min_trade=True,
         )
         if pos.root and f"direction:{root}" in self.positions:
             tp = self.positions[f"direction:{root}"]
             tp.trimmed_qty = round(tp.trimmed_qty + sgn * cut, 9) if self.lot_step else tp.trimmed_qty + sgn * cut
         return fill, "filled"
+
+    def apply_pre_event_trim(
+        self,
+        *,
+        ts: datetime,
+        root: str,
+        event_label: str,
+        ref_price: float,
+        atr_1d: float,
+        regime: Regime,
+        keep_mult: float = 0.50,
+        max_gap_loss_frac: float = 0.02,
+    ) -> tuple[FuturesFill | None, str]:
+        """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA/WASDE/OPEC/FOMC/NFP).
+
+        Halving *new* size via ``m_event=0.5`` does not shrink *existing* overnight gap exposure.
+        This reduce-only control trims any open direction-book position down to the tighter of:
+          1. ``keep_mult * |qty|`` (default 50% of current position), and
+          2. the gap-safe contract ceiling ``equity * max_gap_loss_frac / (gap_sigma * atr_1d * pv)``
+             (using at least 2x daily limit for CBOT grains so positions cannot get trapped in limit locks).
+        Always exempt from ``min_trade_notional`` and ``edge_cost`` gates.
+        """
+        key = f"direction:{root}"
+        pos = self.positions.get(key)
+        if pos is None or pos.qty == 0:
+            return None, "no_direction_position"
+        if pos.limit_locked:
+            return None, "limit_locked"
+
+        spec = SPECS[root]
+        pv = spec.exec_point_value(self.prefer_micro)
+        eq = max(self.equity(), 1.0)
+        eff_atr = max(atr_1d, max(abs(ref_price) * 0.015, spec.tick * 10))
+        gap_sig = grain_gap_sigma(spec, eff_atr)
+        cur_abs = abs(pos.qty)
+        keep_clamped = max(0.0, min(1.0, float(keep_mult)))
+
+        # Gap-safe ceiling under stressed Tier-A jump (using >= 4.0 sigma or grain 2x daily limit)
+        pre_event_gap_sig = max(gap_sig, 4.0)
+        gap_loss_per_lot = pre_event_gap_sig * eff_atr * pv
+        cur_gap_loss = cur_abs * gap_loss_per_lot
+        cur_notional = cur_abs * max(abs(ref_price), 0.0) * pv
+        # Do not churn tiny fractional dust positions whose stressed pre-event gap loss is already well
+        # below half the 2% gap budget (and not a grain with limit-lock risk, and < 20% of equity notional).
+        if (
+            self.lot_step
+            and spec.daily_limit is None
+            and cur_gap_loss <= 0.50 * max_gap_loss_frac * eq
+            and cur_notional < 0.20 * eq
+        ):
+            return None, "already_within_pre_event_cap"
+
+        raw_gap_safe = (eq * max_gap_loss_frac) / gap_loss_per_lot if gap_loss_per_lot > 0 else cur_abs
+        raw_keep = min(cur_abs * keep_clamped, raw_gap_safe)
+
+        if self.lot_step:
+            target_abs = floor_to_step(raw_keep, self.lot_step)
+        else:
+            target_abs = float(math.floor(raw_keep))
+            # Whole-lot 1-contract position: if gap risk exceeds the 2% cap or grain has a daily limit,
+            # flatten ahead of the Tier-A release rather than carrying un-trimmable asymmetric gap risk.
+            if cur_abs >= 1.0 and target_abs >= cur_abs and (
+                cur_abs * gap_loss_per_lot > eq * max_gap_loss_frac or spec.daily_limit is not None
+            ):
+                target_abs = 0.0
+
+        if target_abs >= cur_abs - 1e-9:
+            return None, "already_within_pre_event_cap"
+
+        sgn = 1.0 if pos.qty > 0 else -1.0
+        target_qty = self.quantize(sgn * target_abs) if target_abs > 0 else (0.0 if self.lot_step else 0)
+        safe_tag = event_label.lower().replace(" ", "_").replace("+", "plus")
+        fill, _ = self.rebalance_direction_book(
+            ts=ts,
+            root=root,
+            contract=pos.contract,
+            target_qty=target_qty,
+            ref_price=ref_price,
+            atr_1d=eff_atr,
+            regime=regime,
+            reason=f"pre_event_trim:{safe_tag}",
+            bypass_min_trade=True,
+        )
+        return fill, "filled" if fill is not None else "no_fill"
 
     # ---- Tactical Sleeve Execution (H1 2nd Contract / H3 Playbooks) ------------------------
 
@@ -1240,7 +1333,7 @@ class ParallelLedgerSuite:
 
     def __init__(
         self,
-        starting_equity: float = 250_000.0,
+        starting_equity: float = PILOT_STARTING_EQUITY,
         prefer_micro: bool = True,
         tbill_rate: float = 0.0425,
         lot_step: float | None = None,
@@ -1445,13 +1538,12 @@ class ParallelLedgerSuite:
     def _twin_target(self, **kw: Any) -> float:
         """Size a §11.1 twin in the same units as the live book (whole lots, or ``lot_step`` fractions).
 
-        Whole-lot mode keeps the original ``target_contracts`` int semantics. Fractional mode uses
-        ``target_contracts_detailed``'s raw capped value rounded down to the lot step, so a small account still
-        holds a proportional position instead of flooring every target to zero.
+        Whole-lot mode uses ``target_contracts_detailed`` so ``min_lot_frac`` and ``hold_frac`` match the
+        live profile when supplied. Fractional mode rounds the raw capped target down to ``lot_step``.
         """
+        whole_u, raw_f, _ = target_contracts_detailed(**kw, lot_step=self.lot_step)
         if not self.lot_step:
-            return float(target_contracts(**kw))
-        _, raw_f, _ = target_contracts_detailed(**kw, lot_step=self.lot_step)
+            return float(whole_u)
         return floor_to_step(raw_f, self.lot_step)
 
     def on_daily_settlement(
@@ -1480,6 +1572,10 @@ class ParallelLedgerSuite:
         trend_comps: dict[str, float] | None = None,
         features_by_root: dict[str, Any] | None = None,
         world_risk_by_root: dict[str, Any] | None = None,
+        live_profile: StrategyProfile | None = None,
+        fear_kappa: float = DEFAULT_FEAR_KAPPA,
+        fear_floor: float = DEFAULT_FEAR_FLOOR,
+        min_trade_notional: float = 0.0,
     ) -> None:
         """``sigma_target``/``book_risk_frac`` are the live profile's effective values (used by the original
         twins); profile shadows apply their own ``size_mult`` to ``base_*`` (defaults: the same values).
@@ -1500,6 +1596,8 @@ class ParallelLedgerSuite:
         self.cfd_realistic.enforce_cfd_mco(prices, self.prefer_micro, closeout_ratio=CFD_MCO_CLOSEOUT_RATIO)
         b_sigma = sigma_target if base_sigma_target is None else base_sigma_target
         b_risk = book_risk_frac if base_book_risk_frac is None else base_book_risk_frac
+        lp = live_profile or STRATEGY_PROFILES["balanced"]
+        twin_margin_frac = max(0.05, lp.max_margin_frac - lp.tactical_reserve_frac)
 
         for root in active_roots:
             px = prices.get(root, 0.0)
@@ -1514,10 +1612,19 @@ class ParallelLedgerSuite:
             gap_sig = grain_gap_sigma(spec, atr)
             d_c = directions.get(root, 0.0)
             contract = contracts[root]
+            can_add = entry_ok is None or entry_ok.get(root, True)
+            frac_min_chg = (
+                max(self.lot_step, min_trade_notional / (px * pv))
+                if (self.lot_step and min_trade_notional > 0.0 and px > 0.0 and pv > 0.0)
+                else (self.lot_step or 1.0)
+            )
 
-            # 1. No-Fear Twin: M_fear = 1.0, w_iv = 0 (rv_ewma_ann only), no apply_timing
+            # 1. No-Fear Twin: M_fear = 1.0, M_regime = 1.0, w_iv = 0 (rv_ewma_ann only), no fear_rising timing
+            #    Uses exact active-profile execution mechanics (k_stop, entry_threshold, band, min_lot_frac, hold_frac)
+            #    so `full - no_fear` isolates the fear layer cleanly.
             nf_eq = max(self.no_fear.cash, 1.0)
-            nf_tgt = self._twin_target(
+            nf_cur = self.no_fear.positions.get(root, 0.0)
+            nf_raw = self._twin_target(
                 equity=nf_eq,
                 direction=d_c,
                 sigma_target_ann=sigma_target,
@@ -1526,23 +1633,34 @@ class ParallelLedgerSuite:
                 point_value=pv,
                 n_eff=n_eff,
                 stop_atr=atr,
-                k_stop=3.0,
+                k_stop=lp.dir_k_stop,
                 daily_atr=atr,
                 risk_frac=book_risk_frac,
                 margin_per_contract=mpc,
-                margin_available=0.30 * nf_eq,
+                margin_available=twin_margin_frac * nf_eq,
                 m_fear_c=1.0,
                 m_regime=1.0,
                 m_cb=m_cb,
                 m_corr=m_corrs.get(root, 1.0),
                 m_event=m_events.get(root, 1.0),
+                max_gap_loss_frac=lp.max_gap_loss_frac,
                 gap_sigma=gap_sig,
+                min_lot_frac=lp.min_lot_frac,
+                hold_qty=nf_cur if (lp.hold_frac is not None and not self.lot_step) else 0,
+                hold_frac=lp.hold_frac,
             )
+            if lp.entry_threshold > 0.0 and abs(d_c) < lp.entry_threshold:
+                nf_raw = gate_increase(nf_cur, nf_raw, False)
+            if not can_add:
+                nf_raw = gate_increase(nf_cur, nf_raw, False)
+            nf_tgt = apply_timing(nf_cur, nf_raw, False, band=lp.rebalance_band, min_change=frac_min_chg)
             self.no_fear.set_target(root, contract, nf_tgt, px, reg, self.prefer_micro)
 
-            # 2. No-Trim Twin: Full M_fear + w_iv + apply_timing, but 0 overlay trims
+            # 2. No-Trim Twin: Full M_fear + w_iv + apply_timing + active-profile parity, but 0 overlay trims
+            #    so `full - no_trim` cleanly tests whether H2a/H2a-S/H4a trims add value.
             nt_eq = max(self.no_trim.cash, 1.0)
-            mf = m_fear(f_tildes.get(root, 0.0))
+            nt_cur = self.no_trim.positions.get(root, 0.0)
+            mf = m_fear(f_tildes.get(root, 0.0), kappa=fear_kappa, floor=fear_floor)
             nt_raw = self._twin_target(
                 equity=nt_eq,
                 direction=d_c,
@@ -1552,23 +1670,32 @@ class ParallelLedgerSuite:
                 point_value=pv,
                 n_eff=n_eff,
                 stop_atr=atr,
-                k_stop=3.0,
+                k_stop=lp.dir_k_stop,
                 daily_atr=atr,
                 risk_frac=book_risk_frac,
                 margin_per_contract=mpc,
-                margin_available=0.30 * nt_eq,
+                margin_available=twin_margin_frac * nt_eq,
                 m_fear_c=mf,
                 m_regime=m_reg,
                 m_cb=m_cb,
                 m_corr=m_corrs.get(root, 1.0),
                 m_event=m_events.get(root, 1.0),
+                max_gap_loss_frac=lp.max_gap_loss_frac,
                 gap_sigma=gap_sig,
+                min_lot_frac=lp.min_lot_frac,
+                hold_qty=nt_cur if (lp.hold_frac is not None and not self.lot_step) else 0,
+                hold_frac=lp.hold_frac,
             )
+            if lp.entry_threshold > 0.0 and abs(d_c) < lp.entry_threshold:
+                nt_raw = gate_increase(nt_cur, nt_raw, False)
+            if not can_add:
+                nt_raw = gate_increase(nt_cur, nt_raw, False)
             nt_timed = apply_timing(
-                self.no_trim.positions.get(root, 0.0),
+                nt_cur,
                 nt_raw,
                 fear_risings.get(root, False),
-                min_change=self.lot_step or 1.0,
+                band=lp.rebalance_band,
+                min_change=frac_min_chg,
             )
             self.no_trim.set_target(root, contract, nt_timed, px, reg, self.prefer_micro)
 

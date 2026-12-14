@@ -15,11 +15,13 @@ from pathlib import Path
 
 from macrosentiment.backtest.runner import (
     BacktestConfig,
+    calibrate_fear_layer_oos,
     run_anxiety_decoupling_ablation,
     run_sentinel_replay,
     run_signal_validation_suite,
     run_stitched_backtest,
     run_stress_suite,
+    run_trim_ablation,
     run_walk_forward_backtest,
 )
 from macrosentiment.backtest.stitched_data import (
@@ -27,7 +29,8 @@ from macrosentiment.backtest.stitched_data import (
     fetch_pit_cot_history,
     load_contracts_from_csv_dir,
 )
-from macrosentiment.config import STRATEGY_PROFILES
+from macrosentiment.config import PILOT_CONCENTRATED_ROOTS, STRATEGY_PROFILES
+from macrosentiment.core.commodity import UNIVERSE_ORDER
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
 
@@ -84,6 +87,23 @@ def main(argv: list[str] | None = None) -> int:
         help="Research-only ablation: ANXIETY M_regime=1.0 (M_fear-only) vs 0.90 baseline (full + 5-fold CV)",
     )
     ap.add_argument(
+        "--pilot-roots",
+        action="store_true",
+        help="Concentrate active execution on CL, GC, HG (whole-lot pilot); other 5 roots watch-only",
+    )
+    ap.add_argument(
+        "--ablate-trims",
+        action="store_true",
+        help="Run controlled A/B test of overlay trims (H2a/H2a-S/H4a) vs no-trim book & twin",
+    )
+    ap.add_argument(
+        "--calibrate-fear",
+        action="store_true",
+        help="Run purged walk-forward OOS grid calibration of M_fear(kappa, floor) using CVaR tail-risk criterion",
+    )
+    ap.add_argument("--no-pre-event-trim", action="store_true", help="Disable pre-event existing-position trim")
+    ap.add_argument("--min-trade-notional", type=float, default=100.0, help="Min fractional trade notional USD")
+    ap.add_argument(
         "--stress-test",
         action="store_true",
         help="Run doubled (2x) roll-cost shock + 2020-style repeated negative-price bar stress suite",
@@ -134,10 +154,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.disable_h6:
         disable_list.append("H6")
     disable = tuple(disable_list)
+    active_roots = PILOT_CONCENTRATED_ROOTS if args.pilot_roots else UNIVERSE_ORDER
     anx_list = [0.65, 0.85, 0.90, 0.95, 1.00] if args.sweep_anxiety else [args.anxiety_mult]
     results = []
     for anx in anx_list:
-        tag = f"{args.profile}" + (" [H6-only]" if args.disable_h5 else "") + (f" [anx={anx:.2f}]" if anx else "")
+        tag = (
+            f"{args.profile}"
+            + (" [CL/GC/HG]" if args.pilot_roots else "")
+            + (" [H6-only]" if args.disable_h5 else "")
+            + (f" [anx={anx:.2f}]" if anx else "")
+        )
         cfg = BacktestConfig(
             label=tag,
             preset=args.profile,
@@ -145,25 +171,33 @@ def main(argv: list[str] | None = None) -> int:
             book_risk_frac=args.risk_frac,
             starting_equity=args.equity,
             fractional=not args.whole_lots,
+            active_roots=active_roots,
             margin_model=args.margin_model,
             cal_days=args.cal_days,
             anxiety_mult=anx,
             disable_hyps=disable,
             roll_cost_mult=args.roll_cost_mult,
+            min_trade_notional=args.min_trade_notional,
+            pre_event_trim_enabled=not args.no_pre_event_trim,
         )
         res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
         results.append(res)
         gate_txt = res.gate_label or ("APPROVED" if (res.oos_gate and res.oos_gate.approved_for_live) else "BLOCKED")
+        util_flag = " [UNDERUTIL<20%]" if res.underutilized else ""
         print(
             f"  {res.label:34s} | {res.oos_window} ({res.oos_days}d) "
             f"| Ret={res.total_ret_pct:+6.2f}% "
-            f"(vsTB={res.vs_tbill_pct:+6.2f}%, FearAbl={res.fear_ablation_pct:+6.2f}%) "
+            f"(vsTB={res.vs_tbill_pct:+6.2f}%, FearAbl={res.fear_ablation_pct:+6.2f}%, "
+            f"TrimAbl={res.trim_ablation_pct:+6.2f}%) "
             f"| ExSharpe={res.excess_sharpe_vs_tbill:+5.2f} (PSR={res.psr_gt_zero:.2f}) "
             f"| MaxDD={res.max_dd_pct:+6.2f}% "
-            f"| Gross={res.avg_gross_x:.2f}x/{res.max_gross_x:.2f}x "
+            f"| CVaR95={res.cvar_95_pct:.3f}% (FearRed={res.fear_cvar_reduction_pct:+.1f}%) "
+            f"| VolUtil={res.vol_utilization_ratio * 100:.1f}% "
+            f"GrossUtil={res.gross_utilization_ratio * 100:.1f}%{util_flag} "
+            f"| Fills={res.fills} PreEvTrims={res.pre_event_trims} "
             f"| H3={res.h3_trades}t ({res.h3_excess_sharpe:+.2f}sr) "
             f"| Cost=${res.total_cost_usd:.1f} ({res.total_cost_bps:.1f}bp) "
-            f"| LiveGate={gate_txt}"
+            f"| Dir={res.effective_direction_label} | LiveGate={gate_txt}"
         )
 
     base_cfg = BacktestConfig(
@@ -173,11 +207,14 @@ def main(argv: list[str] | None = None) -> int:
         book_risk_frac=args.risk_frac,
         starting_equity=args.equity,
         fractional=not args.whole_lots,
+        active_roots=active_roots,
         margin_model=args.margin_model,
         cal_days=args.cal_days,
         anxiety_mult=args.anxiety_mult,
         disable_hyps=disable,
         roll_cost_mult=args.roll_cost_mult,
+        min_trade_notional=args.min_trade_notional,
+        pre_event_trim_enabled=not args.no_pre_event_trim,
     )
 
     wf_result = None
@@ -267,6 +304,36 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(f"  Deltas (1.00 - 0.90): {ablation_result.deltas}")
 
+    trim_ablation_result = None
+    if args.ablate_trims:
+        trim_ablation_result = run_trim_ablation(bundle, base_cfg, dataset_label=meta.source)
+        print("\nOverlay Trim Ablation (Small 8%/25% Trims ON vs OFF):")
+        print(
+            f"  dRet={trim_ablation_result['delta_return_pct']:+.3f}% "
+            f"| dExSharpe={trim_ablation_result['delta_excess_sharpe']:+.3f} "
+            f"| dCVaR95={trim_ablation_result['delta_cvar_95_pct']:+.4f}% "
+            f"| TwinAbl={trim_ablation_result['twin_trim_ablation_pct']:+.2f}% "
+            f"| Verdict: {trim_ablation_result['recommendation']}"
+        )
+
+    fear_cal_result = None
+    if args.calibrate_fear:
+        fear_cal_result = calibrate_fear_layer_oos(
+            bundle, base_cfg, n_folds=args.folds, purge_days=args.purge_days, dataset_label=meta.source
+        )
+        print("\nM_fear OOS Calibration (CVaR Tail-Risk + Walk-Forward Loss):")
+        for row in fear_cal_result["candidates"][:8]:
+            mark = "PASS" if row["cvar_pass"] else "FAIL"
+            print(
+                f"  [{mark}] k={row['fear_kappa']:.2f} fl={row['fear_floor']:.2f} "
+                f"| CVaR95={row['cvar_95_pct']:.4f}% (red={row['fear_cvar_reduction_pct']:+.1f}%) "
+                f"| WF PooledExSh={row['wf_pooled_excess_sharpe']:+.3f} WorstDD={row['wf_worst_max_dd_pct']:+.2f}% "
+                f"| Loss={row['loss']:.4f}"
+            )
+        if fear_cal_result["recommended"]:
+            rec = fear_cal_result["recommended"]
+            print(f"  Recommended: kappa={rec['fear_kappa']}, floor={rec['fear_floor']} (loss={rec['loss']})")
+
     stress_result = None
     if args.stress_test:
         stress_result = run_stress_suite(bundle, base_cfg, roll_cost_mult=2.0, dataset_label=meta.source)
@@ -313,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
             "walk_forward": wf_result.as_dict() if wf_result is not None else None,
             "signal_validation_suite": signal_suite_result.as_dict() if signal_suite_result is not None else None,
             "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
+            "trim_ablation": trim_ablation_result,
+            "fear_calibration": fear_cal_result,
             "stress_suite": stress_result.as_dict() if stress_result is not None else None,
             "sentinel_replay": sentinel_rows,
         }

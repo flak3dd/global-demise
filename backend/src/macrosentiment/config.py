@@ -26,6 +26,13 @@ def _env_bool(name: str, default: bool) -> bool:
 DEFAULT_CFD_PORTFOLIO_LEVERAGE_CAP: float = 5.0
 # Internal Margin Close-Out (MCO) buffer: keep equity / initial_margin >= 2.0x (4x above the 50% statutory stop-out).
 DEFAULT_CFD_MIN_MCO_BUFFER: float = 2.0
+# Canonical single-source-of-truth pilot defaults (§11.1 whole-lot pilot equity & active whole-lot roots).
+PILOT_STARTING_EQUITY: float = 250_000.0
+PILOT_CONCENTRATED_ROOTS: tuple[str, ...] = ("CL", "GC", "HG")
+DEFAULT_FEAR_KAPPA: float = 0.50
+DEFAULT_FEAR_FLOOR: float = 0.35
+# Research-only / deprecated profiles blocked from live capital (Active: -7.69% vs T-bills, Sharpe -0.50, 3,424 fills)
+RESEARCH_ONLY_PROFILES: frozenset[str] = frozenset({"active"})
 
 
 def max_gross_leverage(
@@ -360,8 +367,9 @@ class Settings:
     frontend_dist: Path = field(default_factory=lambda: _REPO_ROOT / "frontend" / "dist")
     strategies_dir: Path = field(default_factory=lambda: _REPO_ROOT / "strategies")
 
-    # §11.1 Pilot defaults: $250,000 paper equity, Gold + Crude Micro Pilot (MGC + MCL) active
-    starting_equity: float = 200_000.0  # user-set paper equity (MSA_STARTING_EQUITY)
+    # §11.1 Single source of truth for pilot defaults: $250,000 whole-lot pilot equity (MSA_STARTING_EQUITY;
+    # $10,000 is the small-account fractional paper research tier).
+    starting_equity: float = PILOT_STARTING_EQUITY
     active_roots: tuple[str, ...] = ("CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW")  # all on (MSA_ACTIVE_ROOTS)
     selected_root: str = "CL"
     prefer_micro: bool = True
@@ -370,6 +378,10 @@ class Settings:
     tbill_rate: float = 0.0425
     seed: int = 42
     profile: StrategyProfile = field(default_factory=lambda: STRATEGY_PROFILES["balanced"])
+    fear_kappa: float = DEFAULT_FEAR_KAPPA  # MSA_FEAR_KAPPA (calibrate OOS via CVaR tail-risk criterion)
+    fear_floor: float = DEFAULT_FEAR_FLOOR  # MSA_FEAR_FLOOR
+    pre_event_trim_enabled: bool = True  # MSA_PRE_EVENT_TRIM: cut existing exposure before Tier-A releases
+    pre_event_keep_mult: float = 0.50  # MSA_PRE_EVENT_KEEP_MULT: target fraction kept ahead of Tier-A release
 
     # Margin / leverage model:
     # - "cfd": Gold (GC) 5% initial margin, others 10%, with portfolio leverage decoupled to
@@ -495,6 +507,11 @@ class Settings:
     def from_env(cls, default_feed: str | None = None) -> Settings:
         d = cls()
         fb_feed = default_feed or "live"
+        default_roots = (
+            PILOT_CONCENTRATED_ROOTS
+            if _env_bool("MSA_PILOT_CONCENTRATED", False)
+            else d.active_roots
+        )
         return cls(
             host=os.environ.get("MSA_HOST", d.host),
             port=int(os.environ.get("MSA_PORT", d.port)),
@@ -503,13 +520,19 @@ class Settings:
             frontend_dist=Path(os.environ.get("MSA_FRONTEND_DIST", d.frontend_dist)),
             strategies_dir=Path(os.environ.get("MSA_STRATEGIES_DIR", d.strategies_dir)),
             starting_equity=float(os.environ.get("MSA_STARTING_EQUITY", d.starting_equity)),
-            active_roots=_parse_roots(os.environ.get("MSA_ACTIVE_ROOTS"), d.active_roots),
+            active_roots=_parse_roots(os.environ.get("MSA_ACTIVE_ROOTS"), default_roots),
             selected_root=os.environ.get("MSA_SELECTED_ROOT", d.selected_root).strip().upper(),
             prefer_micro=_env_bool("MSA_PREFER_MICRO", d.prefer_micro),
             sigma_target_ann=float(os.environ.get("MSA_SIGMA_TARGET", d.sigma_target_ann)),
             book_risk_frac=float(os.environ.get("MSA_BOOK_RISK_FRAC", d.book_risk_frac)),
             tbill_rate=float(os.environ.get("MSA_TBILL_RATE", d.tbill_rate)),
             profile=profile_from_env(),
+            fear_kappa=max(0.05, min(2.0, float(os.environ.get("MSA_FEAR_KAPPA", d.fear_kappa)))),
+            fear_floor=max(0.20, min(0.75, float(os.environ.get("MSA_FEAR_FLOOR", d.fear_floor)))),
+            pre_event_trim_enabled=_env_bool("MSA_PRE_EVENT_TRIM", d.pre_event_trim_enabled),
+            pre_event_keep_mult=max(
+                0.10, min(1.0, float(os.environ.get("MSA_PRE_EVENT_KEEP_MULT", d.pre_event_keep_mult)))
+            ),
             execution_adapter=(
                 exec_adapter := os.environ.get("MSA_EXECUTION_ADAPTER", d.execution_adapter).strip().lower()
             ),

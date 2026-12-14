@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from .analyst import bh_fdr, deflated_sharpe, paired_psr, walk_forward_psr_dsr
+from .analyst import bh_fdr, cvar_tail_comparison, deflated_sharpe, paired_psr, walk_forward_psr_dsr
 from .archivist import Archivist, canon, iso
 from .challenger import EvalResult, LabData, evaluate, record_result, testing_ids
 from .conceptualiser import (
@@ -83,14 +83,24 @@ def _risk_envelope(spec: HypothesisSpec, res: EvalResult) -> dict[str, Any]:
     turn_ratio = float(res.summary.get("turnover_ratio", 1.0))
     dd_ok = marg_dd <= float(budget["max_marginal_dd"]) + 1e-12
     turn_ok = turn_ratio <= float(budget["max_turnover_mult"]) + 1e-12
+    # Risk-reduction / fear-layer mutations (fear_kappa / fear_floor) must ALSO clear the 95% CVaR tail-risk
+    # criterion — a risk-reduction layer is judged on tail risk, not just Sharpe.
+    is_fear_mutation = bool({"fear_kappa", "fear_floor"} & set(spec.mutation))
+    tail_cmp = cvar_tail_comparison(res.challenger_excess, res.champion_excess, alpha=0.05)
+    cvar_ok = bool(tail_cmp["tail_risk_ok"]) if is_fear_mutation else True
     return {
-        "pass": dd_ok and turn_ok,
+        "pass": dd_ok and turn_ok and cvar_ok,
         "marginal_dd": marg_dd,
         "max_marginal_dd": budget["max_marginal_dd"],
         "turnover_ratio": turn_ratio,
         "max_turnover_mult": budget["max_turnover_mult"],
         "dd_ok": dd_ok,
         "turnover_ok": turn_ok,
+        "cvar_enforced": is_fear_mutation,
+        "cvar_ok": cvar_ok,
+        "challenger_cvar_95": tail_cmp["challenger_cvar"],
+        "champion_cvar_95": tail_cmp["champion_cvar"],
+        "cvar_reduction_pct": tail_cmp["cvar_reduction_pct"],
     }
 
 

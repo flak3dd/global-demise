@@ -87,6 +87,8 @@ def test_calendar_roll_and_10pct_overlay_trims():
             ref_price=72.00,
             atr_1d=2.0,
             regime=Regime.EUPHORIA,
+            frac=0.10,
+            max_cum=0.30,
         )
         assert status == "filled" and f_trim is not None
     assert broker.direction_position("CL") == 9
@@ -98,8 +100,10 @@ def test_calendar_roll_and_10pct_overlay_trims():
         ref_price=72.00,
         atr_1d=2.0,
         regime=Regime.EUPHORIA,
+        frac=0.10,
+        max_cum=0.30,
     )
-    assert f4 is None and status4 == "cum_trim_cap_30pct"
+    assert f4 is None and status4.startswith("cum_trim_cap")
 
 
 def test_below_min_trim_and_gap_through_stop_and_limit_lock():

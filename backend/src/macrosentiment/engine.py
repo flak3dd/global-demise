@@ -98,6 +98,7 @@ from macrosentiment.core.commodity import (
     SPECS,
     UNIVERSE_ORDER,
     ContractSpec,
+    add_bdays,
     exec_contract_code,
     globex_session_active,
     held_contract,
@@ -125,7 +126,7 @@ from macrosentiment.core.ops_resilience import (
 )
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
-from macrosentiment.core.pit import scheduled_event_state
+from macrosentiment.core.pit import next_tier_a_event_on_date, scheduled_event_state
 from macrosentiment.core.regime import (
     Regime,
     RegimeMachine,
@@ -354,10 +355,16 @@ class Engine:
         self.profile_weights: dict[str, float] = uniform_profile_weights()
         self.profile = weighted_profile(self.base_profile, self.profile_weights)
         self.settings = replace(settings, profile=self.profile)
-        # Live sizing overrides (spec defaults; updated ONLY via gated Sentinel canary promotion)
-        self.fear_kappa: float = 0.5
+        # Live sizing overrides (single source of truth from Settings; updated via gated Sentinel canary promotion)
+        self.fear_kappa: float = settings.fear_kappa
+        self.fear_floor: float = settings.fear_floor
         self.regime_mult_overrides: dict[str, float] = {}
         self.direction_deadband: float = 0.0
+        # Daily utilisation & gate-block telemetry (fix utilisation before adding risk).
+        self._daily_settlement_eq: deque[float] = deque([settings.starting_equity], maxlen=252)
+        self._entry_gate_blocks: dict[str, int] = {}
+        self._daily_gate_blocks: dict[str, int] = {}
+        self._pre_event_trims: int = 0
         # Manual shadow draft (used when live_config_locked routes mid-session manual changes to shadow sleeves)
         self._shadow_draft_base: StrategyProfile = self.base_profile
         self._shadow_draft_weights: dict[str, float] = dict(self.profile_weights)
@@ -456,6 +463,7 @@ class Engine:
         if self.compiled_strategy is not None:
             cs = self.compiled_strategy
             self.fear_kappa = cs.manifest.fear_sizing.fear_kappa
+            self.fear_floor = cs.manifest.fear_sizing.fear_floor
             self.regime_mult_overrides = dict(cs.manifest.fear_sizing.regime_mult)
             self.direction_deadband = cs.manifest.direction_model.deadband
             for h_id, h_on in cs.to_hypotheses_map().items():
@@ -1374,12 +1382,19 @@ class Engine:
 
         spec = slot.spec
         ev_state = scheduled_event_state(root, bar.ts, self.hol)
+        eff_m_event = ev_state.m_event
+        if self.settings.pre_event_trim_enabled and bar.session_close:
+            next_bd = add_bdays(bar.ts.astimezone(ET).date(), 1, self.hol)
+            if next_tier_a_event_on_date(root, next_bd, self.hol)[0]:
+                eff_m_event = min(eff_m_event, self.settings.pre_event_keep_mult)
         sector_peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
         m_reg = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
         m_cb = self.breaker.risk_scale()
         fear_floor = (
-            self.compiled_strategy.manifest.fear_sizing.fear_floor if self.compiled_strategy is not None else 0.35
+            self.compiled_strategy.manifest.fear_sizing.fear_floor
+            if self.compiled_strategy is not None
+            else self.fear_floor
         )
         mf = m_fear(feats.f_tilde, kappa=self.fear_kappa, floor=fear_floor)
 
@@ -1420,7 +1435,7 @@ class Engine:
                 d_eff = 0.0
 
         if root not in self.active_roots:
-            return 0, 0.0, "watch_only", m_corr, ev_state.m_event
+            return 0, 0.0, "watch_only", m_corr, eff_m_event
 
         if (
             self.execution_adapter.is_live
@@ -1429,7 +1444,7 @@ class Engine:
         ):
             cur_blocked = self.broker.direction_position(root)
             if cur_blocked == 0:
-                return 0, 0.0, f"pilot_stage{self.pilot_limits.stage}_root_blocked", m_corr, ev_state.m_event
+                return 0, 0.0, f"pilot_stage{self.pilot_limits.stage}_root_blocked", m_corr, eff_m_event
 
         px_live = self._mark_price_for(root)
         px = px_live if px_live > 0 else bar.close
@@ -1472,7 +1487,7 @@ class Engine:
             m_regime=m_reg,
             m_cb=m_cb,
             m_corr=m_corr,
-            m_event=ev_state.m_event,
+            m_event=eff_m_event,
             max_gap_loss_frac=self.profile.max_gap_loss_frac,
             gap_sigma=gap_sig,
             min_lot_frac=self.profile.min_lot_frac,
@@ -1592,7 +1607,64 @@ class Engine:
         if timed != adjusted_whole and fear_rising(feats, slot.regime.p):
             binding = "fear_rising_timing_gate"
 
-        return timed, frac, binding, m_corr, ev_state.m_event
+        return timed, frac, binding, m_corr, eff_m_event
+
+    def _record_gate_block(
+        self,
+        ts: datetime,
+        root: str,
+        gate: str,
+        detail: str = "",
+        *,
+        emit_event: bool = False,
+    ) -> None:
+        """Record which gate blocked an attempted risk-increasing entry (utilisation diagnostics)."""
+        self._entry_gate_blocks[gate] = self._entry_gate_blocks.get(gate, 0) + 1
+        self._daily_gate_blocks[gate] = self._daily_gate_blocks.get(gate, 0) + 1
+        self.store.append_audit(
+            ts=ts.isoformat(),
+            kind="entry_gate_blocked",
+            payload={"root": root, "gate": gate, "detail": detail},
+        )
+        if emit_event:
+            self._emit_event(
+                ts,
+                "entry_gate_blocked",
+                "info",
+                f"{root}: entry blocked by {gate}" + (f" ({detail})" if detail else ""),
+                {"root": root, "gate": gate, "detail": detail},
+            )
+
+    def _utilisation_metrics(self, eq: float) -> dict[str, Any]:
+        """Compute realised_vol / target_vol and gross_notional / cap ratios."""
+        eqs = list(self._daily_settlement_eq)
+        if len(eqs) >= 3:
+            rets = [(eqs[i] / eqs[i - 1] - 1.0) for i in range(1, len(eqs)) if eqs[i - 1] > 0.0]
+            if len(rets) >= 2:
+                mean_r = sum(rets) / len(rets)
+                var_r = sum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1)
+                realised_vol = math.sqrt(max(var_r, 0.0)) * math.sqrt(252.0)
+            else:
+                realised_vol = 0.0
+        else:
+            realised_vol = 0.0
+
+        target_vol = max(self.settings.eff_sigma_target, 1e-6)
+        vol_util = realised_vol / target_vol
+        gross_not = self.broker.gross_notional()
+        gross_cap = max_gross_leverage(self.settings.margin_model, self.settings.cfd_max_portfolio_leverage) * max(
+            eq, 1.0
+        )
+        gross_util = gross_not / gross_cap if gross_cap > 0.0 else 0.0
+        underutilized = len(eqs) >= 21 and (vol_util < 0.20 or gross_util < 0.20)
+        return {
+            "realised_vol_ann": round(realised_vol, 4),
+            "target_vol_ann": round(target_vol, 4),
+            "vol_utilization_ratio": round(vol_util, 4),
+            "gross_notional_utilization_ratio": round(gross_util, 4),
+            "underutilized": underutilized,
+            "sessions": max(0, len(eqs) - 1),
+        }
 
     def _rebalance_universe(self, ts: datetime, reason: str = "daily_settlement_rebalance") -> list[TradeView]:
         self.broker.accrue_daily_tbill()
@@ -1600,6 +1672,7 @@ class Engine:
         regimes = self._regimes_map()
         active_tuple = tuple(r for r in UNIVERSE_ORDER if r in self.active_roots)
         n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_tuple))
+        self._daily_gate_blocks = {}
 
         prev_closed = len(self.broker.closed_trades)
         closed_for_prob = 0
@@ -1651,21 +1724,49 @@ class Engine:
             ec = self._evaluate_direction_edge_cost(slot, cur_qty, timed)
             slot.edge_cost = ec
             if timed == cur_qty:
+                # Log which upstream sizing/timing gate prevented a desired entry when flat or under-sized
+                if abs(frac) > 1e-6 and abs(cur_qty) < abs(frac) and binding not in ("vol_target", "flat_signal"):
+                    gate_key = (
+                        "lot_rounding"
+                        if binding.startswith("lot_rounding")
+                        else (
+                            "entry_threshold"
+                            if binding.startswith("entry_threshold")
+                            else (
+                                "pilot_stage_cap"
+                                if binding.startswith("pilot_")
+                                else binding
+                            )
+                        )
+                    )
+                    self._record_gate_block(ts, root, gate_key, f"frac={frac:+.3f}, cur={cur_qty:+.3f}")
                 continue
 
             # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker/edge gates
             increasing = abs(timed) > abs(cur_qty) or (timed != 0 and cur_qty != 0 and (timed > 0) != (cur_qty > 0))
             d_et = b.ts.astimezone(ET).date()
             roll_blk = in_roll_window(slot.spec, d_et, hol=self.hol)
-            ev_blk = scheduled_event_state(root, b.ts, self.hol).blackout
+            ev_state_now = scheduled_event_state(root, b.ts, self.hol)
+            ev_blk = ev_state_now.blackout
             sig_rep: GateReport | None = None
             if increasing:
                 if not self.breaker.record_opportunity():
+                    self._record_gate_block(ts, root, "breaker", f"state={self.breaker.state.value}", emit_event=True)
                     continue
-                if slot.stale or roll_blk or ev_blk:
+                if slot.stale:
+                    self._record_gate_block(ts, root, "stale_data", "stale feed bar", emit_event=True)
+                    continue
+                if roll_blk:
+                    self._record_gate_block(ts, root, "roll_window", f"d={d_et.isoformat()}", emit_event=True)
+                    continue
+                if ev_blk:
+                    self._record_gate_block(
+                        ts, root, "event_blackout", ev_state_now.active_event or "tier_a_event", emit_event=True
+                    )
                     continue
                 sig_rep = self._gate_entry(slot, ts, "direction")
                 if sig_rep is None:  # sentiment gate: keep the risk-reducing part only
+                    self._record_gate_block(ts, root, "sentiment_gate", "stale_or_missing_input")
                     timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
                     slot.target_contracts = timed
                     slot.binding_cap = "sentiment_gate"
@@ -1675,6 +1776,9 @@ class Engine:
                     # Pre-trade edge-vs-cost gate: suppress risk-increasing leg when edge < friction.
                     # Keep slot.target_contracts as the desired target so the pre-trade meter continues
                     # showing the exact suppressed delta, while executing only any risk-reducing part.
+                    self._record_gate_block(
+                        ts, root, "edge_below_cost", f"edge={ec.expected_edge_bps:.1f}bp<cost={ec.total_cost_bps:.1f}bp"
+                    )
                     timed = self.broker.quantize(gate_increase(float(cur_qty), float(timed), False))
                     slot.binding_cap = "edge_below_cost"
                     slot.edge_suppressed_count += 1
@@ -1700,6 +1804,7 @@ class Engine:
             if abs(delta_qty) > 1e-9:
                 sanity = check_market_sanity(b, prev_close=slot.prev_day_close)
                 if not sanity.ok:
+                    self._record_gate_block(ts, root, "market_sanity", ", ".join(sanity.faults))
                     self._emit_event(
                         ts,
                         "market_sanity_fault",
@@ -1817,6 +1922,7 @@ class Engine:
                         self.order_router.known_fill_ids.add(str(brk_res.raw["fill_id"]))
 
             prev_fills_len = len(self.broker.fills)
+            breaker_derisk = self.breaker.risk_scale() < 1.0 and abs(exec_target) < abs(cur_qty)
             fill, c_cnt = self.broker.rebalance_direction_book(
                 ts=ts,
                 root=root,
@@ -1827,7 +1933,10 @@ class Engine:
                 regime=slot.regime.state,
                 limit_locked=b.limit_locked,
                 reason=reason,
+                bypass_min_trade=breaker_derisk,
             )
+            if fill is None and abs(delta_qty) > 1e-9 and self.lot_step and not b.limit_locked:
+                self._record_gate_block(ts, root, "min_trade_notional", f"delta={delta_qty:+.4f}")
             closed_for_prob += c_cnt
             if fill is not None:
                 if cid is not None:
@@ -1859,12 +1968,13 @@ class Engine:
                 if len(self.broker.fills) - prev_fills_len >= 2:
                     self._record_fill(self.broker.fills[prev_fills_len], None, pos_qty_after=0)
                 self._record_fill(fill, sig_rep, pos_qty_after=self.broker.direction_position(root))
+                mf_now = m_fear(feats.f_tilde, kappa=self.fear_kappa, floor=self.fear_floor)
                 self._emit_event(
                     ts,
                     "direction_rebalance",
                     "trade",
                     f"{fill.exec_symbol} ({fill.contract}) {fmt_qty(fill.qty)} @ {fill.price:g} "
-                    f"[D={feats.direction:+.2f}, M_fear={m_fear(feats.f_tilde):.2f}, cap={binding}]",
+                    f"[D={feats.direction:+.2f}, M_fear={mf_now:.2f}, cap={binding}]",
                     {
                         "root": root,
                         "contract": fill.contract,
@@ -1903,7 +2013,38 @@ class Engine:
                 trend_comps=trend_map,
                 features_by_root=features_map,
                 world_risk_by_root=wr_map,
+                live_profile=self.profile,
+                fear_kappa=self.fear_kappa,
+                fear_floor=self.fear_floor,
+                min_trade_notional=self.settings.min_trade_notional,
             )
+
+        # Daily utilisation publication: realised vol / target vol, gross notional / cap, & gate blocks.
+        eq_post = self.broker.equity()
+        self._daily_settlement_eq.append(eq_post)
+        util = self._utilisation_metrics(eq_post)
+        util_payload = {
+            **util,
+            "gross_notional": round(self.broker.gross_notional(), 2),
+            "gross_notional_cap": round(
+                max_gross_leverage(self.settings.margin_model, self.settings.cfd_max_portfolio_leverage)
+                * max(eq_post, 1.0),
+                2,
+            ),
+            "gate_blocks_today": dict(self._daily_gate_blocks),
+            "pre_event_trims_total": self._pre_event_trims,
+        }
+        self.store.append_audit(ts=ts.isoformat(), kind="daily_utilisation", payload=util_payload)
+        self._emit_event(
+            ts,
+            "utilisation_report",
+            "warn" if util["underutilized"] else "info",
+            f"Daily utilisation: vol {util['realised_vol_ann'] * 100:.2f}% / {util['target_vol_ann'] * 100:.1f}% "
+            f"({util['vol_utilization_ratio'] * 100:.1f}%), "
+            f"gross/cap {util['gross_notional_utilization_ratio'] * 100:.1f}%"
+            + (" [UNDERUTILISED <20%]" if util["underutilized"] else ""),
+            util_payload,
+        )
 
         if closed_for_prob > 0:
             self._update_breaker(ts, trades_closed=closed_for_prob)
@@ -2235,6 +2376,10 @@ class Engine:
                     retracted_clusters=self.news_tracker.retracted_clusters,
                 )
 
+                # 4b. Intraday pre-event existing-position trim ahead of Tier-A releases ([-120m, -15m])
+                if root in self.active_roots and not bar.limit_locked and not bar.session_close:
+                    new_trades.extend(self._evaluate_pre_event_trim(slot, bar, feats))
+
                 # 5. Evaluate Intraday Overlays (H2a, H2a-S, H4a) & Tactical Hypotheses (H1, H3)
                 if root in self.active_roots and bar.active_session and not bar.limit_locked:
                     new_trades.extend(self._evaluate_intraday_hypotheses(slot, bar, feats, ep_panic, ep_euph, ep_cs))
@@ -2270,6 +2415,17 @@ class Engine:
             self.market_time = latest_ts
             if settlement_triggered:
                 new_trades.extend(self._rebalance_universe(latest_ts))
+                # Post-rebalance overnight pre-event trim for any root facing a Tier-A release next business day
+                for r_ev in UNIVERSE_ORDER:
+                    sl_ev = self.slots[r_ev]
+                    if (
+                        r_ev in self.active_roots
+                        and sl_ev.last_bar is not None
+                        and sl_ev.last_feats is not None
+                        and sl_ev.last_bar.session_close
+                        and not sl_ev.last_bar.limit_locked
+                    ):
+                        new_trades.extend(self._evaluate_pre_event_trim(sl_ev, sl_ev.last_bar, sl_ev.last_feats))
             else:
                 # Refresh live target diagnostics between settlements
                 eq = self.broker.equity()
@@ -2488,6 +2644,117 @@ class Engine:
             )
             self.hub.publish(msg.model_dump_json())
 
+    def _evaluate_pre_event_trim(
+        self,
+        slot: _CommoditySlot,
+        bar: CommodityBar,
+        feats: CommodityFeatures,
+    ) -> list[TradeView]:
+        """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA, WASDE, OPEC+, FOMC, NFP).
+
+        Fires at most once per (root, event_key) during the intraday pre-release window ``[-120m, -15m]``
+        OR on session close prior to a Tier-A release date (protecting overnight/daily-bar books against
+        asymmetric gap and grain limit-lock risk). Always reduce-only and exempt from entry gates.
+        """
+        if not self.settings.pre_event_trim_enabled:
+            return []
+        root = slot.spec.root
+        pos = self.broker.positions.get(f"direction:{root}")
+        if pos is None or pos.qty == 0 or pos.limit_locked:
+            return []
+
+        ev_state = scheduled_event_state(root, bar.ts, self.hol)
+        ev_label = ""
+        ev_key = ""
+        if ev_state.pre_event_trim and ev_state.event_key:
+            ev_label = ev_state.active_event or "Tier-A Release"
+            ev_key = ev_state.event_key
+        elif bar.session_close:
+            d_et = bar.ts.astimezone(ET).date()
+            next_bd = add_bdays(d_et, 1, self.hol)
+            has_ev, lbl, key = next_tier_a_event_on_date(root, next_bd, self.hol)
+            if has_ev:
+                ev_label, ev_key = lbl, key
+        if not ev_key:
+            return []
+
+        ok, _ = self.locks.can_enter("PRE_EVENT_TRIM", ev_key, bar.ts)
+        if not ok:
+            return []
+
+        atr_d = feats.atr_1d or max(abs(bar.close) * 0.018, slot.spec.tick * 10)
+        cur_qty = pos.qty
+        prev_closed = len(self.broker.closed_trades)
+        self.locks.reserve("PRE_EVENT_TRIM", ev_key)
+        fill, status = self.broker.apply_pre_event_trim(
+            ts=bar.ts,
+            root=root,
+            event_label=ev_label,
+            ref_price=bar.close,
+            atr_1d=atr_d,
+            regime=slot.regime.state,
+            keep_mult=self.settings.pre_event_keep_mult,
+            max_gap_loss_frac=self.profile.max_gap_loss_frac,
+        )
+        if fill is None:
+            self.locks.release("PRE_EVENT_TRIM", ev_key)
+            if status == "already_within_pre_event_cap":
+                self.locks.consume("PRE_EVENT_TRIM", ev_key)
+            return []
+
+        if self.execution_adapter.is_live:
+            order_side: OrderSide = "BUY" if fill.qty > 0 else "SELL"
+            exec_sym = slot.spec.exec_symbol(self.settings.prefer_micro)
+            exec_con = exec_contract_code(slot.spec, fill.contract, self.settings.prefer_micro)
+            cid = make_client_order_id(
+                ts=bar.ts,
+                root=root,
+                contract=fill.contract,
+                sleeve="direction",
+                hypothesis="PRE_EVENT_TRIM",
+                side=order_side,
+                qty=abs(fill.qty),
+                tag=ev_key,
+            )
+            self.order_router.submit_market(
+                client_order_id=cid,
+                root=root,
+                exec_symbol=exec_sym,
+                contract=exec_con,
+                sleeve="direction",
+                hypothesis="PRE_EVENT_TRIM",
+                side=order_side,
+                qty=max(1, int(round(abs(fill.qty)))),
+                ref_price=bar.close,
+                reduce_only=True,
+            )
+
+        self.locks.consume("PRE_EVENT_TRIM", ev_key)
+        self._pre_event_trims += 1
+        self._record_fill(fill, pos_qty_after=self.broker.direction_position(root))
+        self.store.append_audit(
+            ts=bar.ts.isoformat(),
+            kind="pre_event_trim",
+            payload={
+                "root": root,
+                "event": ev_label,
+                "event_key": ev_key,
+                "qty_before": cur_qty,
+                "trim_qty": fill.qty,
+                "qty_after": self.broker.direction_position(root),
+                "price": fill.price,
+            },
+        )
+        self._emit_event(
+            bar.ts,
+            "pre_event_trim",
+            "trade",
+            f"Pre-event trim ({ev_label}) on {fill.exec_symbol}: {fmt_qty(fill.qty)} @ {fill.price:g} "
+            f"({fmt_qty(cur_qty)} -> {fmt_qty(self.broker.direction_position(root))})",
+            {"root": root, "event": ev_label, "event_key": ev_key, "qty": fill.qty},
+        )
+        return self._record_closed_trades(prev_closed)
+
     def _evaluate_intraday_hypotheses(
         self,
         slot: _CommoditySlot,
@@ -2545,8 +2812,9 @@ class Engine:
                 self._log_suppressed(bar.ts, h_id, root, cid, why)
             if cand is None:
                 continue
-            if prof != STRATEGY_PROFILES["balanced"]:
-                cand = _apply_profile(cand, prof)
+            # Single source of truth: ALWAYS apply active StrategyProfile (balanced included) so signals.py
+            # never silently diverges from StrategyProfile on trim_frac, trim_max_cum, target_r, or stops.
+            cand = _apply_profile(cand, prof)
             ok, _ = self.locks.can_enter(cand.hypothesis, cand.lock_key, bar.ts)
             if not ok:
                 continue
@@ -2567,6 +2835,7 @@ class Engine:
                     frac=cand.reduce_fraction,
                     max_cum=cand.max_cum_reduce,
                 )
+                trim_pct = int(round(cand.reduce_fraction * 100))
                 if fill is not None:
                     self.locks.consume(cand.hypothesis, cand.lock_key)
                     self._record_fill(fill)
@@ -2574,8 +2843,9 @@ class Engine:
                         bar.ts,
                         "overlay_trim",
                         "trade",
-                        f"{cand.hypothesis} 10% trim on {fill.exec_symbol}: {fmt_qty(fill.qty)} @ {fill.price:g}",
-                        {"hypothesis": cand.hypothesis, "root": root, "qty": fill.qty},
+                        f"{cand.hypothesis} {trim_pct}% trim on {fill.exec_symbol}: "
+                        f"{fmt_qty(fill.qty)} @ {fill.price:g}",
+                        {"hypothesis": cand.hypothesis, "root": root, "qty": fill.qty, "frac": cand.reduce_fraction},
                     )
                 else:
                     self.locks.release(cand.hypothesis, cand.lock_key)
@@ -2585,7 +2855,7 @@ class Engine:
                             bar.ts,
                             "below_min_trim",
                             "info",
-                            f"{cand.hypothesis} on {root}: 10% trim below the minimum lot/trade size "
+                            f"{cand.hypothesis} on {root}: {trim_pct}% trim below the minimum lot/trade size "
                             "(applied in fractional shadow).",
                             {"root": root, "hypothesis": cand.hypothesis},
                         )
@@ -3015,6 +3285,8 @@ class Engine:
             report,
             enabled_hypotheses=enabled,
             gate_path=self.settings.oos_gate_path,
+            strategy_profile=self.profile.name,
+            pre_event_trim_enabled=self.settings.pre_event_trim_enabled,
         )
 
     def _enforce_live_oos_gate(self, extra_hyp: str | None = None) -> None:
@@ -3030,6 +3302,8 @@ class Engine:
             report,
             enabled_hypotheses=enabled,
             gate_path=self.settings.oos_gate_path,
+            strategy_profile=self.profile.name,
+            pre_event_trim_enabled=self.settings.pre_event_trim_enabled,
         )
         return {
             "enforced": self._is_live_execution() and self.settings.require_oos_gate_for_live,
@@ -4298,8 +4572,12 @@ class Engine:
                 carry_comp=round(f.carry_comp, 4) if f else 0.0,
                 trend_comp=round(f.trend_comp, 4) if f else 0.0,
                 direction=round(f.direction, 4) if f else 0.0,
-                m_fear=round(m_fear(f.f_tilde), 3) if f else 1.0,
-                m_fear_ex_conflict=round(m_fear(f.f_tilde - f.conflict_f), 3) if f else 1.0,
+                m_fear=round(m_fear(f.f_tilde, kappa=self.fear_kappa, floor=self.fear_floor), 3) if f else 1.0,
+                m_fear_ex_conflict=(
+                    round(m_fear(f.f_tilde - f.conflict_f, kappa=self.fear_kappa, floor=self.fear_floor), 3)
+                    if f
+                    else 1.0
+                ),
                 m_regime=self._regime_mult(slot.regime.state),
                 m_corr=round(m_corr, 3),
                 m_event=ev_state.m_event,
@@ -4398,6 +4676,7 @@ class Engine:
         roll_views = [RollView(**asdict(r)) for r in self.broker.rolls[-25:]]
         ledger_views = [LedgerView(**row) for row in self.ledgers.summary(eq, len(self.broker.closed_trades))]
         interv = self.broker.intervention_stats()
+        util_now = self._utilisation_metrics(eq)
 
         news_views = [
             NewsItemView(
@@ -4528,6 +4807,13 @@ class Engine:
                 operator_flatten_trades=interv["operator_flatten"],
                 operator_net_pnl=interv["operator_net_pnl"],
                 system_net_pnl=interv["system_net_pnl"],
+                realised_vol_ann=util_now["realised_vol_ann"],
+                target_vol_ann=util_now["target_vol_ann"],
+                vol_utilization_ratio=util_now["vol_utilization_ratio"],
+                gross_notional_utilization_ratio=util_now["gross_notional_utilization_ratio"],
+                underutilized=util_now["underutilized"],
+                entry_gate_blocks=dict(self._entry_gate_blocks),
+                pre_event_trims=self._pre_event_trims,
             ),
             hypotheses=[
                 HypothesisView(

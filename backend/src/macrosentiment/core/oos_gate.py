@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from macrosentiment.config import RESEARCH_ONLY_PROFILES
+
 DEFAULT_MIN_OOS_DAYS = 252
 DEFAULT_MIN_H3_TRADES = 10
 DEFAULT_MIN_EXCESS_SHARPE = 0.0
@@ -63,6 +65,11 @@ class OOSGateReport:
     components: dict[str, ComponentVerdict] = field(default_factory=dict)
     approved_for_live: bool = False
     blockers: list[str] = field(default_factory=list)
+    h5_carry_active: bool = True
+    h5_carry_active_pct: float = 100.0
+    effective_direction_label: str = "H5+H6"
+    cvar_95_pct: float | None = None
+    fear_cvar_reduction_pct: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +85,11 @@ class OOSGateReport:
             "vs_tbill_pct": self.vs_tbill_pct,
             "fear_ablation_pct": self.fear_ablation_pct,
             "max_dd_pct": self.max_dd_pct,
+            "h5_carry_active": self.h5_carry_active,
+            "h5_carry_active_pct": self.h5_carry_active_pct,
+            "effective_direction_label": self.effective_direction_label,
+            "cvar_95_pct": self.cvar_95_pct,
+            "fear_cvar_reduction_pct": self.fear_cvar_reduction_pct,
             "components": {k: v.as_dict() for k, v in self.components.items()},
             "approved_for_live": self.approved_for_live,
             "blockers": list(self.blockers),
@@ -90,6 +102,7 @@ class OOSGateReport:
             for k, v in (data.get("components") or {}).items()
             if isinstance(v, dict)
         }
+        carry_active = bool(data.get("h5_carry_active", True))
         return cls(
             generated_at=str(data.get("generated_at", "")),
             dataset=str(data.get("dataset", "")),
@@ -106,6 +119,16 @@ class OOSGateReport:
             components=comps,
             approved_for_live=bool(data.get("approved_for_live", False)),
             blockers=[str(b) for b in (data.get("blockers") or [])],
+            h5_carry_active=carry_active,
+            h5_carry_active_pct=float(data.get("h5_carry_active_pct", 100.0 if carry_active else 0.0)),
+            effective_direction_label=str(
+                data.get("effective_direction_label")
+                or ("H5+H6" if carry_active else "H6-only (H5 carry inactive)")
+            ),
+            cvar_95_pct=(float(data["cvar_95_pct"]) if data.get("cvar_95_pct") is not None else None),
+            fear_cvar_reduction_pct=(
+                float(data["fear_cvar_reduction_pct"]) if data.get("fear_cvar_reduction_pct") is not None else None
+            ),
         )
 
     def save(self, path: Path) -> None:
@@ -148,10 +171,21 @@ def evaluate_oos_gate(
     min_oos_days: int = DEFAULT_MIN_OOS_DAYS,
     min_h3_trades: int = DEFAULT_MIN_H3_TRADES,
     min_excess_sharpe: float = DEFAULT_MIN_EXCESS_SHARPE,
+    h5_carry_active: bool = True,
+    h5_carry_active_pct: float = 100.0,
+    cvar_95_pct: float | None = None,
+    fear_cvar_reduction_pct: float | None = None,
 ) -> OOSGateReport:
-    """Build an auditable OOS gate verdict for ``H5+H6`` and ``H3`` against T-bill cash."""
+    """Build an auditable OOS gate verdict for the direction book and ``H3`` against T-bill cash."""
     vs_tbill = round(portfolio_return_pct - tbill_return_pct, 2)
     blockers: list[str] = []
+    dir_label = "H5+H6" if h5_carry_active else f"H6-only (H5 carry inactive: {h5_carry_active_pct:.1f}% coverage)"
+
+    if strategy_profile.lower() in RESEARCH_ONLY_PROFILES:
+        blockers.append(
+            f"Strategy profile '{strategy_profile}' is research-only (negative OOS Sharpe / excessive churn) "
+            "and blocked from live capital"
+        )
 
     days_ok = oos_days >= min_oos_days
     if not days_ok:
@@ -161,15 +195,15 @@ def evaluate_oos_gate(
     h56_ok = days_ok and h56_finite and h56_excess_sharpe > min_excess_sharpe and h56_excess_return_pct > 0.0
     if h56_ok:
         h56_reason = (
-            f"PASS: excess Sharpe {h56_excess_sharpe:+.2f} > {min_excess_sharpe:g} "
+            f"PASS ({dir_label}): excess Sharpe {h56_excess_sharpe:+.2f} > {min_excess_sharpe:g} "
             f"({h56_excess_return_pct:+.2f}% vs T-bills, {h56_trades} trades)"
         )
     else:
         h56_reason = (
-            f"FAIL: excess Sharpe {h56_excess_sharpe:+.2f} (need > {min_excess_sharpe:g}) "
+            f"FAIL ({dir_label}): excess Sharpe {h56_excess_sharpe:+.2f} (need > {min_excess_sharpe:g}) "
             f"or excess return {h56_excess_return_pct:+.2f}% <= 0 over {oos_days} OOS sessions"
         )
-        blockers.append(f"H5+H6 direction book failed OOS gate ({h56_reason})")
+        blockers.append(f"{dir_label} direction book failed OOS gate ({h56_reason})")
 
     h3_finite = math.isfinite(h3_excess_sharpe)
     h3_enough_trades = h3_trades >= min_h3_trades
@@ -226,9 +260,9 @@ def evaluate_oos_gate(
         ),
     }
 
-    # Live trading requires the portfolio AND core H5+H6 book to clear OOS excess Sharpe > 0;
-    # H3 is checked individually when enabled (see check_live_trading_allowed).
-    approved = port_ok and h56_ok
+    # Live trading requires the portfolio AND core direction book to clear OOS excess Sharpe > 0
+    # and prohibits research-only profiles (`active`). H3 is checked individually when enabled.
+    approved = port_ok and h56_ok and (strategy_profile.lower() not in RESEARCH_ONLY_PROFILES)
     return OOSGateReport(
         generated_at=datetime.now(UTC).isoformat(),
         dataset=dataset,
@@ -245,6 +279,13 @@ def evaluate_oos_gate(
         components=components,
         approved_for_live=approved,
         blockers=blockers,
+        h5_carry_active=bool(h5_carry_active),
+        h5_carry_active_pct=round(float(h5_carry_active_pct), 1),
+        effective_direction_label=dir_label,
+        cvar_95_pct=(round(float(cvar_95_pct), 4) if cvar_95_pct is not None else None),
+        fear_cvar_reduction_pct=(
+            round(float(fear_cvar_reduction_pct), 4) if fear_cvar_reduction_pct is not None else None
+        ),
     )
 
 
@@ -253,6 +294,8 @@ def check_live_trading_allowed(
     *,
     enabled_hypotheses: set[str] | frozenset[str],
     gate_path: Path | None = None,
+    strategy_profile: str | None = None,
+    pre_event_trim_enabled: bool = True,
 ) -> tuple[bool, list[str]]:
     """Verify whether live capital execution is allowed for the currently enabled hypotheses."""
     if report is None:
@@ -263,6 +306,17 @@ def check_live_trading_allowed(
         ]
 
     reasons: list[str] = list(report.blockers)
+    if strategy_profile and strategy_profile.lower() in RESEARCH_ONLY_PROFILES:
+        msg = (
+            f"Profile '{strategy_profile}' is research-only (negative OOS Sharpe / excessive churn) "
+            "and blocked from live capital"
+        )
+        if msg not in reasons:
+            reasons.append(msg)
+    if not pre_event_trim_enabled:
+        msg = "Pre-event existing-position trim (MSA_PRE_EVENT_TRIM) must be enabled before live capital"
+        if msg not in reasons:
+            reasons.append(msg)
     h56_active = bool({"H5", "H6"} & set(enabled_hypotheses))
     h3_active = "H3" in enabled_hypotheses
 

@@ -298,6 +298,14 @@ class PortfolioView(BaseModel):
     operator_flatten_trades: int = 0
     operator_net_pnl: float = 0.0
     system_net_pnl: float = 0.0
+    # Daily utilisation & gate-block telemetry (fix utilisation before adding risk).
+    realised_vol_ann: float = 0.0
+    target_vol_ann: float = 0.10
+    vol_utilization_ratio: float = 0.0
+    gross_notional_utilization_ratio: float = 0.0
+    underutilized: bool = False
+    entry_gate_blocks: dict[str, int] = Field(default_factory=dict)
+    pre_event_trims: int = 0
 
 
 class HypothesisView(BaseModel):

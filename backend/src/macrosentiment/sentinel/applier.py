@@ -45,6 +45,7 @@ HARD_MAX_TURNOVER_MULT = 2.0
 # Sizing parameter bounds for Sentinel replay hypotheses (outside StrategyProfile)
 SIZING_PARAM_BOUNDS: dict[str, tuple[float, float]] = {
     "fear_kappa": (0.10, 2.0),
+    "fear_floor": (0.20, 0.75),
     "deadband": (0.0, 0.50),
 }
 REGIME_MULT_BOUNDS: tuple[float, float] = (0.20, 1.0)

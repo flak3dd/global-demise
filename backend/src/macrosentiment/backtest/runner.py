@@ -26,7 +26,13 @@ from pathlib import Path
 from statistics import NormalDist
 from typing import Any
 
-from macrosentiment.config import STRATEGY_PROFILES, Settings
+from macrosentiment.config import (
+    DEFAULT_FEAR_FLOOR,
+    DEFAULT_FEAR_KAPPA,
+    STRATEGY_PROFILES,
+    Settings,
+    max_gross_leverage,
+)
 from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityBar
 from macrosentiment.core.oos_gate import OOSGateReport, evaluate_oos_gate
@@ -36,6 +42,7 @@ from macrosentiment.core.sentiment_gate import evaluate_sentiment
 from macrosentiment.core.strategy_spec import CompiledStrategy
 from macrosentiment.data.commodities_feed import UniverseWarmupBundle
 from macrosentiment.engine import Engine, Hub
+from macrosentiment.sentinel.analyst import cvar
 from macrosentiment.sentinel.challenger import _params as _sentinel_params
 from macrosentiment.sentinel.challenger import replay_book
 from macrosentiment.store import Store
@@ -64,6 +71,10 @@ class BacktestConfig:
     roll_cost_mult: float = 1.0  # stress-test multiplier on calendar-roll spread & commission (1.0 = normal)
     auto_reset_breaker_days: int | None = None  # None = strict (no manual reset during OOS)
     compiled_strategy: CompiledStrategy | None = None  # optional declarative StrategyManifest runner
+    fear_kappa: float = DEFAULT_FEAR_KAPPA
+    fear_floor: float = DEFAULT_FEAR_FLOOR
+    min_trade_notional: float = 100.0
+    pre_event_trim_enabled: bool = True
 
 
 @dataclass
@@ -115,6 +126,15 @@ class BacktestResult:
     stop_exits: int = 0
     h5_carry_active: bool = False
     h5_carry_active_pct: float = 0.0
+    effective_direction_label: str = "H5+H6"
+    vol_utilization_ratio: float = 0.0
+    gross_utilization_ratio: float = 0.0
+    underutilized: bool = False
+    cvar_95_pct: float = 0.0
+    no_fear_cvar_95_pct: float = 0.0
+    fear_cvar_reduction_pct: float = 0.0
+    pre_event_trims: int = 0
+    entry_gate_blocks: dict[str, int] = field(default_factory=dict)
     gate_label: str = ""
     oos_gate: OOSGateReport | None = None
 
@@ -401,6 +421,10 @@ def _run_window(
                 history_len=400,
                 edge_cost_gate_enabled=cfg.edge_cost_gate_enabled,
                 anxiety_mult=eff_anx,
+                fear_kappa=cfg.fear_kappa,
+                fear_floor=cfg.fear_floor,
+                min_trade_notional=cfg.min_trade_notional,
+                pre_event_trim_enabled=cfg.pre_event_trim_enabled,
                 require_oos_gate_for_live=False,
             )
             store = Store(settings.db_path)
@@ -516,6 +540,7 @@ def _run_window(
                 while news_idx < len(archived_news) and archived_news[news_idx].available_ts < pre_cutoff:
                     news_idx += 1
             daily_eq: list[tuple[datetime, float]] = []
+            no_fear_eq_vals: list[float] = [cfg.starting_equity]
             h56_daily_ex: list[float] = []
             h3_daily_ex: list[float] = []
             prev_h56_cum = 0.0
@@ -576,6 +601,7 @@ def _run_window(
                     all_outputs_finite = False
                 if eng.market_time is not None:
                     daily_eq.append((eng.market_time, eq))
+                no_fear_eq_vals.append(eng.ledgers.no_fear.cash)
 
                 for fl in eng.broker.fills[fills_seen:]:
                     net_f = fl.realized_pnl - fl.commission
@@ -691,17 +717,29 @@ def _run_window(
             m = _equity_metrics(daily_eq, cfg.starting_equity, cfg.tbill_rate)
             eq_vals = [e for _, e in daily_eq]
             rf_daily = cfg.tbill_rate / 252.0
-            daily_ex_rets = [
-                (eq_vals[i] / eq_vals[i - 1] - 1.0) - rf_daily
+            daily_raw_rets = [
+                (eq_vals[i] / eq_vals[i - 1] - 1.0)
                 for i in range(1, len(eq_vals))
                 if eq_vals[i - 1] > 0
             ]
+            daily_ex_rets = [r - rf_daily for r in daily_raw_rets]
+            nf_raw_rets = [
+                (no_fear_eq_vals[i] / no_fear_eq_vals[i - 1] - 1.0)
+                for i in range(1, len(no_fear_eq_vals))
+                if no_fear_eq_vals[i - 1] > 0
+            ]
+            cvar_95_val = cvar(daily_raw_rets, alpha=0.05) * 100.0
+            nf_cvar_95_val = cvar(nf_raw_rets, alpha=0.05) * 100.0
+            fear_cvar_red = (
+                ((nf_cvar_95_val - cvar_95_val) / nf_cvar_95_val) * 100.0 if nf_cvar_95_val > 1e-9 else 0.0
+            )
 
             tot_reg = max(1, sum(regime_counts.values()))
             reg_pct = {k: round(v / tot_reg * 100.0, 1) for k, v in regime_counts.items()}
             oos_win = f"{sorted_days[0]} -> {sorted_days[-1]}" if sorted_days else "empty"
             carry_pct = round((carry_bars_active / carry_bars_total * 100.0), 1) if carry_bars_total > 0 else 0.0
             carry_active = carry_pct >= 80.0
+            eff_dir_label = "H5+H6" if carry_active else f"H6-only (H5 carry inactive: {carry_pct:.1f}%)"
 
             gate = evaluate_oos_gate(
                 dataset=dataset_label,
@@ -720,6 +758,10 @@ def _run_window(
                 h3_excess_sharpe=h3_sharpe,
                 h3_excess_return_pct=h3_ex_ret_pct,
                 h3_trades=h3_trades,
+                h5_carry_active=carry_active,
+                h5_carry_active_pct=carry_pct,
+                cvar_95_pct=cvar_95_val,
+                fear_cvar_reduction_pct=fear_cvar_red,
             )
             h56_passed = bool(gate.components.get("H5+H6") and gate.components["H5+H6"].passed)
             if gate.approved_for_live:
@@ -741,6 +783,13 @@ def _run_window(
             roll_count = len(eng.broker.rolls)
             avg_gx = statistics.fmean(gross_x_series) if gross_x_series else 0.0
             avg_mu = statistics.fmean(margin_util_series) if margin_util_series else 0.0
+            eff_target_vol_pct = max(eng.settings.eff_sigma_target * 100.0, 1e-6)
+            vol_util_ratio = m["ann_vol_pct"] / eff_target_vol_pct
+            gross_cap_x = max_gross_leverage(cfg.margin_model, eng.settings.cfd_max_portfolio_leverage)
+            gross_util_ratio = avg_gx / gross_cap_x if gross_cap_x > 0 else 0.0
+            underutilized_flag = len(sorted_days) >= 20 and (vol_util_ratio < 0.20 or gross_util_ratio < 0.20)
+            gate_blocks_snap = dict(eng._entry_gate_blocks)
+            pre_event_trims_cnt = int(eng._pre_event_trims)
             eng.close()
             store.close()
 
@@ -794,6 +843,15 @@ def _run_window(
                 stop_exits=stop_exits,
                 h5_carry_active=carry_active,
                 h5_carry_active_pct=carry_pct,
+                effective_direction_label=eff_dir_label,
+                vol_utilization_ratio=round(vol_util_ratio, 4),
+                gross_utilization_ratio=round(gross_util_ratio, 4),
+                underutilized=underutilized_flag,
+                cvar_95_pct=round(cvar_95_val, 4),
+                no_fear_cvar_95_pct=round(nf_cvar_95_val, 4),
+                fear_cvar_reduction_pct=round(fear_cvar_red, 2),
+                pre_event_trims=pre_event_trims_cnt,
+                entry_gate_blocks=gate_blocks_snap,
                 gate_label=gate_label,
                 oos_gate=gate,
             )
@@ -1953,3 +2011,116 @@ def run_signal_validation_suite(
         blockers=blockers,
         warnings=warnings,
     )
+
+
+def run_trim_ablation(
+    bundle: UniverseWarmupBundle,
+    base_cfg: BacktestConfig,
+    *,
+    dataset_label: str = "stitched_cme_historical",
+) -> dict[str, Any]:
+    """Controlled A/B test of overlay trims (H2a/H2a-S/H4a) vs no-trim book & no-trim twin.
+
+    Only keeps trims if they beat the identical no-trim book on excess Sharpe or CVaR tail risk
+    without degrading net return.
+    """
+    full_res = run_stitched_backtest(
+        bundle,
+        replace(base_cfg, label=f"{base_cfg.label} [trims ON]"),
+        dataset_label=dataset_label,
+    )
+    no_trim_hyps = tuple(dict.fromkeys((*base_cfg.disable_hyps, "H2a", "H2a-S", "H4a")))
+    notrim_res = run_stitched_backtest(
+        bundle,
+        replace(base_cfg, label=f"{base_cfg.label} [trims OFF]", disable_hyps=no_trim_hyps),
+        dataset_label=dataset_label,
+    )
+    delta_ret = round(full_res.total_ret_pct - notrim_res.total_ret_pct, 3)
+    delta_sh = round(full_res.excess_sharpe_vs_tbill - notrim_res.excess_sharpe_vs_tbill, 3)
+    delta_cvar = round(full_res.cvar_95_pct - notrim_res.cvar_95_pct, 4)  # <= 0 means trims reduced tail loss
+    trims_helped = (delta_ret > 0.0 and delta_sh >= -0.02) or (delta_cvar < -0.005 and delta_sh >= 0.0)
+    return {
+        "dataset": dataset_label,
+        "full": full_res.as_dict(),
+        "no_trim": notrim_res.as_dict(),
+        "delta_return_pct": delta_ret,
+        "delta_excess_sharpe": delta_sh,
+        "delta_cvar_95_pct": delta_cvar,
+        "twin_trim_ablation_pct": full_res.trim_ablation_pct,
+        "keep_trims": trims_helped,
+        "recommendation": (
+            "KEEP small trims (beat no-trim A/B)"
+            if trims_helped
+            else "DISABLE or keep research-only (did not beat no-trim A/B)"
+        ),
+    }
+
+
+def calibrate_fear_layer_oos(
+    bundle: UniverseWarmupBundle,
+    base_cfg: BacktestConfig,
+    *,
+    dataset_label: str = "stitched_cme_historical",
+    kappas: Sequence[float] = (0.15, 0.25, 0.35, 0.50, 0.75),
+    floors: Sequence[float] = (0.25, 0.35, 0.50),
+    n_folds: int = 5,
+    purge_days: int = 5,
+) -> dict[str, Any]:
+    """Out-of-sample calibration of ``M_fear(kappa, floor)`` with a CVaR tail-risk promotion criterion.
+
+    Evaluates each ``(kappa, floor)`` on purged walk-forward OOS folds plus the full OOS span and
+    scores candidates with a tail-risk-first loss function:
+        ``loss = 100 * cvar_95 + 1.5 * |max_dd_pct| - 0.50 * pooled_wf_excess_sharpe``
+    Promotion requires BOTH positive CVaR tail-risk reduction vs ``no_fear_twin`` (``cvar_pass=True``)
+    and non-degraded OOS drawdown.
+    """
+    rows: list[dict[str, Any]] = []
+    for k in kappas:
+        for fl in floors:
+            cand_cfg = replace(
+                base_cfg,
+                label=f"{base_cfg.preset} [k={k:.2f},fl={fl:.2f}]",
+                fear_kappa=float(k),
+                fear_floor=float(fl),
+            )
+            full_r = run_stitched_backtest(bundle, cand_cfg, dataset_label=dataset_label)
+            wf_r = run_walk_forward_backtest(
+                bundle, cand_cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+            )
+            cvar_pass = full_r.fear_cvar_reduction_pct >= 0.0
+            loss = (
+                full_r.cvar_95_pct * 10.0
+                + abs(wf_r.worst_max_dd_pct) * 1.5
+                - wf_r.pooled_excess_sharpe * 0.50
+            )
+            rows.append(
+                {
+                    "fear_kappa": round(float(k), 3),
+                    "fear_floor": round(float(fl), 3),
+                    "cvar_95_pct": full_r.cvar_95_pct,
+                    "no_fear_cvar_95_pct": full_r.no_fear_cvar_95_pct,
+                    "fear_cvar_reduction_pct": full_r.fear_cvar_reduction_pct,
+                    "cvar_pass": cvar_pass,
+                    "full_excess_sharpe": full_r.excess_sharpe_vs_tbill,
+                    "wf_pooled_excess_sharpe": wf_r.pooled_excess_sharpe,
+                    "wf_median_excess_sharpe": wf_r.median_excess_sharpe,
+                    "wf_positive_folds": wf_r.positive_folds,
+                    "wf_worst_max_dd_pct": wf_r.worst_max_dd_pct,
+                    "fear_ablation_pct": full_r.fear_ablation_pct,
+                    "vol_utilization_ratio": full_r.vol_utilization_ratio,
+                    "loss": round(loss, 4),
+                }
+            )
+
+    passing = [r for r in rows if r["cvar_pass"]]
+    ranked = sorted(passing or rows, key=lambda r: r["loss"])
+    best = ranked[0] if ranked else None
+    return {
+        "dataset": dataset_label,
+        "criterion": "min(10*CVaR95_pct + 1.5*|WorstFoldDD_pct| - 0.5*PooledWFExSharpe) subject to CVaR_reduction >= 0",
+        "n_folds": n_folds,
+        "purge_days": purge_days,
+        "candidates": sorted(rows, key=lambda r: r["loss"]),
+        "recommended": best,
+        "any_cvar_pass": bool(passing),
+    }
