@@ -26,7 +26,7 @@ import os
 import re
 import sys
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,11 @@ def _parse_iso_date(raw: str) -> date | None:
             return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
         except ValueError:
             return None
+    if "/" in s:
+        try:
+            return datetime.strptime(s[:10], "%m/%d/%Y").date()
+        except ValueError:
+            pass
     if len(s) >= 10:
         try:
             return date.fromisoformat(s[:10])
@@ -129,6 +134,7 @@ def normalize_csv_files(
                 raw_dt = (
                     norm.get("date")
                     or norm.get("tradingday")
+                    or norm.get("time")
                     or norm.get("ts_event")
                     or norm.get("timestamp")
                     or ""
@@ -146,7 +152,7 @@ def normalize_csv_files(
                 o_p = parse_barchart_price(norm.get("open"))
                 h_p = parse_barchart_price(norm.get("high"))
                 lo_p = parse_barchart_price(norm.get("low"))
-                c_p = parse_barchart_price(norm.get("close"))
+                c_p = parse_barchart_price(norm.get("close") or norm.get("latest") or norm.get("last"))
                 if o_p is None or h_p is None or lo_p is None or c_p is None:
                     rows_skipped += 1
                     continue
