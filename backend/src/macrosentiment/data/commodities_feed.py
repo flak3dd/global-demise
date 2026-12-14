@@ -22,16 +22,26 @@ from macrosentiment.core.commodity import (
     holidays_for_range,
     provider_contract_code,
     round_to_tick,
+    settlement_utc,
     time_to_expiry_years,
 )
 from macrosentiment.core.features import CommodityBar
 from macrosentiment.core.pit import PITRecord, asof
+from macrosentiment.data.barchart import (
+    BARCHART_MACRO_SYMBOLS,
+    DEFAULT_BARCHART_BASE_URL,
+    BarchartClient,
+    _parse_barchart_ts,
+    barchart_continuous_symbol,
+    barchart_contract_code,
+)
 from macrosentiment.data.sentiment_live import (
     HTTP_TIMEOUT_S,
     NarrativeClusterTracker,
     OptionSurfaceSnapshot,
     ScoredNewsItem,
     fetch_cboe_live_index,
+    fetch_cboe_live_index_quote,
     fetch_cboe_option_surface,
     fetch_cboe_vol_history,
     fetch_cftc_cot_pit,
@@ -216,11 +226,21 @@ class LiveCommodityFeed:
         tbill_rate: float = 0.0425,
         eia_api_key: str | None = None,
         news_tracker: NarrativeClusterTracker | None = None,
+        barchart_api_key: str | None = None,
+        barchart_base_url: str = DEFAULT_BARCHART_BASE_URL,
+        barchart_options_enabled: bool = True,
     ) -> None:
         self.tbill_rate = tbill_rate
         self.eia_api_key = eia_api_key or ""
         self.news_tracker = news_tracker or NarrativeClusterTracker()
         self.hol = holidays_for_range(2024, 2028)
+        # Optional Barchart OnDemand primary provider; every call falls back to the CNBC / Cboe stack.
+        self.barchart: BarchartClient | None = (
+            BarchartClient(barchart_api_key, base_url=barchart_base_url)
+            if (barchart_api_key and barchart_api_key.strip())
+            else None
+        )
+        self.barchart_options_enabled = barchart_options_enabled
 
         self.pit_records: list[PITRecord] = []
         self.option_surfaces: dict[str, OptionSurfaceSnapshot] = {}
@@ -244,6 +264,132 @@ class LiveCommodityFeed:
         self.live_idx_at: dict[str, datetime] = {}
         self.last_news_ok: datetime | None = None
         self._last_cot_refresh: datetime | None = None
+        # Live settlement bookkeeping: real held-contract returns, roll-safe Panama offsets, per-root settle dates.
+        self._last_settle_close: dict[str, tuple[str, float]] = {}  # root -> (held contract code, settle close)
+        self._last_bar_ref: dict[str, tuple[str, float]] = {}  # root -> (held contract code, last 5m close)
+        self._panama_offset: dict[str, float] = {}
+        self._settled_dates: dict[str, date] = {}
+        self._rolled_dates: dict[str, date] = {}
+        self._last_macro_refresh: datetime | None = None
+
+    # ---- provider routing: Barchart primary, CNBC / Cboe fallback ---------------------------------
+
+    def _fetch_daily_map(
+        self,
+        barchart_syms: str | tuple[str, ...],
+        cnbc_sym: str,
+        start_dt: datetime,
+        end_dt: datetime,
+        timeout: float = HTTP_TIMEOUT_S,
+    ) -> tuple[dict[date, tuple[float, float, float, float, float]], str]:
+        """Daily OHLCV map and its source tag (``barchart`` | ``cnbc``). Raises only if the CNBC fallback fails."""
+        if self.barchart is not None:
+            cands = (barchart_syms,) if isinstance(barchart_syms, str) else barchart_syms
+            for bsym in cands:
+                try:
+                    dm = self.barchart.fetch_daily_bars(bsym, start_dt, end_dt, timeout)
+                except Exception:
+                    continue
+                if dm:
+                    return dm, "barchart"
+        return _parse_daily_map(_fetch_cnbc_bars(cnbc_sym, "1D", start_dt, end_dt, timeout)), "cnbc"
+
+    def _fetch_intraday_bars(
+        self,
+        barchart_sym: str,
+        cnbc_sym: str,
+        interval_min: int,
+        start_dt: datetime,
+        end_dt: datetime,
+        timeout: float = HTTP_TIMEOUT_S,
+    ) -> tuple[list[tuple[datetime, float, float, float, float, float]], str]:
+        """Intraday bars and source tag; Barchart first, CNBC Harmony fallback."""
+        if self.barchart is not None:
+            try:
+                bars = self.barchart.fetch_intraday_bars(barchart_sym, interval_min, start_dt, end_dt, timeout)
+            except Exception:
+                bars = []
+            if bars:
+                return bars, "barchart"
+        raw = _fetch_cnbc_bars(cnbc_sym, f"{interval_min}M", start_dt, end_dt, timeout)
+        return _parse_5m_list(raw), "cnbc"
+
+    def _surface_for_root(self, root: str) -> OptionSurfaceSnapshot | None:
+        """Barchart futures-option surface when available (any root), else the Cboe ETF-proxy surface."""
+        surf = self.option_surfaces.get(root)
+        if surf is not None:
+            return surf
+        etf = SPECS[root].etf_proxy
+        return self.option_surfaces.get(etf) if etf else None
+
+    def _refresh_barchart_surfaces(self, now: datetime, roots: tuple[str, ...] = UNIVERSE_ORDER) -> None:
+        if self.barchart is None or not self.barchart_options_enabled:
+            return
+        client = self.barchart
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {r: pool.submit(client.fetch_futures_option_surface, r, now) for r in roots}
+            for r, fut in futs.items():
+                try:
+                    snap = fut.result()
+                except Exception as exc:
+                    self.provider_health[f"barchart_opt_{r.lower()}"] = f"degraded: {type(exc).__name__}"
+                    continue
+                self.option_surfaces[r] = snap
+                self.provider_health[f"barchart_opt_{r.lower()}"] = (
+                    f"ok ({snap.options_count} opts, RR25={snap.rr25})"
+                )
+
+    def _settle_now(self, root: str, ts_5m: datetime) -> bool:
+        """True exactly once per (root, ET date): the first completed bar at/after the root's official settlement
+        (metals 13:30, grains 14:15, energy 14:30 ET) and before the 17:00 ET maintenance halt."""
+        spec = SPECS[root]
+        et = ts_5m.astimezone(ET)
+        d = et.date()
+        if d.weekday() >= 5 or d in self.hol or self._settled_dates.get(root) == d:
+            return False
+        st = settlement_utc(spec, d)
+        if st <= ts_5m <= st + timedelta(minutes=150):
+            self._settled_dates[root] = d
+            return True
+        return False
+
+    def _refresh_macro(self, now: datetime) -> None:
+        """Re-pull VIX / DXY(20d change) / RBOB / HO so live CL crack and macro-stress stop using startup values."""
+        if self._last_macro_refresh is not None and (now - self._last_macro_refresh) < timedelta(minutes=15):
+            return
+        self._last_macro_refresh = now
+        start = now - timedelta(days=45)
+        syms = {"VIX": ".VIX", "DXY": ".DXY", "RB": "@RB.1", "HO": "@HO.1"}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {
+                k: pool.submit(
+                    self._fetch_daily_map,
+                    BARCHART_MACRO_SYMBOLS["." + k if k in ("VIX", "DXY") else k],
+                    sym,
+                    start,
+                    now,
+                )
+                for k, sym in syms.items()
+            }
+            for k, fut in futs.items():
+                try:
+                    dm, _src = fut.result()
+                except Exception as exc:
+                    self.provider_health[f"macro_{k.lower()}"] = f"degraded: {type(exc).__name__}"
+                    continue
+                if not dm:
+                    continue
+                days = sorted(dm)
+                last = dm[days[-1]][3]
+                if k == "VIX":
+                    self.latest_vix = last
+                elif k == "RB":
+                    self.latest_rb = last
+                elif k == "HO":
+                    self.latest_ho = last
+                elif len(days) > 20 and dm[days[-21]][3] > 0:
+                    self.latest_dxy_chg20 = last / dm[days[-21]][3] - 1.0
+                self.provider_health[f"macro_{k.lower()}"] = f"ok ({days[-1].isoformat()})"
 
     def _iv_asof(self, root: str, surf: OptionSurfaceSnapshot | None) -> datetime | None:
         """Observation time of the IV30 value the bars use (live OVX/GVZ first, ETF surface fallback)."""
@@ -274,6 +420,7 @@ class LiveCommodityFeed:
         intra_1m: dict[str, list[tuple[datetime, float, float, float, float, float]]] = {}
         ovx_hist: dict[date, float] = {}
         gvz_hist: dict[date, float] = {}
+        cont_src: dict[str, str] = {}
 
         with ThreadPoolExecutor(max_workers=14) as pool:
             # 1. CFTC COT + Cboe Vol History + Option Surfaces + News Wires
@@ -287,7 +434,10 @@ class LiveCommodityFeed:
 
             # 2. Macro & crack daily bars
             macro_syms = {".VIX": ".VIX", ".DXY": ".DXY", "RB": "@RB.1", "HO": "@HO.1"}
-            fut_macro = {k: pool.submit(_fetch_cnbc_bars, sym, "1D", start_1d, now) for k, sym in macro_syms.items()}
+            fut_macro = {
+                k: pool.submit(self._fetch_daily_map, BARCHART_MACRO_SYMBOLS[k], sym, start_1d, now)
+                for k, sym in macro_syms.items()
+            }
 
             # 3. Per-commodity continuous front-month + curve 1D bars (F1, F2, F3) + held 5M & 1M Globex bars
             fut_cont_1d: dict[str, object] = {}
@@ -296,14 +446,19 @@ class LiveCommodityFeed:
             fut_root_1m: dict[str, object] = {}
             for root in UNIVERSE_ORDER:
                 spec = SPECS[root]
-                fut_cont_1d[root] = pool.submit(_fetch_cnbc_bars, spec.provider_symbol, "1D", start_1d, now)
+                fut_cont_1d[root] = pool.submit(
+                    self._fetch_daily_map, barchart_continuous_symbol(root), spec.provider_symbol, start_1d, now
+                )
                 for idx, (cy, cm) in enumerate(curve_specs[root]):
                     psym = provider_contract_code(spec, cy, cm)
-                    fut_curve_1d[(root, idx)] = pool.submit(_fetch_cnbc_bars, psym, "1D", start_1d, now)
+                    fut_curve_1d[(root, idx)] = pool.submit(
+                        self._fetch_daily_map, barchart_contract_code(spec, cy, cm), psym, start_1d, now
+                    )
                 hy, hm = curve_specs[root][0]
                 held_psym = provider_contract_code(spec, hy, hm)
-                fut_root_5m[root] = pool.submit(_fetch_cnbc_bars, held_psym, "5M", start_5m, now)
-                fut_root_1m[root] = pool.submit(_fetch_cnbc_bars, held_psym, "1M", start_1m, now)
+                held_bsym = barchart_contract_code(spec, hy, hm)
+                fut_root_5m[root] = pool.submit(self._fetch_intraday_bars, held_bsym, held_psym, 5, start_5m, now)
+                fut_root_1m[root] = pool.submit(self._fetch_intraday_bars, held_bsym, held_psym, 1, start_1m, now)
 
             # Collect sentiment results safely
             try:
@@ -352,33 +507,36 @@ class LiveCommodityFeed:
 
             for k, fut_m in fut_macro.items():
                 try:
-                    daily_maps[k] = _parse_daily_map(fut_m.result())
+                    daily_maps[k] = fut_m.result()[0]
                 except Exception:
                     daily_maps[k] = {}
 
             for root, fut_cont in fut_cont_1d.items():
                 try:
-                    daily_maps[f"{root}_cont"] = _parse_daily_map(fut_cont.result())  # type: ignore[arg-type]
+                    daily_maps[f"{root}_cont"], cont_src[root] = fut_cont.result()  # type: ignore[attr-defined]
                 except Exception:
                     daily_maps[f"{root}_cont"] = {}
 
             for (root, idx), fut_c in fut_curve_1d.items():
                 try:
-                    daily_maps[f"{root}_{idx}"] = _parse_daily_map(fut_c.result())  # type: ignore[arg-type]
+                    daily_maps[f"{root}_{idx}"] = fut_c.result()[0]  # type: ignore[attr-defined]
                 except Exception:
                     daily_maps[f"{root}_{idx}"] = {}
 
             for root, fut_i in fut_root_5m.items():
                 try:
-                    intra_5m[root] = _parse_5m_list(fut_i.result())  # type: ignore[arg-type]
+                    intra_5m[root] = fut_i.result()[0]  # type: ignore[attr-defined]
                 except Exception:
                     intra_5m[root] = []
 
             for root, fut_m1 in fut_root_1m.items():
                 try:
-                    intra_1m[root] = _parse_5m_list(fut_m1.result())  # type: ignore[arg-type]
+                    intra_1m[root] = fut_m1.result()[0]  # type: ignore[attr-defined]
                 except Exception:
                     intra_1m[root] = []
+
+        # Barchart futures-option surfaces (all 8 roots, incl. HG/ZC/ZS/ZW that have no Cboe ETF proxy).
+        self._refresh_barchart_surfaces(now)
 
         if self.eia_api_key:
             for r_eia in ("CL", "NG"):
@@ -432,16 +590,16 @@ class LiveCommodityFeed:
 
             common_days = sorted((cont_map or m0).keys())[-warmup_days:]
             if not common_days:
-                self.provider_health[f"cnbc_{root}"] = "error: empty 1D bars"
+                self.provider_health[f"{cont_src.get(root, 'cnbc')}_{root}"] = "error: empty 1D bars"
                 bars_by_root[root] = []
                 continue
-            self.provider_health[f"cnbc_{root}"] = (
+            self.provider_health[f"{cont_src.get(root, 'cnbc')}_{root}"] = (
                 f"ok ({len(common_days)}d stitched + {len(intra_5m.get(root, []))}x5m, held={c1_code})"
                 if cont_map
                 else f"ok ({len(common_days)}d + {len(intra_5m.get(root, []))}x5m, held={c1_code})"
             )
 
-            surf = self.option_surfaces.get(spec.etf_proxy or "")
+            surf = self._surface_for_root(root)
             root_bars: list[CommodityBar] = []
             prev_close: float | None = None
 
@@ -629,7 +787,7 @@ class LiveCommodityFeed:
                 cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_5m)
                 oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_5m)
                 bod = ((et_5m.hour * 60 + et_5m.minute - 18 * 60) % 1440) // 5
-                is_settle = et_5m.hour == 14 and et_5m.minute == 30
+                is_settle = self._settle_now(root, ts_5m)
                 ret_1d = (c / prev_close - 1.0) if ((is_settle or is_last) and prev_close and prev_close > 0) else None
                 if is_settle and c > 0:
                     prev_close = c
@@ -682,6 +840,12 @@ class LiveCommodityFeed:
                 self._last_5m_ts[root] = ts_5m
 
             bars_by_root[root] = root_bars
+            if prev_close is not None and prev_close > 0:
+                self._last_settle_close[root] = (c1_code, prev_close)
+            if recent_5m:
+                self._last_bar_ref[root] = (c1_code, recent_5m[-1][4])
+            elif root_bars:
+                self._last_bar_ref[root] = (c1_code, root_bars[-1].close)
 
             raw_1m = intra_1m.get(root, [])[-1200:] or recent_5m
             root_ticks: list[RawPriceTick] = []
@@ -710,10 +874,87 @@ class LiveCommodityFeed:
             ticks_by_root=ticks_by_root,
         )
 
+    def _ingest_quote(
+        self,
+        root: str,
+        c1_code: str,
+        px: float,
+        vol: float,
+        raw_ts: str,
+        dt_q: datetime,
+        has_time: bool,
+        now_utc: datetime,
+    ) -> RawPriceTick | None:
+        """Shared quote -> tick de-dup / monotonic-timestamp logic (identical for Barchart and CNBC quotes)."""
+        sig = (raw_ts, px)
+        if self._last_quote_sig.get(root) == sig:
+            return None
+        last_ts = self._last_tick_ts.get(root)
+        last_px = self._last_tick_px.get(root)
+
+        emit_ts: datetime | None = None
+        if has_time:
+            if last_ts is None or dt_q > last_ts:
+                emit_ts = dt_q
+            elif px != last_px and (now_utc - dt_q) <= timedelta(minutes=10):
+                # Sub-second / same-second live print during active session: advance 1s for chart monotonicity
+                bumped = last_ts + timedelta(seconds=1)
+                if bumped <= now_utc + timedelta(seconds=5):
+                    emit_ts = bumped
+        elif last_ts is None:
+            emit_ts = dt_q
+
+        self._last_quote_sig[root] = sig
+        if emit_ts is None:
+            return None
+        self._last_tick_ts[root] = emit_ts
+        self._last_tick_px[root] = px
+        return RawPriceTick(ts=emit_ts, root=root, contract=c1_code, price=px, volume=vol)
+
+    def _poll_barchart_ticks(self, now_utc: datetime, today_et: date) -> dict[str, RawPriceTick] | None:
+        """Barchart ``getQuote`` batch; ``None`` signals failure so the caller falls back to CNBC."""
+        if self.barchart is None:
+            return None
+        sym_to_root: dict[str, tuple[str, str]] = {}
+        for root in UNIVERSE_ORDER:
+            spec = SPECS[root]
+            c1 = cycle_contracts(spec, today_et, count=1, hol=self.hol)[0]
+            code = barchart_contract_code(spec, *c1)
+            sym_to_root[code.upper()] = (root, contract_code(spec, *c1))
+        try:
+            quotes = self.barchart.fetch_quotes(list(sym_to_root.keys()))
+        except Exception as exc:
+            self.provider_health["barchart_quotes"] = f"degraded: {type(exc).__name__}"
+            return None
+        if not quotes:
+            self.provider_health["barchart_quotes"] = "degraded: empty"
+            return None
+
+        out: dict[str, RawPriceTick] = {}
+        for q in quotes:
+            mapped = sym_to_root.get(str(q.get("symbol") or "").strip().upper())
+            if mapped is None:
+                continue
+            root, c1_code = mapped
+            px = _parse_cnbc_num(q.get("lastPrice"))
+            if px is None:
+                continue
+            vol = max(0.0, _parse_cnbc_num(q.get("volume")) or 0.0)
+            raw_ts = str(q.get("tradeTimestamp") or "").strip()
+            dt_q, has_time = _parse_barchart_ts(raw_ts, now_utc)
+            tick = self._ingest_quote(root, c1_code, px, vol, raw_ts, dt_q, has_time, now_utc)
+            if tick is not None:
+                out[root] = tick
+        self.provider_health["barchart_quotes"] = f"ok ({len(quotes)} quotes)"
+        return out
+
     def poll_live_ticks(self, now: datetime | None = None) -> dict[str, RawPriceTick]:
         """Fetch real-time quotes for all 8 front-month contracts in one batch HTTP request."""
         now_utc = now or datetime.now(UTC)
         today_et = now_utc.astimezone(ET).date()
+        bc_ticks = self._poll_barchart_ticks(now_utc, today_et)
+        if bc_ticks is not None:
+            return bc_ticks
         sym_to_root: dict[str, tuple[str, str]] = {}
         for root in UNIVERSE_ORDER:
             spec = SPECS[root]
@@ -750,31 +991,10 @@ class LiveCommodityFeed:
                 continue
             vol = max(0.0, _parse_cnbc_num(q.get("volume")) or 0.0)
             raw_lt = str(q.get("last_time") or "").strip()
-            sig = (raw_lt, px)
-            if self._last_quote_sig.get(root) == sig:
-                continue
-
             dt_q, has_time = _parse_cnbc_quote_ts(raw_lt, now_utc)
-            last_ts = self._last_tick_ts.get(root)
-            last_px = self._last_tick_px.get(root)
-
-            emit_ts: datetime | None = None
-            if has_time:
-                if last_ts is None or dt_q > last_ts:
-                    emit_ts = dt_q
-                elif px != last_px and (now_utc - dt_q) <= timedelta(minutes=10):
-                    # Sub-second / same-second live print during active session: advance 1s for chart monotonicity
-                    bumped = last_ts + timedelta(seconds=1)
-                    if bumped <= now_utc + timedelta(seconds=5):
-                        emit_ts = bumped
-            elif last_ts is None:
-                emit_ts = dt_q
-
-            self._last_quote_sig[root] = sig
-            if emit_ts is not None:
-                self._last_tick_ts[root] = emit_ts
-                self._last_tick_px[root] = px
-                out[root] = RawPriceTick(ts=emit_ts, root=root, contract=c1_code, price=px, volume=vol)
+            tick = self._ingest_quote(root, c1_code, px, vol, raw_lt, dt_q, has_time, now_utc)
+            if tick is not None:
+                out[root] = tick
 
         self.provider_health["cnbc_quotes"] = f"ok ({len(quotes_raw)} quotes)"
         return out
@@ -800,15 +1020,16 @@ class LiveCommodityFeed:
         if self._last_options_refresh is None or (now - self._last_options_refresh) >= timedelta(minutes=10):
             for idx_name, attr in (("OVX", "live_ovx"), ("GVZ", "live_gvz")):
                 try:
-                    val = fetch_cboe_live_index(idx_name)
+                    val, q_ts = fetch_cboe_live_index_quote(idx_name, now_utc=now)
                     if val is not None:
                         setattr(self, attr, val)
-                        self.live_idx_at[idx_name] = now
+                        self.live_idx_at[idx_name] = q_ts  # upstream quote time, so a stale weekend quote ages
                 except Exception:
                     pass
             for etf in ("USO", "GLD", "SLV", "UNG"):
                 with contextlib.suppress(Exception):
                     self.option_surfaces[etf] = fetch_cboe_option_surface(etf, now)
+            self._refresh_barchart_surfaces(now)
             self._last_options_refresh = now
 
         # CFTC COT is weekly; re-pull every 6 h so a long-running engine sees new reports (PIT-gated by asof()).
@@ -822,6 +1043,8 @@ class LiveCommodityFeed:
             except Exception as exc:  # keep the previous records; the sentiment gate flags them once stale
                 self.provider_health["cftc_cot"] = f"degraded: {type(exc).__name__}"
 
+        self._refresh_macro(now)
+
         new_bars: dict[str, list[CommodityBar]] = {}
         with ThreadPoolExecutor(max_workers=8) as pool:
             futs: dict[str, tuple[list[tuple[int, int]], object, object, object]] = {}
@@ -831,23 +1054,26 @@ class LiveCommodityFeed:
                 futs[root] = (
                     c_list,
                     pool.submit(
-                        _fetch_cnbc_bars,
+                        self._fetch_intraday_bars,
+                        barchart_contract_code(spec, *c_list[0]),
                         provider_contract_code(spec, *c_list[0]),
-                        "5M",
+                        5,
                         start_recent,
                         now,
                     ),
                     pool.submit(
-                        _fetch_cnbc_bars,
+                        self._fetch_intraday_bars,
+                        barchart_contract_code(spec, *c_list[1]),
                         provider_contract_code(spec, *c_list[1]),
-                        "5M",
+                        5,
                         start_recent,
                         now,
                     ),
                     pool.submit(
-                        _fetch_cnbc_bars,
+                        self._fetch_intraday_bars,
+                        barchart_contract_code(spec, *c_list[2]),
                         provider_contract_code(spec, *c_list[2]),
-                        "5M",
+                        5,
                         start_recent,
                         now,
                     ),
@@ -859,12 +1085,13 @@ class LiveCommodityFeed:
                 c1_code = contract_code(spec, *c1)
                 c2_code = contract_code(spec, *c2)
                 c3_code = contract_code(spec, *c3)
+                bar_src = "cnbc"
                 try:
-                    b1 = _parse_5m_list(f1_fut.result())  # type: ignore[arg-type]
-                    b2 = dict((r[0], r[4]) for r in _parse_5m_list(f2_fut.result()))  # type: ignore[arg-type]
-                    b3 = dict((r[0], r[4]) for r in _parse_5m_list(f3_fut.result()))  # type: ignore[arg-type]
+                    b1, bar_src = f1_fut.result()  # type: ignore[attr-defined]
+                    b2 = dict((r[0], r[4]) for r in f2_fut.result()[0])  # type: ignore[attr-defined]
+                    b3 = dict((r[0], r[4]) for r in f3_fut.result()[0])  # type: ignore[attr-defined]
                 except Exception as exc:
-                    self.provider_health[f"cnbc_{root}"] = f"degraded: {type(exc).__name__}"
+                    self.provider_health[f"{bar_src}_{root}"] = f"degraded: {type(exc).__name__}"
                     continue
 
                 last_seen = self._last_5m_ts.get(root)
@@ -880,7 +1107,7 @@ class LiveCommodityFeed:
                 )
                 sp2 = prev_f2 - prev_f1
                 sp3 = prev_f3 - prev_f1
-                surf = self.option_surfaces.get(spec.etf_proxy or "")
+                surf = self._surface_for_root(root)
                 out_r: list[CommodityBar] = []
 
                 for idx_r, (ts_5m, o, h, lo, c, vol) in enumerate(completed):
@@ -900,8 +1127,30 @@ class LiveCommodityFeed:
                     cot_rec = asof(self.pit_records, f"cot_mm_net_{root}", ts_5m)
                     oi_rec = asof(self.pit_records, f"cot_oi_{root}", ts_5m)
                     bod = ((et_5m.hour * 60 + et_5m.minute - 18 * 60) % 1440) // 5
-                    is_settle = et_5m.hour == 14 and et_5m.minute == 30
+                    is_settle = self._settle_now(root, ts_5m)
                     imp = news_impulses.get(root, 0.0) if idx_r == len(completed) - 1 else 0.0
+
+                    # Roll-safe Panama continuity: a changed held contract shifts the raw level by the splice gap.
+                    ref_code, ref_close = self._last_bar_ref.get(root, (None, None))
+                    rolled_now = ref_code is not None and ref_code != c1_code and ref_close is not None
+                    if rolled_now and ref_close is not None:
+                        self._panama_offset[root] = self._panama_offset.get(root, 0.0) - (o - ref_close)
+                        self._rolled_dates[root] = d_5m
+                    self._last_bar_ref[root] = (c1_code, c)
+                    poff = self._panama_offset.get(root, 0.0)
+                    held_ret: float | None = None
+                    pnl_pts = 0.0
+                    if is_settle:
+                        prev_settle = self._last_settle_close.get(root)
+                        if (
+                            prev_settle is not None
+                            and prev_settle[0] == c1_code
+                            and prev_settle[1] > 0.0
+                            and self._rolled_dates.get(root) != d_5m
+                        ):
+                            held_ret = c / prev_settle[1] - 1.0
+                            pnl_pts = c - prev_settle[1]
+                        self._last_settle_close[root] = (c1_code, c)
 
                     out_r.append(
                         CommodityBar(
@@ -915,10 +1164,10 @@ class LiveCommodityFeed:
                             low=lo,
                             close=c,
                             volume=vol,
-                            panama_open=o,
-                            panama_high=h,
-                            panama_low=lo,
-                            panama_close=c,
+                            panama_open=o + poff,
+                            panama_high=h + poff,
+                            panama_low=lo + poff,
+                            panama_close=c + poff,
                             f1=c,
                             f2=f2_px,
                             f3=f3_px,
@@ -926,6 +1175,9 @@ class LiveCommodityFeed:
                             tau2=time_to_expiry_years(spec, *c2, d_5m, self.hol),
                             tau3=time_to_expiry_years(spec, *c3, d_5m, self.hol),
                             front_month=c1[1],
+                            held_ret_1d=held_ret,
+                            pnl_pts_1d=pnl_pts,
+                            rolled_today=self._rolled_dates.get(root) == d_5m,
                             iv30_pct=iv_now,
                             iv_term_ratio=surf.iv_term_ratio if surf else None,
                             rr25=surf.rr25 if surf else None,
@@ -952,7 +1204,7 @@ class LiveCommodityFeed:
 
                 if out_r:
                     new_bars[root] = out_r
-                    self.provider_health[f"cnbc_{root}"] = f"ok (latest {out_r[-1].ts.isoformat()})"
+                    self.provider_health[f"{bar_src}_{root}"] = f"ok (latest {out_r[-1].ts.isoformat()})"
 
         return new_bars, new_news, news_impulses
 

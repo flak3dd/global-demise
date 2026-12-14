@@ -34,7 +34,8 @@ DEFAULT_FEAR_FLOOR: float = 0.35
 # M_fear kappa: 0.50 retained on an explicit criterion, re-checked 2026-12-14 AFTER the concentration-cap fix. The OOS
 #   calibrator's composite loss  min(10*CVaR95_pct + 1.5*|WorstFoldDD_pct| - 0.50*PooledWFExcessSharpe)  subject to CVaR
 #   reduction vs the no-fear twin >= 0  (`--calibrate-fear`, $250k CME, floor 0.35) ranks:
-#   k=0.50 1.5050 (CVaR95 0.1158%, -32.3%, WF pooled +0.656) < k=0.75 1.5060 < k=0.35 1.5490 (0.1247%, -27.1%, WF pooled +0.746) < k=0.25 1.6445.
+#   k=0.50 1.5050 (CVaR95 0.1158%, -32.3%, WF pooled +0.656) < k=0.75 1.5060
+#   < k=0.35 1.5490 (0.1247%, -27.1%, WF pooled +0.746) < k=0.25 1.6445.
 #   At $10k fractional ($300): CME k=0.50 +1.13% vs T-bills (ExSh +0.148) vs k=0.35 -0.52%; CFD +0.09% vs -0.17%.
 #   (An earlier pre-fix table had ranked k=0.35 ahead on composite loss; that ordering did not survive the fix.)
 # Minimum notional for routine fractional resizes/opens (USD), adopted 2026-12-14. On the cached 5y OOS archive at
@@ -78,6 +79,25 @@ def _read_api_token() -> str | None:
             raise SystemExit(f"MSA_API_TOKEN_FILE={path!r} is empty")
         return token
     return os.environ.get("MSA_API_TOKEN") or None
+
+
+def _read_secret_file_or_env(file_var: str, *env_vars: str) -> str | None:
+    """Secret from ``$file_var`` (first line; fail-closed when set but unreadable/empty) or the first set env var."""
+    path = os.environ.get(file_var)
+    if path:
+        try:
+            lines = Path(path).expanduser().read_text(encoding="utf-8").strip().splitlines()
+        except OSError as exc:
+            raise SystemExit(f"{file_var}={path!r} is not readable ({exc.__class__.__name__})") from exc
+        secret = lines[0].strip() if lines else ""
+        if not secret:
+            raise SystemExit(f"{file_var}={path!r} is empty")
+        return secret
+    for name in env_vars:
+        val = (os.environ.get(name) or "").strip()
+        if val:
+            return val
+    return None
 
 
 def _parse_roots(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -496,6 +516,12 @@ class Settings:
     eia_api_key: str | None = None
     fred_api_key: str | None = None
 
+    # Barchart OnDemand (https://www.barchart.com/ondemand/api): opt-in primary futures bars/quotes/options provider
+    # with automatic CNBC/Cboe fallback. The key is a secret: never part of ``effective_config`` / ``config_hash``.
+    barchart_api_key: str | None = None
+    barchart_base_url: str = "https://ondemand.websol.barchart.com"
+    barchart_options_enabled: bool = True
+
     @property
     def is_live_locked(self) -> bool:
         return (self.feed == "live") if self.live_config_lock is None else bool(self.live_config_lock)
@@ -620,6 +646,13 @@ class Settings:
             ),
             eia_api_key=os.environ.get("EIA_API_KEY") or os.environ.get("MSA_EIA_API_KEY") or None,
             fred_api_key=os.environ.get("FRED_API_KEY") or os.environ.get("MSA_FRED_API_KEY") or None,
+            barchart_api_key=_read_secret_file_or_env(
+                "BARCHART_API_KEY_FILE", "BARCHART_API_KEY", "MSA_BARCHART_API_KEY"
+            ),
+            barchart_base_url=(
+                os.environ.get("BARCHART_BASE_URL") or os.environ.get("MSA_BARCHART_BASE_URL") or d.barchart_base_url
+            ).strip().rstrip("/"),
+            barchart_options_enabled=_env_bool("MSA_BARCHART_OPTIONS", d.barchart_options_enabled),
         )
 
 

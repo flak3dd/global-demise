@@ -567,14 +567,24 @@ def seasonal_norm(
     years: int = 5,
     min_years: int = 3,
 ) -> tuple[float, float, int] | None:
-    """Point-in-time seasonal norm over strictly prior calendar years available by ``as_of``."""
-    vals = [
-        v
+    """Point-in-time seasonal norm over strictly prior calendar years available by ``as_of``.
+
+    ``min_years`` counts DISTINCT prior calendar years (not observations): history is appended daily, so counting
+    rows let three adjacent days "satisfy" a three-year norm. Observations within 60 days of ``as_of`` are ignored so
+    a cross-year front month (e.g. held in Dec of Y-1 and Jan of Y) cannot be normalised against its own last weeks.
+    """
+    rows = [
+        (od, v)
         for od, ad, k, v in history
-        if k == key and as_of.year - years <= od.year <= as_of.year - 1 and ad <= as_of and math.isfinite(v)
+        if k == key
+        and as_of.year - years <= od.year <= as_of.year - 1
+        and ad <= as_of
+        and (as_of - od).days >= 60
+        and math.isfinite(v)
     ]
-    if len(vals) < min_years:
+    if len({od.year for od, _ in rows}) < min_years:
         return None
+    vals = [v for _, v in rows]
     mu = sum(vals) / len(vals)
     sd = math.sqrt(sum((v - mu) ** 2 for v in vals) / (len(vals) - 1)) if len(vals) > 1 else 0.0
     return mu, sd, len(vals)

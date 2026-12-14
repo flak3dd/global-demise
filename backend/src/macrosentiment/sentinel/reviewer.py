@@ -166,8 +166,9 @@ def review(
             continue
         ok, rep = primary(spec, res)
         gates["primary"] = {"pass": ok, **rep}
-        if ok:
-            pvals[hyp_id] = 1.0 - rep["paired_psr"]
+        # BH-FDR runs over the WHOLE mature family (including hypotheses that failed the primary gate); testing only
+        # the primary-gate survivors made the procedure tautological.
+        pvals[hyp_id] = max(0.0, min(1.0, 1.0 - rep["paired_psr"]))
     bh = bh_fdr(pvals, BH_Q) if pvals else {}
 
     out = []
@@ -192,6 +193,7 @@ def review(
                 min_folds_passed=max(1, wf_folds - 1),
                 max_marginal_dd=None if spec.target == "outlook" else float(risk_budget["max_marginal_dd"]),
                 use_diffs_for_dsr=(spec.target == "outlook"),
+                periods=252 * 23 if spec.target == "replay" else 252,
             )
             gates["walk_forward"] = {"pass": wf_rep.passed, **wf_rep.as_dict()}
             series = res.challenger_excess if spec.target == "replay" else res.diffs

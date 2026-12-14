@@ -99,13 +99,13 @@ from macrosentiment.core.commodity import (
     SPECS,
     UNIVERSE_ORDER,
     ContractSpec,
-    add_bdays,
     exec_contract_code,
     globex_session_active,
     held_contract,
     holidays_for_range,
     in_roll_window,
     roll_date,
+    round_to_tick,
 )
 from macrosentiment.core.edge_cost import (
     EdgeCostEstimate,
@@ -115,6 +115,7 @@ from macrosentiment.core.edge_cost import (
 from macrosentiment.core.features import (
     CommodityBar,
     CommodityFeatureEngine,
+    CommodityFeatureParams,
     CommodityFeatures,
     validate_commodity_bar,
 )
@@ -128,7 +129,7 @@ from macrosentiment.core.ops_resilience import (
 )
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
-from macrosentiment.core.pit import next_tier_a_event_on_date, scheduled_event_state
+from macrosentiment.core.pit import next_tier_a_event_after_close, scheduled_event_state
 from macrosentiment.core.regime import (
     Regime,
     RegimeMachine,
@@ -137,6 +138,7 @@ from macrosentiment.core.regime import (
     quantile_remap_params,
 )
 from macrosentiment.core.risk import (
+    NAME_CAP_FRAC,
     REGIME_MULTIPLIER,
     BreakerState,
     CircuitBreaker,
@@ -259,6 +261,7 @@ class _CommoditySlot:
     live_ts: datetime | None = None
     prev_day_close: float | None = None
     last_rebalance_day: date | None = None
+    pending_settle_day: date | None = None  # ET date of this root's latest session-close (settlement) bar
     stale: bool = False
     target_contracts: float = 0
     fractional_target: float = 0.0
@@ -328,7 +331,7 @@ class Engine:
         self.provenance: ProvenanceArchive | None = (
             ProvenanceArchive(store._db, lambda: store.run_id) if settings.provenance_enabled else None
         )
-        self.hol = holidays_for_range(2024, 2028)
+        self.hol = holidays_for_range(2020, 2032)
 
         self.status: EngineStatus = "warming"
         self.selected_root: str = settings.selected_root if settings.selected_root in SPECS else "CL"
@@ -343,7 +346,10 @@ class Engine:
         self.slots: dict[str, _CommoditySlot] = {
             root: _CommoditySlot(
                 spec=SPECS[root],
-                features=CommodityFeatureEngine(SPECS[root]),
+                features=CommodityFeatureEngine(
+                    SPECS[root],
+                    CommodityFeatureParams(bars_per_day=276 if settings.feed == "live" else 78),
+                ),
                 regime=RegimeMachine(RegimeParams(), start=t_init),
                 history=deque(maxlen=settings.history_len),
                 ticks=deque(maxlen=settings.tick_history_len),
@@ -460,9 +466,11 @@ class Engine:
             api_token=settings.api_token,
             execution_adapter=settings.execution_adapter,
         )
-        self._eq_20d: deque[float] = deque([settings.starting_equity], maxlen=20 * 78)
+        self._eq_20d: deque[float] = deque([settings.starting_equity], maxlen=20)  # one mark per ET trading date
+        self._eq_20d_last_day: date | None = None
         self._last_cme_session_date: date | None = None
         self._last_daily_accrual_day: date | None = None
+        self._reconcile_fee_baseline: float = 0.0  # fees booked before this session (excluded from broker fee recon)
 
         self.locks = EpisodeLocks()
         self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
@@ -506,6 +514,9 @@ class Engine:
                 tbill_rate=settings.tbill_rate,
                 eia_api_key=settings.eia_api_key,
                 news_tracker=self.news_tracker,
+                barchart_api_key=settings.barchart_api_key,
+                barchart_base_url=settings.barchart_base_url,
+                barchart_options_enabled=settings.barchart_options_enabled,
             )
             self._syn_feed: SyntheticCommodityFeed | None = None
         else:
@@ -640,6 +651,7 @@ class Engine:
             log.exception("engine state restore failed")
             notes = [f"state restore FAILED ({exc.__class__.__name__}); warm-up state kept"]
         self.restore_notes = notes
+        self._reconcile_fee_baseline = float(self.broker.cumulative_fees)
         self._restored_killed = self.status == "killed"
         for n in notes:
             log.info("state restore: %s", n)
@@ -1389,11 +1401,18 @@ class Engine:
         spec = slot.spec
         ev_state = scheduled_event_state(root, bar.ts, self.hol)
         eff_m_event = ev_state.m_event
-        if self.settings.pre_event_trim_enabled and bar.session_close:
-            next_bd = add_bdays(bar.ts.astimezone(ET).date(), 1, self.hol)
-            if next_tier_a_event_on_date(root, next_bd, self.hol)[0]:
-                eff_m_event = min(eff_m_event, self.settings.pre_event_keep_mult)
-        sector_peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
+        if (
+            self.settings.pre_event_trim_enabled
+            and bar.session_close
+            and next_tier_a_event_after_close(root, bar.ts.astimezone(ET).date(), self.hol)[0]
+        ):
+            eff_m_event = min(eff_m_event, self.settings.pre_event_keep_mult)
+        # Inactive / watch-only roots hold no risk and must not penalise active peers through M_corr.
+        sector_peers = [
+            regimes[r]
+            for r in UNIVERSE_ORDER
+            if SPECS[r].sector == spec.sector and (r in self.active_roots or r == root)
+        ]
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
         m_reg = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
         m_cb = self.breaker.risk_scale()
@@ -1502,6 +1521,28 @@ class Engine:
             lot_step=self.lot_step,
         )
 
+        # Stage-1 infrastructure one-lot rule (live adapters only): lot rounding floored the target to 0, but one micro
+        # contract fits inside the stage's explicit stop-risk allowance and the gap / margin caps.
+        infra_frac = self.pilot_limits.infra_one_lot_max_stop_risk_frac
+        if (
+            self.execution_adapter.is_live
+            and infra_frac is not None
+            and whole == 0
+            and binding.startswith("lot_rounding")
+            and spec.micro is not None
+            and px > 0
+            and d_eff != 0.0
+        ):
+            one_stop_risk = self.profile.dir_k_stop * atr * pv
+            one_gap_loss = gap_sig * atr * pv
+            if (
+                one_stop_risk <= sizing_equity * infra_frac
+                and one_gap_loss <= sizing_equity * self.profile.max_gap_loss_frac * m_cb * m_corr * eff_m_event
+                and margin_avail >= mpc
+            ):
+                whole = 1 if d_eff > 0 else -1
+                binding = "stage1_infra_one_lot"
+
         # Enforce gross notional leverage cap: risk-driven CFD portfolio cap (default 5x, decoupled from 20:1
         # broker margin floor) or §7.2 3x CME cap, plus an internal CFD MCO buffer (equity / margin >= 2.0x).
         other_notional = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
@@ -1554,7 +1595,8 @@ class Engine:
                 # Book risk budget = equity x per-trade risk x max(active roots, 1 / name_cap). The previous
                 # ``max(n_eff, 1)`` anchor made the 20% single-name cap < 1.0x of one trade's stop-risk budget
                 # whenever n_eff < 5 (e.g. 0.4x on the 3-root CL/GC/HG pilot), starving entries.
-                n_budget = book_risk_budget_roots(len(self.active_roots))
+                name_cap_live = self.pilot_limits.name_cap_frac if self.execution_adapter.is_live else NAME_CAP_FRAC
+                n_budget = book_risk_budget_roots(len(self.active_roots), name_cap_frac=name_cap_live)
                 allowed_risk = concentration_cap(
                     proposed_risk,
                     root=root,
@@ -1724,6 +1766,13 @@ class Engine:
             if slot.last_bar is None or slot.last_feats is None:
                 continue
             b, feats = slot.last_bar, slot.last_feats
+            if reason == "daily_settlement_rebalance":
+                # Settlement rebalance runs at most once per root per ET date and only for roots whose OWN settlement
+                # bar has arrived (metals 13:30 / grains 14:15 / energy 14:30 ET stagger across live polls).
+                d_settle = b.ts.astimezone(ET).date()
+                if slot.pending_settle_day != d_settle or slot.last_rebalance_day == d_settle:
+                    continue
+                slot.last_rebalance_day = d_settle
             timed, frac, binding, m_corr, m_ev = self._compute_root_target(root, eq, n_eff_val, regimes)
             slot.target_contracts = timed
             slot.fractional_target = round(frac, 3)
@@ -1756,6 +1805,13 @@ class Engine:
                     self._record_gate_block(
                         ts, root, normalize_binding_gate(binding), f"frac={frac:+.3f}, cur={cur_qty:+.3f}"
                     )
+                pos_h = self.broker.positions.get(f"direction:{root}")
+                if self.execution_adapter.is_live and pos_h is not None and pos_h.qty != 0 and not b.limit_locked:
+                    # Held position: re-peg the daily disaster stop (locally and on the working broker stop).
+                    pos_h.stop_price = self.broker._disaster_stop(
+                        slot.spec, b.close, pos_h.qty, atr_map[root], k_stop=self.broker.dir_k_stop
+                    )
+                    self._sync_live_stop(root)
                 continue
 
             # Reductions toward 0 are always permitted; risk-increasing entries respect roll/event/breaker/edge gates
@@ -1873,74 +1929,157 @@ class Engine:
                     intended_cost_usd=ec.total_cost_usd if ec is not None else 0.0,
                 )
                 if self.execution_adapter.is_live:
-                    is_reduction_or_exit = cur_qty != 0 and (
-                        timed == 0 or ((timed > 0) == (cur_qty > 0) and abs(timed) < abs(cur_qty))
+                    is_flip = cur_qty != 0 and timed != 0 and (timed > 0) != (cur_qty > 0)
+                    is_reduction_or_exit = (
+                        not is_flip and cur_qty != 0 and (timed == 0 or abs(timed) < abs(cur_qty))
                     )
-                    if is_reduction_or_exit:
-                        ord_rec, brk_res, ack_ms = self.order_router.submit_market(
-                            client_order_id=cid,
+                    tick_sz = slot.spec.tick
+                    if is_flip:
+                        # Sign flip = two broker steps: (1) reduce-only close of the old side + cancel its stop, then
+                        # (2) a fresh bracket for the new side. One bracket of |timed - cur| would be mis-sized and
+                        # would leave the old working stop attached to the wrong side.
+                        close_side: OrderSide = "SELL" if cur_qty > 0 else "BUY"
+                        close_cid = make_client_order_id(
+                            ts=ts,
+                            root=root,
+                            contract=b.held_contract,
+                            sleeve="direction",
+                            hypothesis="H5+H6",
+                            side=close_side,
+                            qty=abs(cur_qty),
+                            tag=f"{reason}:flip_close",
+                        )
+                        rec1, res1, ack_ms = self.order_router.submit_market(
+                            client_order_id=close_cid,
                             root=root,
                             exec_symbol=exec_sym,
                             contract=exec_con,
                             sleeve="direction",
                             hypothesis="H5+H6",
-                            side=order_side,
-                            qty=int(round(abs(delta_qty))),
+                            side=close_side,
+                            qty=int(round(abs(cur_qty))),
                             ref_price=b.close,
                             reduce_only=True,
                         )
-                    else:
-                        stop_dist = self.profile.dir_k_stop * atr_map[root]
-                        stop_px = max(
-                            slot.spec.tick, b.close - stop_dist if order_side == "BUY" else b.close + stop_dist
-                        )
-                        ord_rec, brk_res, ack_ms = self.order_router.submit_bracket(
-                            client_order_id=cid,
-                            root=root,
-                            exec_symbol=exec_sym,
-                            contract=exec_con,
-                            sleeve="direction",
-                            hypothesis="H5+H6",
-                            side=order_side,
-                            qty=int(round(abs(delta_qty))),
-                            stop_price=stop_px,
-                            ref_price=b.close,
-                        )
-                    self.parity.record_broker(
-                        cid,
-                        qty=ord_rec.filled_qty,
-                        price=ord_rec.avg_fill_price,
-                        cost_usd=float(brk_res.raw.get("commission", 0.0)) if brk_res is not None else 0.0,
-                        status=ord_rec.status,
-                        ack_latency_ms=ack_ms,
-                    )
-                    if ord_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN"):
-                        self._emit_event(
-                            ts,
-                            "live_order_fault",
-                            "error",
-                            f"{root}: live adapter order {ord_rec.status} ({ord_rec.reject_reason or cid})",
-                            ord_rec.as_dict(),
-                        )
-                        if ord_rec.status == "UNKNOWN" or ord_rec.reject_reason == "runaway_order_rate_limit":
-                            self._halt_on_control_breach(
-                                ts,
-                                f"Live order control halt on {root}: {ord_rec.status} ({ord_rec.reject_reason})",
-                                ord_rec.as_dict(),
+                        if res1 is not None and res1.raw.get("fill_id"):
+                            self.order_router.known_fill_ids.add(str(res1.raw["fill_id"]))
+                        closed_q = int(min(abs(cur_qty), rec1.filled_qty)) if res1 is not None else 0
+                        if rec1.status in ("REJECTED", "CANCELLED", "UNKNOWN") or closed_q <= 0:
+                            self.parity.record_broker(
+                                cid,
+                                qty=0,
+                                price=0.0,
+                                cost_usd=0.0,
+                                status=rec1.status,
+                                ack_latency_ms=ack_ms,
                             )
-                        slot.last_rebalance_day = d_et
-                        continue
-                    if ord_rec.filled_qty <= 0:
-                        # Working order awaiting async fill — do not mutate local position until filled
-                        slot.last_rebalance_day = d_et
-                        continue
-                    exec_target = cur_qty + (ord_rec.filled_qty if delta_qty > 0 else -ord_rec.filled_qty)
-                    if exec_target == 0:
-                        self.order_router.cancel_protective_stops_for_symbol(exec_sym)
-                    if ord_rec.avg_fill_price > 0.0:
-                        exec_ref_price = ord_rec.avg_fill_price
-                    if brk_res is not None and brk_res.raw.get("fill_id"):
-                        self.order_router.known_fill_ids.add(str(brk_res.raw["fill_id"]))
+                            self._handle_live_order_fault(ts, root, rec1, cid)
+                            slot.last_rebalance_day = d_et
+                            continue
+                        sgn_cur = 1.0 if cur_qty > 0 else -1.0
+                        exec_target = cur_qty - sgn_cur * closed_q
+                        tot_q = float(closed_q)
+                        tot_notional = closed_q * (rec1.avg_fill_price or b.close)
+                        tot_cost = float(res1.raw.get("commission", 0.0)) if res1 is not None else 0.0
+                        last_status = rec1.status
+                        if closed_q >= abs(cur_qty):
+                            self.order_router.cancel_protective_stops_for_symbol(exec_sym, sleeve="direction")
+                            exec_target = 0
+                            stop_dist = self.profile.dir_k_stop * atr_map[root]
+                            new_side: OrderSide = "BUY" if timed > 0 else "SELL"
+                            stop_px = round_to_tick(
+                                max(tick_sz, b.close - stop_dist if new_side == "BUY" else b.close + stop_dist),
+                                tick_sz,
+                            )
+                            rec2, res2, ack2 = self.order_router.submit_bracket(
+                                client_order_id=cid,
+                                root=root,
+                                exec_symbol=exec_sym,
+                                contract=exec_con,
+                                sleeve="direction",
+                                hypothesis="H5+H6",
+                                side=new_side,
+                                qty=int(round(abs(timed))),
+                                stop_price=stop_px,
+                                ref_price=b.close,
+                            )
+                            ack_ms = max(ack_ms, ack2)
+                            last_status = rec2.status
+                            if res2 is not None and res2.raw.get("fill_id"):
+                                self.order_router.known_fill_ids.add(str(res2.raw["fill_id"]))
+                            if (
+                                res2 is None
+                                or rec2.status in ("REJECTED", "CANCELLED", "UNKNOWN")
+                                or rec2.filled_qty <= 0
+                            ):
+                                self._handle_live_order_fault(ts, root, rec2, cid)  # old side is already flat
+                            else:
+                                open_q = int(min(abs(timed), rec2.filled_qty))
+                                exec_target = open_q if timed > 0 else -open_q
+                                tot_q += open_q
+                                tot_notional += open_q * (rec2.avg_fill_price or b.close)
+                                tot_cost += float(res2.raw.get("commission", 0.0)) if res2 is not None else 0.0
+                        self.parity.record_broker(
+                            cid,
+                            qty=int(tot_q),
+                            price=tot_notional / tot_q if tot_q > 0 else 0.0,
+                            cost_usd=tot_cost,
+                            status=last_status,
+                            ack_latency_ms=ack_ms,
+                        )
+                    else:
+                        if is_reduction_or_exit:
+                            ord_rec, brk_res, ack_ms = self.order_router.submit_market(
+                                client_order_id=cid,
+                                root=root,
+                                exec_symbol=exec_sym,
+                                contract=exec_con,
+                                sleeve="direction",
+                                hypothesis="H5+H6",
+                                side=order_side,
+                                qty=int(round(abs(delta_qty))),
+                                ref_price=b.close,
+                                reduce_only=True,
+                            )
+                        else:
+                            stop_dist = self.profile.dir_k_stop * atr_map[root]
+                            stop_px = round_to_tick(
+                                max(tick_sz, b.close - stop_dist if order_side == "BUY" else b.close + stop_dist),
+                                tick_sz,
+                            )
+                            ord_rec, brk_res, ack_ms = self.order_router.submit_bracket(
+                                client_order_id=cid,
+                                root=root,
+                                exec_symbol=exec_sym,
+                                contract=exec_con,
+                                sleeve="direction",
+                                hypothesis="H5+H6",
+                                side=order_side,
+                                qty=int(round(abs(delta_qty))),
+                                stop_price=stop_px,
+                                ref_price=b.close,
+                            )
+                        self.parity.record_broker(
+                            cid,
+                            qty=ord_rec.filled_qty,
+                            price=ord_rec.avg_fill_price,
+                            cost_usd=float(brk_res.raw.get("commission", 0.0)) if brk_res is not None else 0.0,
+                            status=ord_rec.status,
+                            ack_latency_ms=ack_ms,
+                        )
+                        if ord_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN"):
+                            self._handle_live_order_fault(ts, root, ord_rec, cid)
+                            slot.last_rebalance_day = d_et
+                            continue
+                        if ord_rec.filled_qty <= 0:
+                            # Working order awaiting async fill — do not mutate local position until filled
+                            slot.last_rebalance_day = d_et
+                            continue
+                        exec_target = cur_qty + (ord_rec.filled_qty if delta_qty > 0 else -ord_rec.filled_qty)
+                        if ord_rec.avg_fill_price > 0.0:
+                            exec_ref_price = ord_rec.avg_fill_price
+                        if brk_res is not None and brk_res.raw.get("fill_id"):
+                            self.order_router.known_fill_ids.add(str(brk_res.raw["fill_id"]))
 
             prev_fills_len = len(self.broker.fills)
             breaker_derisk = self.breaker.risk_scale() < 1.0 and abs(exec_target) < abs(cur_qty)
@@ -1956,6 +2095,9 @@ class Engine:
                 reason=reason,
                 bypass_min_trade=breaker_derisk,
             )
+            if self.execution_adapter.is_live:
+                # Resize / re-peg (or cancel) the working broker stop to mirror the post-rebalance local stop.
+                self._sync_live_stop(root)
             if fill is None and abs(delta_qty) > 1e-9 and self.lot_step and not b.limit_locked:
                 self._record_gate_block(ts, root, EntryGate.MIN_TRADE_NOTIONAL, f"delta={delta_qty:+.4f}")
             closed_for_prob += c_cnt
@@ -2079,7 +2221,14 @@ class Engine:
             self.breaker.new_session(eq)
             self._last_cme_session_date = cme_day
 
-        self._eq_20d.append(eq)
+        # One equity mark per ET trading date (the window is 20 SESSIONS regardless of bar cadence / root count):
+        # update today's mark intraday, append when the date advances.
+        d_mark = et_now.date()
+        if self._eq_20d_last_day == d_mark and self._eq_20d:
+            self._eq_20d[-1] = eq
+        else:
+            self._eq_20d.append(eq)
+            self._eq_20d_last_day = d_mark
         peak_20d = max(self._eq_20d) if self._eq_20d else eq
         any_panic = any(s.regime.state is Regime.PANIC for s in self.slots.values())
         prev_state = self.breaker.state
@@ -2213,11 +2362,14 @@ class Engine:
                         if (slot.last_feats and slot.last_feats.atr_1d)
                         else max(bar.close * 0.018, slot.spec.tick * 10)
                     )
+                    roll_near = bar.f1 if bar.f1 > 0 else pos_dir.mark_price
+                    roll_far = bar.f2 if bar.f2 > 0 else bar.open
                     if self.execution_adapter.is_live:
-                        self.order_router.submit_roll(
+                        exec_sym_r = pos_dir.exec_symbol
+                        roll_res = self.order_router.submit_roll(
                             CalendarSpreadRollRequest(
                                 root=root,
-                                exec_symbol=pos_dir.exec_symbol,
+                                exec_symbol=exec_sym_r,
                                 from_contract=exec_contract_code(
                                     slot.spec, pos_dir.contract, self.settings.prefer_micro
                                 ),
@@ -2225,16 +2377,50 @@ class Engine:
                                     slot.spec, bar.held_contract, self.settings.prefer_micro
                                 ),
                                 qty=int(round(pos_dir.qty)),
+                                stop_price=round_to_tick(
+                                    self.broker._disaster_stop(
+                                        slot.spec, roll_far, pos_dir.qty, atr_r, k_stop=self.broker.dir_k_stop
+                                    ),
+                                    slot.spec.tick,
+                                ),
                             )
                         )
+                        for leg in ("front", "back"):
+                            leg_raw = roll_res.raw.get(leg) if isinstance(roll_res.raw, dict) else None
+                            if isinstance(leg_raw, dict) and leg_raw.get("fill_id"):
+                                self.order_router.known_fill_ids.add(str(leg_raw["fill_id"]))
+                        if roll_res.status in ("REJECTED", "CANCELLED", "UNKNOWN"):
+                            self._emit_event(
+                                bar.ts,
+                                "live_order_fault",
+                                "error",
+                                f"{root}: live calendar roll {roll_res.status}; local contract NOT rolled",
+                                {"root": root, "status": roll_res.status, "roll_order_id": roll_res.roll_order_id},
+                            )
+                            self._halt_on_control_breach(
+                                bar.ts,
+                                f"Live calendar roll fault on {root}: {roll_res.status}",
+                                {"root": root, "status": roll_res.status},
+                            )
+                            continue
+                        # The old-contract stop is dead after the roll; the new one is attached below.
+                        self.order_router.cancel_protective_stops_for_symbol(exec_sym_r, sleeve="direction")
+                        fronts = roll_res.raw.get("front") if isinstance(roll_res.raw, dict) else None
+                        backs = roll_res.raw.get("back") if isinstance(roll_res.raw, dict) else None
+                        px_f = float((fronts or {}).get("avg_fill_price", 0.0) or 0.0)
+                        px_b = float((backs or {}).get("avg_fill_price", 0.0) or 0.0)
+                        roll_near = px_f if px_f > 0 else roll_near
+                        roll_far = px_b if px_b > 0 else roll_far
                     roll_rec = self.broker.execute_calendar_roll(
                         ts=bar.ts,
                         root=root,
                         to_contract=bar.held_contract,
-                        near_price=pos_dir.mark_price,
-                        far_price=bar.open,
+                        near_price=roll_near,
+                        far_price=roll_far,
                         atr_1d=atr_r,
                     )
+                    if roll_rec is not None and self.execution_adapter.is_live:
+                        self._attach_live_stop_after_roll(bar.ts, root, slot, roll_res)
                     if roll_rec is not None:
                         self._record_roll(roll_rec)
                         roll_msg = (
@@ -2272,7 +2458,13 @@ class Engine:
                     limit_locked=bar.limit_locked,
                     retracted_clusters=self.news_tracker.retracted_clusters,
                     conflicted_episodes=slot.panic_kind.conflicts,
+                    live_exit=self._live_exit_cb(bar.ts, "tactical_software_exit"),
                 )
+                if self.execution_adapter.is_live:
+                    for fl in fills:
+                        self.order_router.cancel_protective_stops_for_symbol(fl.exec_symbol, sleeve=fl.sleeve)
+                    if f"tactical:{root}" in self.broker.positions:
+                        self._sync_live_stop(root, "tactical")
                 for fl in fills:
                     self._record_fill(fl)
                     if "stop" in fl.reason:
@@ -2365,8 +2557,11 @@ class Engine:
                     bar.ts,
                     {r: (self.slots[r].last_bar.close if self.slots[r].last_bar else 0.0) for r in UNIVERSE_ORDER},
                     self._regimes_map(),
+                    live_exit=self._live_exit_cb(bar.ts, "margin_call"),
                 )
                 for mcf in mc_fills:
+                    if self.execution_adapter.is_live:
+                        self._sync_live_stop(mcf.root, mcf.sleeve)
                     self._record_fill(mcf)
                     self._emit_event(
                         bar.ts,
@@ -2407,6 +2602,7 @@ class Engine:
 
                 if bar.session_close:
                     settlement_triggered = True
+                    slot.pending_settle_day = bar.ts.astimezone(ET).date()
 
                 bp = BarPoint(
                     ts=bar.ts,
@@ -2558,10 +2754,16 @@ class Engine:
                     limit_locked=lim_locked,
                     retracted_clusters=self.news_tracker.retracted_clusters,
                     conflicted_episodes=slot.panic_kind.conflicts,
+                    live_exit=self._live_exit_cb(rt.ts, "tactical_software_exit"),
                 )
                 fills.extend(c_fills)
                 closed_prob += c_prob
 
+            if self.execution_adapter.is_live:
+                for fl in fills:
+                    self.order_router.cancel_protective_stops_for_symbol(fl.exec_symbol, sleeve=fl.sleeve)
+                if f"tactical:{root}" in self.broker.positions:
+                    self._sync_live_stop(root, "tactical")
             for fl in fills:
                 self._record_fill(fl)
                 if "stop" in fl.reason:
@@ -2604,6 +2806,9 @@ class Engine:
 
         if not valid_ticks:
             return
+
+        # Intraday marks can breach the daily/20d loss stops between bars: evaluate the breaker on every tick batch.
+        self._update_breaker(latest_ts or max(t.ts for t in valid_ticks.values()))
 
         eq_raw = self.broker.equity()
         eq_now = round(eq_raw, 2)
@@ -2693,8 +2898,7 @@ class Engine:
             ev_key = ev_state.event_key
         elif bar.session_close:
             d_et = bar.ts.astimezone(ET).date()
-            next_bd = add_bdays(d_et, 1, self.hol)
-            has_ev, lbl, key = next_tier_a_event_on_date(root, next_bd, self.hol)
+            has_ev, lbl, key = next_tier_a_event_after_close(root, d_et, self.hol)
             if has_ev:
                 ev_label, ev_key = lbl, key
         if not ev_key:
@@ -2708,6 +2912,32 @@ class Engine:
         cur_qty = pos.qty
         prev_closed = len(self.broker.closed_trades)
         self.locks.reserve("PRE_EVENT_TRIM", ev_key)
+        max_reduce: float | None = None
+        if self.execution_adapter.is_live:
+            # Live: preview the trim, route the reduce-only order FIRST, then mutate the local book by what filled.
+            tgt, pre_status = self.broker.compute_pre_event_trim_target(
+                root=root,
+                ref_price=bar.close,
+                atr_1d=atr_d,
+                keep_mult=self.settings.pre_event_keep_mult,
+                max_gap_loss_frac=self.profile.max_gap_loss_frac,
+            )
+            if tgt is None:
+                self.locks.release("PRE_EVENT_TRIM", ev_key)
+                if pre_status == "already_within_pre_event_cap":
+                    self.locks.consume("PRE_EVENT_TRIM", ev_key)
+                return []
+            filled_live = self._route_live_reduce_only(
+                ts=bar.ts,
+                key=f"direction:{root}",
+                signed_delta=tgt - cur_qty,
+                ref_price=bar.close,
+                tag=f"PRE_EVENT_TRIM:{ev_key}",
+            )
+            if filled_live <= 0:
+                self.locks.release("PRE_EVENT_TRIM", ev_key)
+                return []
+            max_reduce = float(filled_live)
         fill, status = self.broker.apply_pre_event_trim(
             ts=bar.ts,
             root=root,
@@ -2717,39 +2947,15 @@ class Engine:
             regime=slot.regime.state,
             keep_mult=self.settings.pre_event_keep_mult,
             max_gap_loss_frac=self.profile.max_gap_loss_frac,
+            max_reduce=max_reduce,
         )
         if fill is None:
             self.locks.release("PRE_EVENT_TRIM", ev_key)
             if status == "already_within_pre_event_cap":
                 self.locks.consume("PRE_EVENT_TRIM", ev_key)
             return []
-
         if self.execution_adapter.is_live:
-            order_side: OrderSide = "BUY" if fill.qty > 0 else "SELL"
-            exec_sym = slot.spec.exec_symbol(self.settings.prefer_micro)
-            exec_con = exec_contract_code(slot.spec, fill.contract, self.settings.prefer_micro)
-            cid = make_client_order_id(
-                ts=bar.ts,
-                root=root,
-                contract=fill.contract,
-                sleeve="direction",
-                hypothesis="PRE_EVENT_TRIM",
-                side=order_side,
-                qty=abs(fill.qty),
-                tag=ev_key,
-            )
-            self.order_router.submit_market(
-                client_order_id=cid,
-                root=root,
-                exec_symbol=exec_sym,
-                contract=exec_con,
-                sleeve="direction",
-                hypothesis="PRE_EVENT_TRIM",
-                side=order_side,
-                qty=max(1, int(round(abs(fill.qty)))),
-                ref_price=bar.close,
-                reduce_only=True,
-            )
+            self._sync_live_stop(root)
 
         self.locks.consume("PRE_EVENT_TRIM", ev_key)
         self._pre_event_trims += 1
@@ -2789,6 +2995,7 @@ class Engine:
         root = slot.spec.root
         d_et = bar.ts.astimezone(ET).date()
         ev_state = scheduled_event_state(root, bar.ts, self.hol)
+        self.news_tracker.update_shock_range(root, bar.panama_high, bar.panama_low, bar.ts)
         clusters = self.news_tracker.active_summaries(bar.ts)
         credit_stress = any(c.channel == "CREDIT_LIQUIDITY_STRESS" and not c.retracted for c in clusters)
 
@@ -2849,16 +3056,44 @@ class Engine:
                     root, bar.held_contract, bar.close, slot.regime.state, cand.reduce_fraction
                 )
                 atr_d = feats.atr_1d or max(bar.close * 0.018, slot.spec.tick * 10)
-                fill, status = self.broker.apply_overlay_trim(
-                    ts=bar.ts,
-                    root=root,
-                    hypothesis=cand.hypothesis,
-                    ref_price=bar.close,
-                    atr_1d=atr_d,
-                    regime=slot.regime.state,
-                    frac=cand.reduce_fraction,
-                    max_cum=cand.max_cum_reduce,
-                )
+                trim_max_cut: float | None = None
+                live_trim_failed = False
+                if self.execution_adapter.is_live:
+                    cut_pv, cut_status = self.broker.compute_overlay_trim_cut(
+                        root=root, ref_price=bar.close, frac=cand.reduce_fraction, max_cum=cand.max_cum_reduce
+                    )
+                    pos_tr = self.broker.positions.get(f"direction:{root}")
+                    if cut_pv > 0 and pos_tr is not None:
+                        sgn_tr = 1.0 if pos_tr.qty > 0 else -1.0
+                        filled_tr = self._route_live_reduce_only(
+                            ts=bar.ts,
+                            key=f"direction:{root}",
+                            signed_delta=-sgn_tr * cut_pv,
+                            ref_price=bar.close,
+                            tag=f"{cand.hypothesis}_trim",
+                        )
+                        if filled_tr > 0:
+                            trim_max_cut = float(filled_tr)
+                        else:
+                            live_trim_failed = True
+                    else:
+                        live_trim_failed = True
+                if live_trim_failed:
+                    fill, status = None, "live_exit_unconfirmed"
+                else:
+                    fill, status = self.broker.apply_overlay_trim(
+                        ts=bar.ts,
+                        root=root,
+                        hypothesis=cand.hypothesis,
+                        ref_price=bar.close,
+                        atr_1d=atr_d,
+                        regime=slot.regime.state,
+                        frac=cand.reduce_fraction,
+                        max_cum=cand.max_cum_reduce,
+                        max_cut=trim_max_cut,
+                    )
+                    if fill is not None and self.execution_adapter.is_live:
+                        self._sync_live_stop(root)
                 trim_pct = int(round(cand.reduce_fraction * 100))
                 if fill is not None:
                     self.locks.consume(cand.hypothesis, cand.lock_key)
@@ -2888,6 +3123,20 @@ class Engine:
                 if not self.breaker.record_opportunity():
                     continue
                 eq = self.broker.equity()
+                live_tac = self.execution_adapter.is_live
+                if live_tac:
+                    plim = self.pilot_limits
+                    root_blocked = plim.allowed_roots is not None and root not in plim.allowed_roots
+                    if not plim.allow_live_orders or root_blocked:
+                        self._record_gate_block(
+                            bar.ts,
+                            root,
+                            EntryGate.PILOT_STAGE_CAP,
+                            f"tactical {cand.hypothesis} blocked by {plim.name}",
+                        )
+                        continue
+                    if plim.max_effective_equity_usd is not None:
+                        eq = min(eq, plim.max_effective_equity_usd)
                 any_panic = any(s.regime.state is Regime.PANIC for s in self.slots.values())
                 risk_cap = (0.0075 if any_panic else 0.015) * prof.tactical_risk_cap_mult * eq
                 if self.broker.tactical_open_risk() >= risk_cap:
@@ -2933,6 +3182,31 @@ class Engine:
                     continue
 
                 signed_u = units if cand.action is Action.LONG else -units
+                if live_tac:
+                    sanity_t = check_market_sanity(bar, prev_close=slot.prev_day_close)
+                    if not sanity_t.ok:
+                        self._record_gate_block(bar.ts, root, EntryGate.MARKET_SANITY, ", ".join(sanity_t.faults))
+                        continue
+                    dir_cur = float(self.broker.direction_position(root))
+                    other_contracts_t = sum(abs(p.qty) for p in self.broker.positions.values() if p.root != root)
+                    other_notional_t = sum(p.notional_usd for p in self.broker.positions.values() if p.root != root)
+                    capped_net, cap_why = apply_staged_pilot_cap(
+                        limits=self.pilot_limits,
+                        root=root,
+                        cur_qty=dir_cur,
+                        proposed_qty=dir_cur + signed_u,
+                        other_open_contracts=other_contracts_t,
+                        price=ref_px,
+                        point_value=pv,
+                        other_notional_usd=other_notional_t,
+                        equity=eq,
+                    )
+                    if cap_why is not None:
+                        new_signed = capped_net - dir_cur
+                        if new_signed * signed_u <= 0:
+                            self._record_gate_block(bar.ts, root, EntryGate.PILOT_STAGE_CAP, cap_why)
+                            continue
+                        signed_u = new_signed if abs(new_signed) < abs(signed_u) else signed_u
                 tac_ec = estimate_tactical_edge_cost(
                     spec=slot.spec,
                     regime=slot.regime.state,
@@ -2989,16 +3263,16 @@ class Engine:
                     intended_price=ref_px,
                     intended_cost_usd=tac_ec.total_cost_usd,
                 )
+                tac_shadow_px: float | None = None
                 if self.execution_adapter.is_live:
+                    tac_shadow_px, _ = self.broker._exec_price(slot.spec, ref_px, signed_u, slot.regime.state)
                     t_side: OrderSide = "BUY" if signed_u > 0 else "SELL"
                     s_dist = cand.k_stop * cand.stop_atr
-                    s_px = max(slot.spec.tick, ref_px - s_dist if t_side == "BUY" else ref_px + s_dist)
-                    t_px = (
-                        ref_px + cand.target_r * s_dist
-                        if t_side == "BUY"
-                        else max(slot.spec.tick, ref_px - cand.target_r * s_dist)
-                    )
-                    t_rec, _, t_lat = self.order_router.submit_bracket(
+                    tk = slot.spec.tick
+                    s_px = round_to_tick(max(tk, ref_px - s_dist if t_side == "BUY" else ref_px + s_dist), tk)
+                    t_raw = ref_px + cand.target_r * s_dist if t_side == "BUY" else ref_px - cand.target_r * s_dist
+                    t_px = round_to_tick(max(tk, t_raw), tk)
+                    t_rec, t_res, t_lat = self.order_router.submit_bracket(
                         client_order_id=tac_order_id,
                         root=root,
                         exec_symbol=slot.spec.exec_symbol(self.settings.prefer_micro),
@@ -3011,15 +3285,19 @@ class Engine:
                         target_price=t_px,
                         ref_price=ref_px,
                     )
+                    if t_res is not None and t_res.raw.get("fill_id"):
+                        self.order_router.known_fill_ids.add(str(t_res.raw["fill_id"]))
                     self.parity.record_broker(
                         tac_order_id,
                         qty=t_rec.filled_qty,
                         price=t_rec.avg_fill_price,
-                        cost_usd=0.0,
+                        cost_usd=float(t_res.raw.get("commission", 0.0)) if t_res is not None else 0.0,
                         status=t_rec.status,
                         ack_latency_ms=t_lat,
                     )
                     if t_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN") or t_rec.filled_qty <= 0:
+                        if t_rec.status in ("REJECTED", "CANCELLED", "UNKNOWN"):
+                            self._handle_live_order_fault(bar.ts, root, t_rec, tac_order_id)
                         self.locks.release(cand.hypothesis, cand.lock_key)
                         continue
                     tac_qty = t_rec.filled_qty if signed_u > 0 else -t_rec.filled_qty
@@ -3043,7 +3321,10 @@ class Engine:
                 )
                 if fill is not None:
                     self.parity.record_simulated(
-                        tac_order_id, qty=abs(fill.qty), price=fill.price, cost_usd=fill.commission
+                        tac_order_id,
+                        qty=abs(fill.qty),
+                        price=tac_shadow_px if tac_shadow_px is not None else fill.price,
+                        cost_usd=fill.commission,
                     )
                     self.locks.consume(cand.hypothesis, cand.lock_key)
                     if cand.hypothesis.startswith("RULE:") and self._manifest_rule_hyp is not None:
@@ -3293,13 +3574,17 @@ class Engine:
         return self.settings.execution_adapter != "paper"
 
     def _reload_oos_gate(self) -> OOSGateReport | None:
-        loaded = OOSGateReport.load(self.settings.oos_gate_path)
-        if loaded is not None:
-            self.oos_gate = loaded
+        # Fail closed: a deleted / corrupt gate file must NOT keep a previously cached approval alive.
+        self.oos_gate = OOSGateReport.load(self.settings.oos_gate_path)
         return self.oos_gate
 
     def _check_live_oos_gate(self, extra_hyp: str | None = None) -> tuple[bool, list[str]]:
-        if not self._is_live_execution() or not self.settings.require_oos_gate_for_live:
+        if not self._is_live_execution():
+            return True, []
+        if self.compiled_strategy is not None and self.compiled_strategy.manifest.research_only:
+            mid = self.compiled_strategy.manifest.id
+            return False, [f"Strategy manifest '{mid}' is research-only: no live capital"]
+        if not self.settings.require_oos_gate_for_live:
             return True, []
         report = self._reload_oos_gate()
         enabled = {hid for hid, h in self.hypotheses.items() if h.enabled}
@@ -3342,6 +3627,12 @@ class Engine:
     def start(self) -> None:
         if self.status == "killed":
             raise EngineError("Kill switch engaged; restart process or reset breaker before resuming.")
+        if self.breaker.state in (BreakerState.LOCKED, BreakerState.HALTED):
+            raise EngineError(
+                f"Circuit breaker is {self.breaker.state.value.upper()}: reset it (with a review note) before resuming."
+            )
+        if self.order_router.has_uncertain_orders:
+            raise EngineError("Uncertain broker orders pending reconciliation: reconnect/recover before resuming.")
         self._enforce_live_oos_gate()
         self.data_fault = False
         self.status = "running"
@@ -3363,15 +3654,64 @@ class Engine:
         self.bar_interval_s = bar_interval_s
         self._broadcast_status()
 
-    def flatten(self) -> int:
+    def flatten(self, *, from_kill: bool = False, kill_failed_symbols: Any = ()) -> int:
+        """Flatten every open position. On a live adapter each exit is routed to the broker FIRST and a position is
+        only closed locally once the broker confirmed the fill (so local never claims flat while the broker is not).
+        """
         ts = self.market_time or datetime.now(UTC)
         prices = {r: self._mark_price_for(r) for r in UNIVERSE_ORDER}
+        regs = self._regimes_map()
+        live = self.execution_adapter.is_live
+        exclude: set[str] = set()
+        partial_fills: list[FuturesFill] = []
+        if from_kill:
+            # emergency_cancel_and_flatten already flattened the broker: keep local only where the broker flatten failed
+            failed = set(kill_failed_symbols)
+            exclude = {k for k, p in self.broker.positions.items() if p.exec_symbol in failed}
+        elif live:
+            for key, pos in list(self.broker.positions.items()):
+                px = prices.get(pos.root) or pos.mark_price
+                filled = self._route_live_reduce_only(
+                    ts=ts, key=key, signed_delta=-pos.qty, ref_price=px, tag="operator_flatten", unique=True
+                )
+                if filled + 1e-9 >= abs(pos.qty):
+                    continue
+                exclude.add(key)
+                if 0 < filled < abs(pos.qty) and key.startswith("direction:"):
+                    sgn = 1.0 if pos.qty > 0 else -1.0
+                    pfill, _ = self.broker.rebalance_direction_book(
+                        ts=ts,
+                        root=pos.root,
+                        contract=pos.contract,
+                        target_qty=pos.qty - sgn * filled,
+                        ref_price=px,
+                        atr_1d=pos.stop_atr,
+                        regime=regs.get(pos.root, Regime.PANIC),
+                        reason="operator_flatten_partial",
+                        bypass_min_trade=True,
+                    )
+                    if pfill is not None:
+                        partial_fills.append(pfill)
+                    self._sync_live_stop(pos.root)
         prev_closed = len(self.broker.closed_trades)
-        fills = self.broker.flatten_all(ts, prices, self._regimes_map(), "operator_flatten")
+        fills = self.broker.flatten_all(ts, prices, regs, "operator_flatten", exclude_keys=exclude)
+        for fl in partial_fills:
+            self._record_fill(fl)
         for fl in fills:
             self._record_fill(fl, pos_qty_after=0)
+            if live and not from_kill:
+                self.order_router.cancel_protective_stops_for_symbol(fl.exec_symbol, sleeve=fl.sleeve)
         self._record_closed_trades(prev_closed)
-        if fills:
+        if exclude:
+            self._emit_event(
+                ts,
+                "flatten_incomplete",
+                "error",
+                f"Flatten left {len(exclude)} position(s) open locally because the broker exit was not confirmed: "
+                f"{', '.join(sorted(exclude))}",
+                {"positions": sorted(exclude)},
+            )
+        if fills or partial_fills:
             self._record_current_equity_point(ts)
             eq_now = round(self.broker.equity(), 2)
             for fl in fills:
@@ -3382,12 +3722,158 @@ class Engine:
         self.store.append_audit(
             ts=ts.isoformat(),
             kind="operator_intervention",
-            payload={"action": "flatten", "flattened": len(fills)},
+            payload={"action": "flatten", "flattened": len(fills), "kept_local": sorted(exclude)},
         )
         self._persist_state(force=True)
         self.store.commit()
         self._broadcast_status()
         return len(fills)
+
+    # ---- Live OMS routing helpers (risk-reducing exits go to the broker FIRST) --------------------
+
+    def _route_live_reduce_only(
+        self,
+        *,
+        ts: datetime,
+        key: str,
+        signed_delta: float,
+        ref_price: float,
+        tag: str,
+        unique: bool = False,
+    ) -> int:
+        """Route a reduce-only market exit of local position ``key`` to the live broker.
+
+        Returns the number of lots the broker confirmed filled (0 on rejection / unknown / unfilled / duplicate).
+        Callers must mutate the local book by AT MOST the returned quantity so local == broker at all times.
+        """
+        pos = self.broker.positions.get(key)
+        if pos is None or not self.execution_adapter.is_live:
+            return 0
+        qty = int(round(abs(signed_delta)))
+        if qty <= 0:
+            return 0
+        spec = self.slots[pos.root].spec
+        order_side: OrderSide = "BUY" if signed_delta > 0 else "SELL"
+        exec_sym = spec.exec_symbol(self.settings.prefer_micro)
+        exec_con = exec_contract_code(spec, pos.contract, self.settings.prefer_micro)
+        cid = make_client_order_id(
+            ts=ts,
+            root=pos.root,
+            contract=pos.contract,
+            sleeve=pos.sleeve,
+            hypothesis=tag,
+            side=order_side,
+            qty=qty,
+            tag=f"{tag}:{time.time_ns()}" if unique else tag,
+        )
+        rec, res, _lat = self.order_router.submit_market(
+            client_order_id=cid,
+            root=pos.root,
+            exec_symbol=exec_sym,
+            contract=exec_con,
+            sleeve=pos.sleeve,
+            hypothesis=tag,
+            side=order_side,
+            qty=qty,
+            ref_price=ref_price,
+            reduce_only=True,
+        )
+        if res is not None and res.raw.get("fill_id"):
+            self.order_router.known_fill_ids.add(str(res.raw["fill_id"]))
+        if res is None or rec.status in ("REJECTED", "CANCELLED", "UNKNOWN") or rec.filled_qty <= 0:
+            self._emit_event(
+                ts,
+                "live_order_fault",
+                "error",
+                f"{pos.root}: live reduce-only exit ({tag}) {rec.status} ({rec.reject_reason or cid})",
+                rec.as_dict(),
+            )
+            if rec.status == "UNKNOWN":
+                self._halt_on_control_breach(
+                    ts, f"Live exit control halt on {pos.root}: {rec.status} ({rec.reject_reason})", rec.as_dict()
+                )
+            return 0
+        return int(min(qty, rec.filled_qty))
+
+    def _attach_live_stop_after_roll(self, ts: datetime, root: str, slot: Any, roll_res: Any) -> None:
+        """Track the protective stop the roll attached to the new contract (warn loudly if none was attached)."""
+        pos = self.broker.positions.get(f"direction:{root}")
+        if pos is None or abs(pos.qty) < 1e-9:
+            return
+        spec = slot.spec
+        exec_sym = spec.exec_symbol(self.settings.prefer_micro)
+        exec_con = exec_contract_code(spec, pos.contract, self.settings.prefer_micro)
+        stop_id = str(getattr(roll_res, "stop_order_id", "") or "")
+        if not stop_id:
+            self._emit_event(
+                ts,
+                "roll_stop_unattached",
+                "error",
+                f"{root}: rolled to {exec_con} but no broker-resident stop was confirmed; position is UNPROTECTED",
+                {"root": root, "contract": exec_con},
+            )
+            self.store.append_audit(
+                ts=ts.isoformat(), kind="stop_attach_error", payload={"root": root, "contract": exec_con}
+            )
+            return
+        side: OrderSide = "SELL" if pos.qty > 0 else "BUY"
+        self.order_router.register_protective_stop(
+            client_order_id=f"ROLLSTOP-{exec_sym}-{exec_con}-{int(ts.timestamp())}",
+            root=root,
+            exec_symbol=exec_sym,
+            contract=exec_con,
+            sleeve="direction",
+            side=side,
+            qty=max(1, int(round(abs(pos.qty)))),
+            stop_price=round_to_tick(pos.stop_price, spec.tick),
+            stop_order_id=stop_id,
+            broker_order_id=str(getattr(roll_res, "back_order_id", "") or ""),
+        )
+
+    def _handle_live_order_fault(self, ts: datetime, root: str, rec: Any, cid: str) -> None:
+        """Surface a rejected / cancelled / unknown live order and halt on control-plane faults."""
+        self._emit_event(
+            ts,
+            "live_order_fault",
+            "error",
+            f"{root}: live adapter order {rec.status} ({rec.reject_reason or cid})",
+            rec.as_dict(),
+        )
+        if rec.status == "UNKNOWN" or rec.reject_reason == "runaway_order_rate_limit":
+            self._halt_on_control_breach(
+                ts,
+                f"Live order control halt on {root}: {rec.status} ({rec.reject_reason})",
+                rec.as_dict(),
+            )
+
+    def _sync_live_stop(self, root: str, sleeve: str = "direction") -> None:
+        """Mirror the local protective stop (size + price) onto the working broker stop; cancel it when flat."""
+        if not self.execution_adapter.is_live:
+            return
+        spec = self.slots[root].spec
+        exec_sym = spec.exec_symbol(self.settings.prefer_micro)
+        pos = self.broker.positions.get(f"{sleeve}:{root}")
+        if pos is None or abs(pos.qty) < 1e-9:
+            self.order_router.cancel_protective_stops_for_symbol(exec_sym, sleeve=sleeve)
+            return
+        self.order_router.resize_protective_stop(
+            exec_sym,
+            max(1, int(round(abs(pos.qty)))),
+            round_to_tick(pos.stop_price, spec.tick),
+            sleeve=sleeve,
+        )
+
+    def _live_exit_cb(self, ts: datetime, tag: str) -> Any:
+        """``live_exit`` callback for the paper broker's software-triggered exits when routing live."""
+        if not self.execution_adapter.is_live:
+            return None
+
+        def _cb(key: str, signed_delta: float, ref_price: float) -> float:
+            return float(
+                self._route_live_reduce_only(ts=ts, key=key, signed_delta=signed_delta, ref_price=ref_price, tag=tag)
+            )
+
+        return _cb
 
     def _halt_on_control_breach(self, ts: datetime, reason: str, data: dict[str, Any] | None = None) -> None:
         """Automatically halt trading on unresolved reconciliation, runaway-order, or clock-skew breach."""
@@ -3415,7 +3901,7 @@ class Engine:
             local_equity=self.broker.equity(),
             local_margin_used=self.broker.initial_margin_used(regimes),
             local_cash=self.broker.cash,
-            local_fees=self.broker.cumulative_fees,
+            local_fees=max(0.0, self.broker.cumulative_fees - self._reconcile_fee_baseline),
         )
         if not rep.is_clean and halt_on_breach:
             ts = self.market_time or datetime.now(UTC)
@@ -3434,7 +3920,7 @@ class Engine:
             local_equity=self.broker.equity(),
             local_margin_used=self.broker.initial_margin_used(regimes),
             local_cash=self.broker.cash,
-            local_fees=self.broker.cumulative_fees,
+            local_fees=max(0.0, self.broker.cumulative_fees - self._reconcile_fee_baseline),
         )
         if not rep.is_clean and halt_on_breach:
             ts = self.market_time or datetime.now(UTC)
@@ -3737,7 +4223,7 @@ class Engine:
         self._persist_state(force=True, allow_pre_live=True)
         self.store.commit()
         kill_rep = self.order_router.emergency_cancel_and_flatten(local_positions=self.broker.positions)
-        n = self.flatten()
+        n = self.flatten(from_kill=True, kill_failed_symbols=kill_rep.failed_symbols)
         self._emit_event(
             ts,
             "kill_switch",
@@ -3815,6 +4301,8 @@ class Engine:
         code = root.upper()
         if code not in SPECS:
             raise KeyError(code)
+        if self.live_config_locked:
+            raise EngineError("Live run config is locked; the active-commodity universe cannot be changed mid-run.")
         ts = self.market_time or datetime.now(UTC)
         fills_before = self._fill_seq
         if active:
@@ -3822,18 +4310,32 @@ class Engine:
             self._rebalance_universe(ts, reason=f"activate_{code}")
         else:
             self.active_roots.discard(code)
+            failed_exit = False
             # Flatten any open direction/tactical position on deactivated commodity cleanly
             for slv in ("direction", "tactical"):
                 key = f"{slv}:{code}"
                 if key in self.broker.positions:
-                    px = self._mark_price_for(code) or self.broker.positions[key].mark_price
+                    pos_d = self.broker.positions[key]
+                    px = self._mark_price_for(code) or pos_d.mark_price
+                    if self.execution_adapter.is_live:
+                        filled = self._route_live_reduce_only(
+                            ts=ts, key=key, signed_delta=-pos_d.qty, ref_price=px, tag=f"deactivate_{code}", unique=True
+                        )
+                        if filled + 1e-9 < abs(pos_d.qty):
+                            failed_exit = True
+                            continue
                     prev_c = len(self.broker.closed_trades)
                     fl = self.broker._close_position(
                         key, ts, px, self.slots[code].regime.state, "commodity_deactivated"
                     )
                     if fl:
                         self._record_fill(fl, pos_qty_after=0)
+                        if self.execution_adapter.is_live:
+                            self.order_router.cancel_protective_stops_for_symbol(fl.exec_symbol, sleeve=slv)
                     self._record_closed_trades(prev_c)
+            if failed_exit:
+                self.active_roots.add(code)  # keep managing the position we could not exit at the broker
+                raise EngineError(f"Live broker exit for {code} was not confirmed; commodity remains active.")
         if self._fill_seq > fills_before:
             self._record_current_equity_point(ts)
             eq_now = round(self.broker.equity(), 2)
@@ -4536,7 +5038,14 @@ class Engine:
                 margin_model=self.settings.margin_model,
             )
             atr_val = f.atr_1d if (f and f.atr_1d) else ((b.close * 0.018) if b else 1.0)
-            t_chk = check_min_account(equity=eq, point_value=pv, daily_atr=atr_val)
+            t_chk = check_min_account(
+                equity=eq,
+                point_value=pv,
+                daily_atr=atr_val,
+                book_k_stop=self.profile.dir_k_stop,
+                book_risk_frac=self.settings.eff_book_risk_frac,
+                h1_k_stop=2.0 * self.profile.tactical_k_stop_mult,
+            )
             has_px = b is not None or slot.live_price is not None
             pan_offset = (b.panama_close - b.close) if b else 0.0
             live_panama = live_px + pan_offset

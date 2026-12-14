@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Licensed multi-contract CME futures (F1/F2/F3) ingestion, normalization & QA CLI.
 
-Supports three workflows without requiring external paid-SDK wheels (uses ``httpx``):
-1. ``fetch-databento``: Downloads 10+ years of individual-contract ``GLBX.MDP3`` ``ohlcv-1d``
+Supports four workflows without requiring external paid-SDK wheels (uses ``httpx``):
+1. ``fetch-barchart``: Downloads multi-year expired & active ``F1/F2/F3`` CME/NYMEX/COMEX/CBOT
+   daily futures contracts across all 8 roots via Barchart OnDemand (``getHistory.json``) using
+   ``BARCHART_API_KEY`` / ``MSA_BARCHART_API_KEY``.
+2. ``fetch-databento``: Downloads 10+ years of individual-contract ``GLBX.MDP3`` ``ohlcv-1d``
    futures bars across all 8 CME roots via Databento's Historical HTTP API using ``DATABENTO_API_KEY``.
-2. ``normalize``: Converts local Databento / CSI Unfair Advantage / FirstRate CSV exports
-   (including 1-digit Databento year codes like ``CLK0`` -> ``CLK2020``, ``YYYYMMDD`` CSI dates,
-   and filtering out calendar spread symbols) into clean per-root CSVs ready for
-   ``python -m macrosentiment.backtest --csv-dir <out_dir> --signal-suite``.
-3. ``audit``: Verifies an existing ``--csv-dir`` via ``load_contracts_from_csv_dir`` and reports
+3. ``normalize``: Converts local Barchart / Databento / CSI Unfair Advantage / FirstRate CSV exports
+   (including Barchart ``tradingDay`` + CBOT 1/8th grain fractions, 1-digit Databento year codes
+   like ``CLK0`` -> ``CLK2020``, ``YYYYMMDD`` CSI dates, and filtering out calendar spread symbols)
+   into clean per-root CSVs ready for ``python -m macrosentiment.backtest --csv-dir <out_dir>``.
+4. ``audit``: Verifies an existing ``--csv-dir`` via ``load_contracts_from_csv_dir`` and reports
    per-root contract counts, roll counts, date spans, and exact ``F1/F2/F3`` active carry coverage
    (requiring >= 80% active carry to unlock ``H5`` carry validation).
 """
@@ -36,6 +39,12 @@ if str(_BACKEND_SRC) not in sys.path:
 
 from macrosentiment.backtest.stitched_data import load_contracts_from_csv_dir  # noqa: E402
 from macrosentiment.core.commodity import MONTH_CODES, SPECS, UNIVERSE_ORDER  # noqa: E402
+from macrosentiment.data.barchart import (  # noqa: E402
+    DEFAULT_BARCHART_BASE_URL,
+    download_barchart_universe_csvs,
+    parse_barchart_price,
+    resolve_barchart_api_key,
+)
 
 _DATABENTO_HIST_URL = "https://hist.databento.com/v0/timeseries.get_range"
 _SYM_1_2_4_RE = re.compile(r"^([A-Z]{1,3})([FGHJKMNQUVXZ])(\d{1,2}|\d{4})$")
@@ -117,7 +126,13 @@ def normalize_csv_files(
             for row in reader:
                 rows_read += 1
                 norm = {k.strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in row.items() if k}
-                raw_dt = norm.get("date") or norm.get("ts_event") or norm.get("timestamp") or ""
+                raw_dt = (
+                    norm.get("date")
+                    or norm.get("tradingday")
+                    or norm.get("ts_event")
+                    or norm.get("timestamp")
+                    or ""
+                )
                 d = _parse_iso_date(raw_dt)
                 if d is None:
                     rows_skipped += 1
@@ -128,15 +143,15 @@ def normalize_csv_files(
                     rows_skipped += 1
                     continue
                 root, canonical_code = resolved
-                try:
-                    o = float(norm["open"])
-                    h = float(norm["high"])
-                    lo = float(norm["low"])
-                    c = float(norm["close"])
-                    vol = max(0.0, float(norm.get("volume") or 0.0))
-                except (KeyError, TypeError, ValueError):
+                o_p = parse_barchart_price(norm.get("open"))
+                h_p = parse_barchart_price(norm.get("high"))
+                lo_p = parse_barchart_price(norm.get("low"))
+                c_p = parse_barchart_price(norm.get("close"))
+                if o_p is None or h_p is None or lo_p is None or c_p is None:
                     rows_skipped += 1
                     continue
+                o, h, lo, c = o_p, h_p, lo_p, c_p
+                vol = max(0.0, parse_barchart_price(norm.get("volume")) or 0.0)
                 if csi_grain_cents and root in ("ZC", "ZS", "ZW") and abs(c) < 50.0:
                     # Convert dollars/bushel -> cents/bushel to match SPECS[root] (CBOT quotes in cents)
                     o, h, lo, c = o * 100.0, h * 100.0, lo * 100.0, c * 100.0
@@ -250,6 +265,22 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Licensed CME F1/F2/F3 futures curve ingestion & QA tool")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p_bc = sub.add_parser(
+        "fetch-barchart",
+        help="Fetch F1/F2/F3 expired & active contracts via Barchart OnDemand (BARCHART_API_KEY)",
+    )
+    p_bc.add_argument("--start", default="2019-01-01", help="ISO start date (default: 2019-01-01)")
+    p_bc.add_argument("--end", default=date.today().isoformat(), help="ISO end date (default: today)")
+    p_bc.add_argument("--output-dir", type=Path, required=True, help="Output directory for normalized CSVs")
+    p_bc.add_argument("--api-key", default=None, help="Barchart OnDemand API key (default: $BARCHART_API_KEY)")
+    p_bc.add_argument(
+        "--base-url",
+        default=None,
+        help=f"Barchart OnDemand base URL (default: $MSA_BARCHART_BASE_URL or {DEFAULT_BARCHART_BASE_URL})",
+    )
+    p_bc.add_argument("--max-workers", type=int, default=6, help="Parallel HTTP workers (default: 6)")
+    p_bc.add_argument("--roots", default=None, help="Optional comma-separated roots subset (e.g. CL,GC,HG)")
+
     p_fetch = sub.add_parser("fetch-databento", help="Fetch GLBX.MDP3 ohlcv-1d via DATABENTO_API_KEY")
     p_fetch.add_argument("--start", default="2014-01-01", help="ISO start date (default: 2014-01-01)")
     p_fetch.add_argument("--end", default=date.today().isoformat(), help="ISO end date (default: today)")
@@ -267,6 +298,33 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
+    if args.cmd == "fetch-barchart":
+        key = resolve_barchart_api_key(args.api_key)
+        if not key:
+            print(
+                "BLOCKED: BARCHART_API_KEY (or MSA_BARCHART_API_KEY) is not set. "
+                "Obtain an API key from https://www.barchart.com/ondemand/api and pass --api-key or export BARCHART_API_KEY.",
+                file=sys.stderr,
+            )
+            return 2
+        roots = (
+            tuple(r.strip().upper() for r in args.roots.split(",") if r.strip().upper() in SPECS)
+            if args.roots
+            else UNIVERSE_ORDER
+        )
+        summary = download_barchart_universe_csvs(
+            api_key=key,
+            start=args.start,
+            end=args.end,
+            output_dir=args.output_dir,
+            roots=roots or UNIVERSE_ORDER,
+            base_url=args.base_url,
+            max_workers=args.max_workers,
+        )
+        audit = audit_csv_dir(args.output_dir)
+        print(json.dumps({"ingest": summary, "audit": audit}, indent=2))
+        return 0 if audit["licensed_f1_f2_f3_ready"] else 1
+
     if args.cmd == "fetch-databento":
         key = (args.api_key or os.environ.get("DATABENTO_API_KEY") or "").strip()
         if not key:

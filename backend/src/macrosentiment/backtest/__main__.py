@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from macrosentiment.backtest.stitched_data import (
 )
 from macrosentiment.config import DEFAULT_MIN_TRADE_NOTIONAL, PILOT_CONCENTRATED_ROOTS, STRATEGY_PROFILES
 from macrosentiment.core.commodity import UNIVERSE_ORDER
+from macrosentiment.data.barchart import download_barchart_universe_csvs, resolve_barchart_api_key
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
 
@@ -41,8 +43,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="MacroSentiment α v3.2 stitched historical backtester & OOS gate")
     ap.add_argument("--years", type=int, default=5, help="Years of historical CME data to fetch/cache (default: 5)")
     ap.add_argument(
-        "--csv-dir", type=Path, default=None, help="Optional directory of per-contract CSVs (Databento/CSI)"
+        "--csv-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of per-contract CSVs (Barchart/Databento/CSI/FirstRate)",
     )
+    ap.add_argument(
+        "--barchart",
+        action="store_true",
+        help="Fetch/cache multi-year F1/F2/F3 contracts from Barchart OnDemand (BARCHART_API_KEY)",
+    )
+    ap.add_argument("--barchart-key", default=None, help="Optional Barchart OnDemand API key override")
     ap.add_argument("--cache", type=Path, default=_REPO_ROOT / "data" / "historical_cache", help="Cache directory")
     ap.add_argument("--refresh", action="store_true", help="Ignore local cache and re-fetch historical archive")
     ap.add_argument(
@@ -120,13 +131,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-out", type=Path, default=None, help="Optional JSON output file")
     args = ap.parse_args(argv)
 
-    if args.csv_dir is not None:
+    csv_dir = args.csv_dir
+    if args.barchart:
+        bc_key = resolve_barchart_api_key(args.barchart_key)
+        if not bc_key:
+            raise SystemExit(
+                "BLOCKED: --barchart requires BARCHART_API_KEY (or MSA_BARCHART_API_KEY / BARCHART_API_KEY_FILE)."
+            )
+        bc_dir = args.cache / f"barchart_contracts_{args.years}y"
+        if args.refresh or not any(bc_dir.glob("*_contracts.csv")):
+            today = date.today()
+            start_iso = date(today.year - args.years - 1, today.month, 1).isoformat()
+            download_barchart_universe_csvs(
+                api_key=bc_key,
+                start=start_iso,
+                end=today.isoformat(),
+                output_dir=bc_dir,
+            )
+        csv_dir = bc_dir
+
+    if csv_dir is not None:
         pits = fetch_pit_cot_history(years=max(args.years, 10))
         iv_map = {
             "CL": fetch_cboe_vol_history("OVX", 12.0),
             "GC": fetch_cboe_vol_history("GVZ", 12.0),
         }
-        bundle, meta = load_contracts_from_csv_dir(args.csv_dir, pit_records=pits, iv_by_root=iv_map)
+        bundle, meta = load_contracts_from_csv_dir(csv_dir, pit_records=pits, iv_by_root=iv_map)
+        meta.cot_records = len(pits)
+        meta.ovx_days = len(iv_map["CL"])
+        meta.gvz_days = len(iv_map["GC"])
     else:
         cache_file = args.cache / f"stitched_{args.years}y.pkl.gz"
         bundle, meta = fetch_historical_stitched_universe(
@@ -370,12 +403,29 @@ def main(argv: list[str] | None = None) -> int:
         else next((r for r in results if abs(r.anxiety_mult - 0.90) < 1e-6), results[0])
     )
     if args.write_gate and primary.oos_gate is not None:
-        primary.oos_gate.save(args.gate_path)
-        print(
-            f"\nWrote OOS promotion gate -> {args.gate_path} "
-            f"(approved_for_live={primary.oos_gate.approved_for_live})"
-        )
-        for b in primary.oos_gate.blockers:
+        gate_out = primary.oos_gate
+        if signal_suite_result is not None:
+            # The frozen 13-check Signal/LOMO verdict is a hard promotion input (never an advisory printout).
+            arm_full = signal_suite_result.arms["H5+H6"]
+            top1 = arm_full.concentration.top1_root
+            drop_top1 = next((le for le in signal_suite_result.lomo if le.dropped_root == top1), None)
+            suite_blockers = [
+                f"Signal/LOMO check failed: {c['name']}: {c['detail']}"
+                for c in signal_suite_result.checks
+                if not c["passed"]
+            ]
+            gate_out = replace(
+                gate_out,
+                signal_suite_passed=bool(signal_suite_result.passed),
+                pooled_psr=float(arm_full.walk_forward.pooled_psr_gt_zero),
+                active_roots_traded=int(arm_full.concentration.n_active_roots),
+                lomo_drop_top1_exsh=(float(drop_top1.pooled_excess_sharpe) if drop_top1 is not None else None),
+                blockers=[*gate_out.blockers, *suite_blockers],
+                approved_for_live=bool(gate_out.approved_for_live and signal_suite_result.passed),
+            )
+        gate_out.save(args.gate_path)
+        print(f"\nWrote OOS promotion gate -> {args.gate_path} (approved_for_live={gate_out.approved_for_live})")
+        for b in gate_out.blockers:
             print(f"  BLOCKER: {b}")
 
     if args.json_out is not None:

@@ -210,6 +210,9 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 | `MSA_SIGMA_TARGET` | `0.10` | Portfolio annualised volatility target (`10%`) |
 | `MSA_TBILL_RATE` | `0.0425` | Collateral cash T-bill rate & implied lease rate input |
 | `EIA_API_KEY` / `FRED_API_KEY` | unset | Optional official EIA v2 weekly inventory & FRED macro series enrichment |
+| `BARCHART_API_KEY` / `BARCHART_API_KEY_FILE` | unset | Optional [Barchart OnDemand](https://www.barchart.com/ondemand/api) key (`MSA_BARCHART_API_KEY` also accepted). Makes Barchart the primary source for daily/5m/1m futures bars, batch quotes and CME-group futures-option surfaces (IV30, term ratio, RR25 for all 8 roots, incl. `HG`/`ZC`/`ZS`/`ZW`), with automatic per-call fallback to CNBC / Cboe. The `_FILE` variant (first line of a `0600` file; set-but-unreadable/empty is a hard error) wins and keeps the key out of `ps`/shell history. The key is never logged (redacted) and never part of `config_hash`. Also used by the stitched backtest fetcher when set. |
+| `BARCHART_BASE_URL` | `https://ondemand.websol.barchart.com` | Override the Barchart OnDemand host (e.g. `marketdata.websol.barchart.com` for some plans) |
+| `MSA_BARCHART_OPTIONS` | `1` | `0` skips Barchart `getFuturesOptions` (e.g. a key without options entitlement); Cboe ETF surfaces remain the fallback |
 
 ---
 

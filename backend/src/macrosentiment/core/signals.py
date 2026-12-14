@@ -41,6 +41,9 @@ class NarrativeClusterSummary:
     rumor_only: bool = False
     relevant: tuple[str, ...] = ()  # roots with explicit commodity relevance (world-risk hardening)
     tier1: bool = False  # at least one item came from a genuine tier-1 source
+    item_count: int = 1  # distinct (de-duplicated) headlines merged into the cluster (corroboration)
+    shock_high_by_root: dict[str, float] = field(default_factory=dict)  # per-root price range in the shock window
+    shock_low_by_root: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -314,10 +317,19 @@ def post_shock_hold(
     if not (30.0 <= age_min <= 720.0):
         return False
     side = cluster.price_direction.get(root, 0)
-    if side == 0 or cluster.shock_high <= cluster.shock_low:
-        return side != 0
-    mid = 0.5 * (cluster.shock_high + cluster.shock_low)
-    return panama_close >= mid if side > 0 else panama_close <= mid
+    if side == 0:
+        return False
+    if root in cluster.shock_high_by_root and root in cluster.shock_low_by_root:
+        sh, sl = cluster.shock_high_by_root[root], cluster.shock_low_by_root[root]
+    else:
+        sh, sl = cluster.shock_high, cluster.shock_low
+        if sh == 0.0 and sl == 0.0:
+            return False  # no recorded shock range: price confirmation impossible -> never assume it is holding
+    if sh > sl:
+        mid = 0.5 * (sh + sl)
+        return panama_close >= mid if side > 0 else panama_close <= mid
+    # Degenerate range (a single observation): require a break beyond it in the cluster's direction.
+    return panama_close > sh if side > 0 else panama_close < sl
 
 
 # ---- Signal Context & Hypothesis Register (§5) --------------------------------------------
@@ -505,6 +517,19 @@ class H4aSwingDivergenceTrim(Hypothesis):
         return None
 
 
+H3_ALLOWED_CHANNELS: frozenset[str] = frozenset(
+    {
+        "POLICY_OPEC",
+        "WEATHER_CROP",
+        "INFLATION_HAWKISH",
+        "DEFLATION_DOVISH",
+        "DEMAND_SHOCK",
+        "SUPPLY_DISRUPTION",
+        "INVENTORY_SURPRISE",
+    }
+)
+
+
 @dataclass
 class H3CommodityPlaybook(Hypothesis):
     """§5 & §6.3 H3: Tier-1 commodity narrative cluster + post_shock_hold -> continuation."""
@@ -515,8 +540,8 @@ class H3CommodityPlaybook(Hypothesis):
         for cl in ctx.active_clusters:
             if ctx.root not in cl.commodities or cl.urgency < ctx.h3_min_urgency or cl.retracted or cl.rumor_only:
                 continue
-            if cl.channel == "GEOPOLITICAL":
-                continue  # GROK G1: feeds F only; the H3 GEOPOLITICAL playbook row is deferred to phase G4
+            if cl.channel not in H3_ALLOWED_CHANNELS:
+                continue  # GEOPOLITICAL, CREDIT_LIQUIDITY_STRESS, IDIOSYNCRATIC, ... never trade H3
             if cl.channel == "POLICY_OPEC" and ctx.root != "CL":
                 continue
             if cl.channel == "WEATHER_CROP" and ctx.root not in ("NG", "ZC", "ZS", "ZW"):
@@ -539,6 +564,10 @@ class H3CommodityPlaybook(Hypothesis):
                 if sup is not None:
                     sup.append((self.id, cl.cluster_id, "not_tier1_source"))
                 continue
+            if not getattr(cl, "tier1", False) and getattr(cl, "item_count", 1) < 2:
+                if sup is not None:
+                    sup.append((self.id, cl.cluster_id, "uncorroborated_secondary_wire"))
+                continue  # secondary-wire clusters need corroboration (>= 2 distinct items)
             action = Action.LONG if side_int > 0 else Action.SHORT
             return Candidate(
                 hypothesis=self.id,

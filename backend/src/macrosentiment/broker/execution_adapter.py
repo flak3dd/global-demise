@@ -102,6 +102,7 @@ class CalendarSpreadRollRequest:
     qty: int  # signed: >0 means rolling a LONG position, <0 means rolling a SHORT position
     max_slippage_ticks: float = 2.0
     limit_spread_price: float | None = None
+    stop_price: float | None = None  # protective stop to attach to the rolled-to contract (leg 2 becomes a bracket)
 
     def __post_init__(self) -> None:
         if self.qty == 0:
@@ -119,6 +120,8 @@ class CalendarSpreadRollResult:
     spread_fill_price: float
     status: OrderStatus
     raw: dict[str, Any] = field(default_factory=dict)
+    stop_order_id: str = ""  # broker id of the protective stop attached to the new contract (if any)
+    back_order_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -254,8 +257,8 @@ class ExecutionAdapter(ABC):
         """Submit an entry order with native OCO/bracket stop-loss (and optional target)."""
 
     @abstractmethod
-    def modify_stop(self, order_id: str, new_stop_price: float) -> bool:
-        """Modify an existing broker-resident stop order price."""
+    def modify_stop(self, order_id: str, new_stop_price: float, qty: int | None = None) -> bool:
+        """Modify an existing broker-resident stop order price (and, when ``qty`` is given, its size)."""
 
     @abstractmethod
     def cancel_order(self, order_id: str) -> bool:
@@ -325,31 +328,73 @@ class ExecutionAdapter(ABC):
         broker_pos_list = self.get_positions()
         fills = self.get_recent_fills(since=since)
 
-        broker_by_sym: dict[str, BrokerPosition] = {p.exec_symbol: p for p in broker_pos_list}
-        local_by_sym: dict[str, float] = {}
+        open_orders_cache: list[BrokerOpenOrder] | None = None
+
+        def _broker_open_orders() -> list[BrokerOpenOrder]:
+            nonlocal open_orders_cache
+            if open_orders_cache is None:
+                try:
+                    open_orders_cache = list(self.get_open_orders())
+                except Exception:  # noqa: BLE001 - an unreadable order feed must not mask a missing stop
+                    open_orders_cache = []
+            return open_orders_cache
+
+        local_rows: list[tuple[str, str, float]] = []
         for pos in local_positions.values():
             sym = getattr(pos, "exec_symbol", None) or str(pos.get("exec_symbol", ""))
             qty = float(getattr(pos, "qty", None) if hasattr(pos, "qty") else pos.get("qty", 0.0))
-            local_by_sym[sym] = local_by_sym.get(sym, 0.0) + qty
+            con = getattr(pos, "contract", None) if hasattr(pos, "contract") else pos.get("contract", "")
+            local_rows.append((sym, _pos_month(con), qty))
+        broker_rows = [(p.exec_symbol, _pos_month(p.contract), float(p.qty)) for p in broker_pos_list]
 
         mismatches: list[PositionMismatch] = []
         missing_stops: list[str] = []
-        all_syms = sorted(set(broker_by_sym) | set(local_by_sym))
-        for sym in all_syms:
-            l_qty = local_by_sym.get(sym, 0.0)
-            b_pos = broker_by_sym.get(sym)
-            b_qty = b_pos.qty if b_pos is not None else 0
-            if abs(l_qty - b_qty) > tol.qty_tol:
-                mismatches.append(
-                    PositionMismatch(
-                        exec_symbol=sym,
-                        local_qty=l_qty,
-                        broker_qty=b_qty,
-                        reason="qty_drift",
+        for sym in sorted({r[0] for r in local_rows} | {r[0] for r in broker_rows}):
+            l_rows = [r for r in local_rows if r[0] == sym]
+            b_rows = [r for r in broker_rows if r[0] == sym]
+            live_rows = [r for r in l_rows + b_rows if abs(r[2]) > tol.qty_tol]
+            month_aware = bool(live_rows) and all(r[1] for r in live_rows)
+            if month_aware:
+                months = sorted({r[1] for r in l_rows + b_rows if r[1]})
+                for mon in months:
+                    lq = sum(r[2] for r in l_rows if r[1] == mon)
+                    bq = sum(r[2] for r in b_rows if r[1] == mon)
+                    if abs(lq - bq) > tol.qty_tol:
+                        mismatches.append(
+                            PositionMismatch(
+                                exec_symbol=sym,
+                                local_qty=lq,
+                                broker_qty=int(round(bq)),
+                                reason=f"qty_drift[{mon}]",
+                            )
+                        )
+            else:
+                lq = sum(r[2] for r in l_rows)
+                bq = sum(r[2] for r in b_rows)
+                if abs(lq - bq) > tol.qty_tol:
+                    mismatches.append(
+                        PositionMismatch(exec_symbol=sym, local_qty=lq, broker_qty=int(round(bq)), reason="qty_drift")
                     )
-                )
-            if b_pos is not None and b_pos.qty != 0 and b_pos.stop_price is None:
-                missing_stops.append(sym)
+
+        working = ("NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL")
+        for b_pos in broker_pos_list:
+            if b_pos.qty == 0 or b_pos.stop_price is not None:
+                continue
+            exit_side = "SELL" if b_pos.qty > 0 else "BUY"
+            p_month = _pos_month(b_pos.contract)
+            covered = False
+            for o in _broker_open_orders():
+                if o.status not in working or o.exec_symbol != b_pos.exec_symbol or o.side != exit_side:
+                    continue
+                if o.order_type not in ("STOP", "STOP_LIMIT") and o.stop_price is None:
+                    continue
+                o_month = _pos_month(o.contract)
+                if p_month and o_month and p_month != o_month:
+                    continue
+                covered = True
+                break
+            if not covered:
+                missing_stops.append(b_pos.exec_symbol)
 
         known = known_fill_ids or set()
         untracked = [f for f in fills if f.fill_id not in known]
@@ -357,11 +402,7 @@ class ExecutionAdapter(ABC):
         orphan_orders: list[str] = []
         missing_orders: list[str] = []
         if local_open_order_ids is not None:
-            broker_open = {
-                o.order_id
-                for o in self.get_open_orders()
-                if o.status in ("NEW", "SUBMITTING", "PENDING", "WORKING", "PARTIAL")
-            }
+            broker_open = {o.order_id for o in _broker_open_orders() if o.status in working}
             protective = known_protective_order_ids or set()
             orphan_orders = sorted(broker_open - local_open_order_ids - protective)
             missing_orders = sorted(local_open_order_ids - broker_open)
@@ -494,6 +535,22 @@ def _contract_yyyymm(contract: str) -> str | None:
     _, mcode, yr_s = m.groups()
     yr = yr_s if len(yr_s) == 4 else f"20{yr_s}"
     return f"{yr}{_CME_MONTH_TO_NUM[mcode]}"
+
+
+def _pos_month(contract: Any) -> str:
+    """``YYYYMM`` delivery month of a futures contract code, or ``""`` when it cannot be parsed."""
+    return _contract_yyyymm(str(contract or "")) or ""
+
+
+def _order_type_from_raw(raw: Any) -> OrderType:
+    key = re.sub(r"[^A-Z]", "", str(raw or "").upper())
+    if key in ("STP", "STOP"):
+        return "STOP"
+    if key in ("STPLMT", "STOPLIMIT", "STPLIMIT"):
+        return "STOP_LIMIT"
+    if key in ("LMT", "LIMIT"):
+        return "LIMIT"
+    return "MARKET"
 
 
 def _default_transport(adapter_name: str) -> TransportFn:
@@ -805,6 +862,7 @@ class IBKRAdapter(ExecutionAdapter):
                     qty=int(round(_ibkr_num(row.get("qty", row.get("totalSize", 0))))),
                     filled_qty=int(round(_ibkr_num(row.get("filled_qty", row.get("filledQuantity", 0))))),
                     status=status,
+                    order_type=_order_type_from_raw(row.get("orderType", row.get("order_type"))),
                     price=_ibkr_num(row["price"]) if row.get("price") is not None else None,
                     stop_price=_ibkr_num(row["auxPrice"]) if row.get("auxPrice") is not None else None,
                     client_order_id=(
@@ -930,12 +988,11 @@ class IBKRAdapter(ExecutionAdapter):
             raw=res,
         )
 
-    def modify_stop(self, order_id: str, new_stop_price: float) -> bool:
-        res = self._transport(
-            "POST",
-            f"/iserver/account/{self.account_id}/order/{order_id}",
-            {"auxPrice": new_stop_price, "orderType": "STP"},
-        )
+    def modify_stop(self, order_id: str, new_stop_price: float, qty: int | None = None) -> bool:
+        payload: dict[str, Any] = {"auxPrice": new_stop_price, "orderType": "STP"}
+        if qty is not None:
+            payload["quantity"] = int(qty)
+        res = self._transport("POST", f"/iserver/account/{self.account_id}/order/{order_id}", payload)
         return bool(res.get("ok", True))
 
     def cancel_order(self, order_id: str) -> bool:
@@ -943,30 +1000,72 @@ class IBKRAdapter(ExecutionAdapter):
         return bool(res.get("ok", True))
 
     def execute_calendar_spread_roll(self, req: CalendarSpreadRollRequest) -> CalendarSpreadRollResult:
-        # Rolling a LONG position: SELL front, BUY next. Rolling a SHORT: BUY front, SELL next.
-        front_action = "SELL" if req.qty > 0 else "BUY"
-        back_action = "BUY" if req.qty > 0 else "SELL"
-        payload = {
-            "acctId": self.account_id,
-            "secType": "BAG",
-            "symbol": req.exec_symbol,
-            "quantity": abs(req.qty),
-            "orderType": "LMT" if req.limit_spread_price is not None else "MKT",
-            "price": req.limit_spread_price,
-            "legs": [
-                {"contract": req.from_contract, "action": front_action, "ratio": 1},
-                {"contract": req.to_contract, "action": back_action, "ratio": 1},
-            ],
-        }
-        res = self._transport("POST", f"/iserver/account/{self.account_id}/orders/spread", payload)
+        """Roll via two standard single-leg orders (Client Portal has no ``/orders/spread`` endpoint).
+
+        Leg 1 closes the front contract (reduce-only); leg 2 is only sent once leg 1 is not rejected/cancelled.
+        """
+        n = abs(int(req.qty))
+        close_side: OrderSide = "SELL" if req.qty > 0 else "BUY"
+        open_side: OrderSide = "BUY" if req.qty > 0 else "SELL"
+        leg1 = self.place_market_order(
+            root=req.root,
+            exec_symbol=req.exec_symbol,
+            contract=req.from_contract,
+            side=close_side,
+            qty=n,
+            client_order_id=f"ROLL-F-{req.exec_symbol}-{req.from_contract}",
+            reduce_only=True,
+        )
+        if leg1.status in ("REJECTED", "CANCELLED"):
+            return CalendarSpreadRollResult(
+                roll_order_id=str(leg1.parent_order_id),
+                from_contract=req.from_contract,
+                to_contract=req.to_contract,
+                qty=req.qty,
+                spread_fill_price=0.0,
+                status=leg1.status,
+                raw={"front": leg1.raw},
+            )
+        back_cid = f"ROLL-B-{req.exec_symbol}-{req.to_contract}"
+        if req.stop_price is not None and req.stop_price > 0:
+            leg2 = self.place_bracket_order(
+                BracketOrderRequest(
+                    root=req.root,
+                    exec_symbol=req.exec_symbol,
+                    contract=req.to_contract,
+                    side=open_side,
+                    qty=n,
+                    stop_price=float(req.stop_price),
+                    client_order_id=back_cid,
+                )
+            )
+        else:
+            leg2 = self.place_market_order(
+                root=req.root,
+                exec_symbol=req.exec_symbol,
+                contract=req.to_contract,
+                side=open_side,
+                qty=n,
+                client_order_id=back_cid,
+                reduce_only=False,
+            )
+        spread_px = (
+            leg2.avg_fill_price - leg1.avg_fill_price if leg1.avg_fill_price > 0 and leg2.avg_fill_price > 0 else 0.0
+        )
+        both_filled = leg1.filled_qty >= n and leg2.filled_qty >= n
+        status: OrderStatus = leg2.status if leg2.status != "WORKING" else ("FILLED" if both_filled else "WORKING")
+        if leg2.status == "FILLED" and not both_filled:
+            status = "PARTIAL"
         return CalendarSpreadRollResult(
-            roll_order_id=str(res["order_id"]),
+            roll_order_id=f"{leg1.parent_order_id}->{leg2.parent_order_id}",
             from_contract=req.from_contract,
             to_contract=req.to_contract,
             qty=req.qty,
-            spread_fill_price=float(res.get("spread_fill_price", 0.0)),
-            status=res.get("status", "FILLED"),
-            raw=res,
+            spread_fill_price=spread_px,
+            status=status,
+            raw={"front": leg1.raw, "back": leg2.raw},
+            stop_order_id=str(leg2.stop_order_id or ""),
+            back_order_id=str(leg2.parent_order_id or ""),
         )
 
 
@@ -1041,6 +1140,7 @@ class TradovateAdapter(ExecutionAdapter):
                     qty=int(r.get("orderQty", r.get("qty", 0))),
                     filled_qty=int(r.get("filledQty", r.get("filled_qty", 0))),
                     status=status,
+                    order_type=_order_type_from_raw(r.get("ordType", r.get("orderType"))),
                     price=float(r["price"]) if r.get("price") is not None else None,
                     stop_price=float(r["stopPrice"]) if r.get("stopPrice") is not None else None,
                     client_order_id=str(r["clOrdId"]) if r.get("clOrdId") else None,
@@ -1125,8 +1225,11 @@ class TradovateAdapter(ExecutionAdapter):
             raw=res,
         )
 
-    def modify_stop(self, order_id: str, new_stop_price: float) -> bool:
-        res = self._transport("POST", "/order/modifyorder", {"orderId": order_id, "stopPrice": new_stop_price})
+    def modify_stop(self, order_id: str, new_stop_price: float, qty: int | None = None) -> bool:
+        payload: dict[str, Any] = {"orderId": order_id, "stopPrice": new_stop_price}
+        if qty is not None:
+            payload["orderQty"] = int(qty)
+        res = self._transport("POST", "/order/modifyorder", payload)
         return bool(res.get("ok", True))
 
     def cancel_order(self, order_id: str) -> bool:
@@ -1224,6 +1327,7 @@ class RithmicAdapter(ExecutionAdapter):
                     qty=int(r.get("qty", 0)),
                     filled_qty=int(r.get("filled_qty", 0)),
                     status=status,
+                    order_type=_order_type_from_raw(r.get("order_type")),
                     price=float(r["price"]) if r.get("price") is not None else None,
                     stop_price=float(r["stop_price"]) if r.get("stop_price") is not None else None,
                     client_order_id=str(r["client_order_id"]) if r.get("client_order_id") else None,
@@ -1307,8 +1411,11 @@ class RithmicAdapter(ExecutionAdapter):
             raw=res,
         )
 
-    def modify_stop(self, order_id: str, new_stop_price: float) -> bool:
-        res = self._transport("POST", "/rprotocol/modify_order", {"order_id": order_id, "stop_price": new_stop_price})
+    def modify_stop(self, order_id: str, new_stop_price: float, qty: int | None = None) -> bool:
+        payload: dict[str, Any] = {"order_id": order_id, "stop_price": new_stop_price}
+        if qty is not None:
+            payload["qty"] = int(qty)
+        res = self._transport("POST", "/rprotocol/modify_order", payload)
         return bool(res.get("ok", True))
 
     def cancel_order(self, order_id: str) -> bool:
@@ -1422,7 +1529,7 @@ class PaperExecutionAdapter(ExecutionAdapter):
             avg_fill_price=req.limit_price or 0.0,
         )
 
-    def modify_stop(self, order_id: str, new_stop_price: float) -> bool:
+    def modify_stop(self, order_id: str, new_stop_price: float, qty: int | None = None) -> bool:
         return True
 
     def cancel_order(self, order_id: str) -> bool:

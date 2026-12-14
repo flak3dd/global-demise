@@ -45,7 +45,9 @@ from macrosentiment.data.sentiment_live import ScoredNewsItem
 
 # Minimum tactical regime multiplier for short-horizon shock-catalyst rules so whole-lot tiers
 # are not rounded down to 0 during PANIC (still strictly capped by stop_atr, gap_cap, and reserve).
-SHOCK_CATALYST_MIN_REGIME_MULT = 0.70
+# Research-only catalyst manifests floor the tactical regime multiplier here (never above PANIC's own 0.35 x ~1.4):
+# a production manifest keeps its declared regime_mult (0.70 used to silently DOUBLE PANIC exposure).
+SHOCK_CATALYST_MIN_REGIME_MULT = 0.50
 
 
 @dataclass
@@ -327,6 +329,7 @@ class DeclarativeShadowRuntime:
             if pos.root != bar.root:
                 continue
             px_close = bar.f2 if pos.contract == bar.second_contract else bar.close
+            px_open = bar.open + (bar.f2 - bar.close) if pos.contract == bar.second_contract else bar.open
             px_hi = bar.high + (bar.f2 - bar.close) if pos.contract == bar.second_contract else bar.high
             px_lo = bar.low + (bar.f2 - bar.close) if pos.contract == bar.second_contract else bar.low
             pos.mark_price = px_close
@@ -336,9 +339,9 @@ class DeclarativeShadowRuntime:
             if pos.cluster_id and pos.cluster_id in retracted_clusters:
                 to_close.append((key, px_close, "retraction"))
             elif pos.qty > 0 and px_lo <= pos.stop_price:
-                to_close.append((key, min(bar.open, pos.stop_price), "stop"))
+                to_close.append((key, min(px_open, pos.stop_price), "stop"))
             elif pos.qty < 0 and px_hi >= pos.stop_price:
-                to_close.append((key, max(bar.open, pos.stop_price), "stop"))
+                to_close.append((key, max(px_open, pos.stop_price), "stop"))
             elif (pos.qty > 0 and px_hi >= pos.target_price) or (pos.qty < 0 and px_lo <= pos.target_price):
                 to_close.append((key, pos.target_price, "target"))
             elif bar.ts >= pos.expires_at:
@@ -444,7 +447,9 @@ class DeclarativeShadowRuntime:
             base_mreg = self.compiled.manifest.fear_sizing.regime_mult.get(
                 ctx.regime.value, REGIME_MULTIPLIER[ctx.regime]
             )
-            eff_mreg = max(base_mreg, SHOCK_CATALYST_MIN_REGIME_MULT)
+            eff_mreg = (
+                max(base_mreg, SHOCK_CATALYST_MIN_REGIME_MULT) if self.compiled.manifest.research_only else base_mreg
+            )
 
             units = position_size(
                 equity=max(equity, 1.0),

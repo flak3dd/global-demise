@@ -15,6 +15,9 @@ class PanicKind(Enum):
     UNCLASSIFIED = "unclassified"
 
 
+H1_ELIGIBLE_KINDS = frozenset({PanicKind.DEMAND_COLLAPSE, PanicKind.MACRO_LIQUIDATION})
+
+
 @dataclass(frozen=True)
 class KindParams:
     curve_z: float = 2.0  # |z| of 5-session change in seasonally adjusted roll yield
@@ -57,7 +60,13 @@ class PanicKindTracker:
         cur = self.labels.get(episode_id, PanicKind.UNCLASSIFIED)
         if cur is PanicKind.UNCLASSIFIED:
             self.labels[episode_id] = kind
-        elif kind is not PanicKind.UNCLASSIFIED and kind is not cur:
+        elif (
+            kind is not PanicKind.UNCLASSIFIED
+            and kind is not cur
+            # DEMAND_COLLAPSE broadening into MACRO_LIQUIDATION (or back) keeps the episode H1-eligible; only a
+            # contradiction involving SUPPLY_SHOCK is a genuine conflict. The first label is kept either way.
+            and not (cur in H1_ELIGIBLE_KINDS and kind in H1_ELIGIBLE_KINDS)
+        ):
             self.conflicts.add(episode_id)
         return self.labels[episode_id]
 

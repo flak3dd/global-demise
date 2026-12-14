@@ -285,6 +285,15 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     guarded = [Depends(require_token), Depends(enforce_rate_limit)]
 
+    def _confine_data_path(raw: str, eng: Engine) -> Path:
+        """Resolve an operator-supplied output path and refuse anything outside the engine data directory."""
+        base_dir = Path(eng.settings.db_path).resolve().parent
+        cand = Path(raw)
+        resolved = (cand if cand.is_absolute() else base_dir / cand).resolve()
+        if not resolved.is_relative_to(base_dir):
+            raise HTTPException(status_code=400, detail="Output path must reside within the engine data directory")
+        return resolved
+
     @app.post("/api/burnin/start", dependencies=guarded)
     def burnin_start(req: BurnInStartRequest, eng: Engine = Depends(get_engine)) -> dict[str, object]:
         from macrosentiment.core.burnin import BurnInThresholds
@@ -348,7 +357,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
         key_raw = os.environ.get("MSA_BURNIN_SIGNING_KEY")
         key = key_raw.encode("utf-8") if key_raw else None
-        out_p = Path(req.out_path) if req.out_path else None
+        out_p = _confine_data_path(req.out_path, eng) if req.out_path else None
         try:
             return eng.burnin_final_report(signer=req.signer, signing_key=key, out_path=out_p)
         except EngineError as exc:
@@ -386,7 +395,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         dest: str | None = Query(default=None),
         eng: Engine = Depends(get_engine),
     ) -> dict[str, object]:
-        target = Path(dest) if dest else Path(eng.settings.db_path).with_suffix(".backup.sqlite3")
+        target = _confine_data_path(dest, eng) if dest else Path(eng.settings.db_path).with_suffix(".backup.sqlite3")
         return eng.store.backup_to(target)
 
     @app.post("/api/alerts/devices", dependencies=guarded)

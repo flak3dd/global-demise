@@ -234,6 +234,7 @@ def evaluate_rollback_triggers(
     risk_budget: Mapping[str, Any],
     min_canary_obs: int = 20,
     promote_psr_min: float = 0.80,
+    periods_per_year: int = A.PERIODS_PER_YEAR,
 ) -> TriggerEvaluation:
     """Pure, deterministic evaluation of all auto-rollback triggers and promotion readiness."""
     fired: list[dict[str, Any]] = []
@@ -286,8 +287,8 @@ def evaluate_rollback_triggers(
         k_rets = A.returns_from_equity(k_eq)
         diffs = [a - b for a, b in zip(c_rets, k_rets, strict=True)]
         paired_psr_val = A.paired_psr(diffs)
-        canary_sr = A.sharpe(c_rets)
-        champ_sr = A.sharpe(k_rets)
+        canary_sr = A.sharpe(c_rets, periods_per_year)
+        champ_sr = A.sharpe(k_rets, periods_per_year)
 
         if tbill_curve is not None and len(tbill_curve) >= n and tbill_curve[0] > 0:
             tb_tot = tbill_curve[n - 1] / tbill_curve[0] - 1.0
@@ -430,8 +431,10 @@ class Applier:
         return {r["canary_id"]: dict(r) for r in rows}
 
     def active_canary(self) -> dict[str, Any] | None:
+        # ``rollback_pending`` = the rollback decision was taken but the engine was unreachable: it stays "active"
+        # for bookkeeping so the rollback is retried (never silently forgotten while the sleeve still runs).
         for c in self.latest_canaries().values():
-            if c["state"] == "active":
+            if c["state"] in ("active", "rollback_pending"):
                 return c
         return None
 
@@ -690,6 +693,13 @@ class Applier:
 
     def _canary_curves(self, sleeve_id: str, since_ts: str) -> tuple[list[float], list[float], list[float] | None]:
         """Aligned equity marks for ``sleeve_id``, ``full_v32`` champion, and ``tbill_cash`` since canary start."""
+        c_eq, k_eq, tb_eq, _ts = self._canary_curves_with_ts(sleeve_id, since_ts)
+        return c_eq, k_eq, tb_eq
+
+    def _canary_curves_with_ts(
+        self, sleeve_id: str, since_ts: str
+    ) -> tuple[list[float], list[float], list[float] | None, list[str]]:
+        """Like :meth:`_canary_curves` but also returns the mark timestamps (for cadence-aware annualisation)."""
         rows = self.arch.query(
             "SELECT event_ts, book, equity FROM equity_marks "
             "WHERE available_ts >= ? AND book IN (?, 'full_v32', 'tbill_cash') ORDER BY event_ts, id",
@@ -702,7 +712,37 @@ class Applier:
         c_eq = [by_ts[t][sleeve_id] for t in ts]
         k_eq = [by_ts[t]["full_v32"] for t in ts]
         tb_eq = [by_ts[t]["tbill_cash"] for t in ts] if ts and all("tbill_cash" in by_ts[t] for t in ts) else None
-        return c_eq, k_eq, tb_eq
+        return c_eq, k_eq, tb_eq, ts
+
+    @staticmethod
+    def _annualisation(
+        c_eq: list[float],
+        k_eq: list[float],
+        tb_eq: list[float] | None,
+        ts: list[str],
+        min_obs: int,
+    ) -> tuple[list[float], list[float], list[float] | None, int]:
+        """Resample multi-day intraday marks to one mark per UTC date (252/yr); otherwise infer periods/year."""
+        if len(ts) < 2:
+            return c_eq, k_eq, tb_eq, A.PERIODS_PER_YEAR
+        parsed = [datetime.fromisoformat(t) for t in ts]
+        days = [p.date() for p in parsed]
+        if len(set(days)) >= max(min_obs, 5):
+            keep = [i for i in range(len(parsed)) if i == len(parsed) - 1 or days[i + 1] != days[i]]
+            return (
+                [c_eq[i] for i in keep],
+                [k_eq[i] for i in keep],
+                [tb_eq[i] for i in keep] if tb_eq is not None else None,
+                A.PERIODS_PER_YEAR,
+            )
+        gaps = sorted((b - a).total_seconds() for a, b in zip(parsed[:-1], parsed[1:], strict=True) if b > a)
+        if not gaps:
+            return c_eq, k_eq, tb_eq, A.PERIODS_PER_YEAR
+        dt_s = gaps[len(gaps) // 2]
+        if dt_s >= 43200.0:
+            return c_eq, k_eq, tb_eq, A.PERIODS_PER_YEAR
+        per_year = int(round(252.0 * 86400.0 / max(dt_s, 1.0)))
+        return c_eq, k_eq, tb_eq, max(A.PERIODS_PER_YEAR, min(A.PERIODS_PER_YEAR * 276, per_year))
 
     def monitor_active_canary(self) -> dict[str, Any]:
         """Evaluate auto-rollback triggers & promotion criteria for the currently active canary."""
@@ -721,19 +761,34 @@ class Applier:
         init_metrics = json.loads(cur["metrics_json"] or "{}")
         init_breaker = init_metrics.get("initial_breaker")
 
-        # Pull latest telemetry (breaker + data_fault)
-        tel = self.arch.query(
-            "SELECT breaker_state, state_json FROM telemetry WHERE engine_up=1 ORDER BY id DESC LIMIT 1"
-        )
+        # Retry a rollback that could not reach the engine on the previous tick (never deploy over it).
+        if cur["state"] == "rollback_pending":
+            rb = self._execute_rollback(
+                cur,
+                reason=str(cur.get("rollback_reason") or "retry_rollback"),
+                trigger="auto_rollback_retry",
+                details={"retry": True},
+                now=now,
+            )
+            if rb.get("rolled_back"):
+                return {"active": cur["canary_id"], "action": "rolled_back", "triggers": [], **rb}
+            return {"active": cur["canary_id"], "action": "rollback_pending", **rb}
+
+        # Pull latest telemetry (breaker + data_fault). An engine that is DOWN is a data fault by itself.
+        tel = self.arch.query("SELECT engine_up, breaker_state, state_json FROM telemetry ORDER BY id DESC LIMIT 1")
         brk_state = tel[0]["breaker_state"] if tel else None
         data_fault = False
         if tel:
-            try:
-                data_fault = bool((json.loads(tel[0]["state_json"]).get("engine") or {}).get("data_fault"))
-            except ValueError:
-                data_fault = False
+            if int(tel[0]["engine_up"] or 0) == 0:
+                data_fault = True
+            else:
+                try:
+                    data_fault = bool((json.loads(tel[0]["state_json"]).get("engine") or {}).get("data_fault"))
+                except (TypeError, ValueError):
+                    data_fault = False
 
-        c_eq, k_eq, tb_eq = self._canary_curves(sleeve_id, started_ts)
+        c_eq, k_eq, tb_eq, mark_ts = self._canary_curves_with_ts(sleeve_id, started_ts)
+        c_eq, k_eq, tb_eq, per_year = self._annualisation(c_eq, k_eq, tb_eq, mark_ts, self.s.canary_min_obs)
         ev = evaluate_rollback_triggers(
             canary_curve=c_eq,
             champion_curve=k_eq,
@@ -746,6 +801,7 @@ class Applier:
             risk_budget=risk_budget,
             min_canary_obs=self.s.canary_min_obs,
             promote_psr_min=self.s.canary_promote_psr,
+            periods_per_year=per_year,
         )
 
         if ev.should_rollback:
@@ -801,7 +857,7 @@ class Applier:
 
         prop = self.latest_proposals().get(cur["proposal_id"])
         if prop is not None:
-            self._append_proposal_status(prop, "rolled_back", now)
+            self._append_proposal_status(prop, "rolled_back" if engine_ok else "rollback_pending", now)
         self.arch.append(
             "canary_runs",
             {
@@ -810,7 +866,7 @@ class Applier:
                 "decision_id": cur["decision_id"],
                 "hyp_id": cur["hyp_id"],
                 "sleeve_id": cur["sleeve_id"],
-                "state": "rolled_back",
+                "state": "rolled_back" if engine_ok else "rollback_pending",
                 "api_call_json": canon(api_call),
                 "snapshot_before_json": canon(snap_before),
                 "snapshot_after_json": canon(snap_after),
@@ -842,7 +898,14 @@ class Applier:
             event_ts=now,
         )
         self.arch.audit("applier", "canary_rolled_back", {"canary_id": canary_id, "reason": reason, "ok": engine_ok})
-        return {"rolled_back": True, "canary_id": canary_id, "reason": reason, "engine_ok": engine_ok, "error": err_msg}
+        return {
+            "rolled_back": bool(engine_ok),
+            "rollback_pending": not engine_ok,
+            "canary_id": canary_id,
+            "reason": reason,
+            "engine_ok": engine_ok,
+            "error": err_msg,
+        }
 
     def _execute_promote(
         self,

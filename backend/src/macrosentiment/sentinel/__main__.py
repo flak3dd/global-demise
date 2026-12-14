@@ -286,7 +286,10 @@ def run_gate_check(settings: SentinelSettings, *, min_days: int | None = None, d
                     "direction, iv30_pct, regime, structural_stress FROM market_bars ORDER BY root, event_ts"
                 ).fetchall()
             ]
-            trials = int(con.execute("SELECT COUNT(*) FROM trials_registry").fetchone()[0] or 0)
+            trials = int(
+                con.execute("SELECT COUNT(*) FROM trials_registry WHERE category != 'quantile_remap'").fetchone()[0]
+                or 0
+            )
             tel = con.execute("SELECT state_json FROM telemetry WHERE engine_up=1 ORDER BY id DESC LIMIT 1").fetchone()
             eng_trials = int((json.loads(tel[0]).get("engine") or {}).get("trials_count") or 0) if tel else 0
         finally:

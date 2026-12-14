@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -389,8 +390,13 @@ class FuturesPaperBroker:
         limit_locked: bool = False,
         retracted_clusters: set[str] | None = None,
         conflicted_episodes: set[str] | None = None,
+        live_exit: Callable[[str, float, float], float] | None = None,
     ) -> tuple[list[FuturesFill], int]:
         """Mark open positions for ``root`` and trigger stops/targets/horizons/invalidations.
+
+        ``live_exit(key, signed_delta, ref_price) -> filled_lots`` routes SOFTWARE-triggered tactical exits (time
+        horizon, cluster retraction, panic-kind conflict) to the live broker first; the local position is only
+        closed when the broker fully filled the exit. Broker-resident stops / targets are never re-routed.
 
         Returns ``(fills, closed_trades_count_for_probation)``.
         """
@@ -466,6 +472,14 @@ class FuturesPaperBroker:
                         pos.stop_price = min(pos.stop_price, new_stop)
 
             if exit_reason is not None and raw_exit_px is not None:
+                if live_exit is not None and exit_reason in (
+                    "time_horizon_exit",
+                    "cluster_retracted",
+                    "panic_kind_conflict",
+                ):
+                    filled = live_exit(key, -pos.qty, raw_exit_px)
+                    if filled + 1e-9 < abs(pos.qty):
+                        continue  # broker did not confirm the exit: keep local == broker, retry next bar
                 fill = self._close_position(key, ts, raw_exit_px, regime, exit_reason)
                 if fill is not None:
                     out_fills.append(fill)
@@ -732,32 +746,22 @@ class FuturesPaperBroker:
         regime: Regime,
         frac: float = STRATEGY_PROFILES["balanced"].trim_frac,
         max_cum: float = STRATEGY_PROFILES["balanced"].trim_max_cum,
+        max_cut: float | None = None,
     ) -> tuple[FuturesFill | None, str]:
-        """§5.1: Cut ``frac`` of pre-trim direction-book position (truncated, ``max_cum`` cumulative cap)."""
+        """§5.1: Cut ``frac`` of pre-trim direction-book position (truncated, ``max_cum`` cumulative cap).
+
+        ``max_cut`` (live routing) caps the local cut at what the broker actually filled."""
         key = f"direction:{root}"
         pos = self.positions.get(key)
-        if pos is None or pos.qty == 0:
-            return None, "no_direction_position"
-        if pos.limit_locked:
-            return None, "limit_locked"
-
+        cut, status = self.compute_overlay_trim_cut(root=root, ref_price=ref_price, frac=frac, max_cum=max_cum)
+        if pos is None or cut <= 0:
+            return None, status
+        if max_cut is not None:
+            cut = min(cut, float(max_cut))
+            if cut <= 0:
+                return None, "below_min_trim"
         base_abs = max(abs(pos.pre_trim_qty), abs(pos.qty))
         pos.pre_trim_qty = base_abs if pos.qty > 0 else -base_abs
-        if self.lot_step:
-            step_units = floor_to_step(base_abs * frac, self.lot_step)
-            max_trim_units = floor_to_step(base_abs * max_cum, self.lot_step)
-            remaining_cap = max(0.0, round(max_trim_units - abs(pos.trimmed_qty), 9))
-            cut = floor_to_step(min(step_units, remaining_cap, abs(pos.qty)), self.lot_step)
-            spec = SPECS[root]
-            if cut > 0 and self.below_min_trade(spec, cut, ref_price, reducing=True):
-                return None, "below_min_trim"
-        else:
-            step_units = math.floor(base_abs * frac)
-            max_trim_units = math.floor(base_abs * max_cum)
-            remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
-            cut = min(step_units, remaining_cap, abs(pos.qty))
-        if cut <= 0:
-            return None, "below_min_trim" if step_units == 0 else "cum_trim_cap"
 
         sgn = 1 if pos.qty > 0 else -1
         new_qty = round(pos.qty - sgn * cut, 9) if self.lot_step else pos.qty - sgn * cut
@@ -778,6 +782,38 @@ class FuturesPaperBroker:
             tp.trimmed_qty = round(tp.trimmed_qty + sgn * cut, 9) if self.lot_step else tp.trimmed_qty + sgn * cut
         return fill, "filled"
 
+    def compute_overlay_trim_cut(
+        self,
+        *,
+        root: str,
+        ref_price: float,
+        frac: float = STRATEGY_PROFILES["balanced"].trim_frac,
+        max_cum: float = STRATEGY_PROFILES["balanced"].trim_max_cum,
+    ) -> tuple[float, str]:
+        """Pure preview of an overlay trim: ``(cut_units, status)`` (``cut_units == 0`` when no trim is possible)."""
+        pos = self.positions.get(f"direction:{root}")
+        if pos is None or pos.qty == 0:
+            return 0.0, "no_direction_position"
+        if pos.limit_locked:
+            return 0.0, "limit_locked"
+        base_abs = max(abs(pos.pre_trim_qty), abs(pos.qty))
+        if self.lot_step:
+            step_units = floor_to_step(base_abs * frac, self.lot_step)
+            max_trim_units = floor_to_step(base_abs * max_cum, self.lot_step)
+            remaining_cap = max(0.0, round(max_trim_units - abs(pos.trimmed_qty), 9))
+            cut = floor_to_step(min(step_units, remaining_cap, abs(pos.qty)), self.lot_step)
+            spec = SPECS[root]
+            if cut > 0 and self.below_min_trade(spec, cut, ref_price, reducing=True):
+                return 0.0, "below_min_trim"
+        else:
+            step_units = math.floor(base_abs * frac)
+            max_trim_units = math.floor(base_abs * max_cum)
+            remaining_cap = max(0, max_trim_units - abs(pos.trimmed_qty))
+            cut = min(step_units, remaining_cap, abs(pos.qty))
+        if cut <= 0:
+            return 0.0, "below_min_trim" if step_units == 0 else "cum_trim_cap"
+        return float(cut), "ok"
+
     def apply_pre_event_trim(
         self,
         *,
@@ -789,6 +825,7 @@ class FuturesPaperBroker:
         regime: Regime,
         keep_mult: float = 0.50,
         max_gap_loss_frac: float = 0.02,
+        max_reduce: float | None = None,
     ) -> tuple[FuturesFill | None, str]:
         """§8.3 Pre-event existing-position trim ahead of Tier-A releases (EIA/WASDE/OPEC/FOMC/NFP).
 
@@ -801,6 +838,47 @@ class FuturesPaperBroker:
              (using at least 2x daily limit for CBOT grains so positions cannot get trapped in limit locks).
         Always exempt from ``min_trade_notional`` and ``edge_cost`` gates.
         """
+        key = f"direction:{root}"
+        pos = self.positions.get(key)
+        target_qty, status = self.compute_pre_event_trim_target(
+            root=root,
+            ref_price=ref_price,
+            atr_1d=atr_1d,
+            keep_mult=keep_mult,
+            max_gap_loss_frac=max_gap_loss_frac,
+        )
+        if pos is None or target_qty is None:
+            return None, status
+        if max_reduce is not None and abs(pos.qty) - abs(target_qty) > float(max_reduce) + 1e-9:
+            # Live routing: the broker only filled ``max_reduce`` lots; never reduce the local book further.
+            sgn_p = 1.0 if pos.qty > 0 else -1.0
+            target_qty = self.quantize(sgn_p * (abs(pos.qty) - float(max_reduce)))
+        spec = SPECS[root]
+        eff_atr = max(atr_1d, max(abs(ref_price) * 0.015, spec.tick * 10))
+        safe_tag = event_label.lower().replace(" ", "_").replace("+", "plus")
+        fill, _ = self.rebalance_direction_book(
+            ts=ts,
+            root=root,
+            contract=pos.contract,
+            target_qty=target_qty,
+            ref_price=ref_price,
+            atr_1d=eff_atr,
+            regime=regime,
+            reason=f"pre_event_trim:{safe_tag}",
+            bypass_min_trade=True,
+        )
+        return fill, "filled" if fill is not None else "no_fill"
+
+    def compute_pre_event_trim_target(
+        self,
+        *,
+        root: str,
+        ref_price: float,
+        atr_1d: float,
+        keep_mult: float = 0.50,
+        max_gap_loss_frac: float = 0.02,
+    ) -> tuple[float | None, str]:
+        """Pure preview of the pre-event trim: ``(target_qty, "ok")`` or ``(None, reason)`` (no state mutation)."""
         key = f"direction:{root}"
         pos = self.positions.get(key)
         if pos is None or pos.qty == 0:
@@ -830,6 +908,15 @@ class FuturesPaperBroker:
             and cur_notional < 0.20 * eq
         ):
             return None, "already_within_pre_event_cap"
+        # Whole-lot analogue: a single non-grain contract whose stressed gap loss is well inside the gap budget is not
+        # flattened every week (floor(1 * keep_mult) == 0 used to round-trip every 1-lot ahead of each EIA release).
+        if (
+            not self.lot_step
+            and cur_abs <= 1.0
+            and spec.daily_limit is None
+            and cur_gap_loss <= 0.50 * max_gap_loss_frac * eq
+        ):
+            return None, "already_within_pre_event_cap"
 
         raw_gap_safe = (eq * max_gap_loss_frac) / gap_loss_per_lot if gap_loss_per_lot > 0 else cur_abs
         raw_keep = min(cur_abs * keep_clamped, raw_gap_safe)
@@ -850,19 +937,7 @@ class FuturesPaperBroker:
 
         sgn = 1.0 if pos.qty > 0 else -1.0
         target_qty = self.quantize(sgn * target_abs) if target_abs > 0 else (0.0 if self.lot_step else 0)
-        safe_tag = event_label.lower().replace(" ", "_").replace("+", "plus")
-        fill, _ = self.rebalance_direction_book(
-            ts=ts,
-            root=root,
-            contract=pos.contract,
-            target_qty=target_qty,
-            ref_price=ref_price,
-            atr_1d=eff_atr,
-            regime=regime,
-            reason=f"pre_event_trim:{safe_tag}",
-            bypass_min_trade=True,
-        )
-        return fill, "filled" if fill is not None else "no_fill"
+        return float(target_qty), "ok"
 
     # ---- Tactical Sleeve Execution (H1 2nd Contract / H3 Playbooks) ------------------------
 
@@ -942,14 +1017,22 @@ class FuturesPaperBroker:
         return fill
 
     def enforce_margin_call(
-        self, ts: datetime, prices: dict[str, float], regimes: dict[str, Regime]
+        self,
+        ts: datetime,
+        prices: dict[str, float],
+        regimes: dict[str, Regime],
+        live_exit: Callable[[str, float, float], float] | None = None,
     ) -> list[FuturesFill]:
         """§8 item 5: If excess margin < 0, force reduce_only cuts until margin is restored."""
         forced: list[FuturesFill] = []
         while self.positions and self.excess_margin(regimes) < 0.0:
+            # Limit-locked positions cannot trade: never "liquidate" them at a phantom price.
+            candidates = [k for k, p_ in self.positions.items() if not p_.limit_locked]
+            if not candidates:
+                break
             # Cut 1 contract from the position consuming the most margin
             worst_key = max(
-                self.positions,
+                candidates,
                 key=lambda k: (
                     abs(self.positions[k].qty)
                     * stressed_margin(
@@ -965,11 +1048,15 @@ class FuturesPaperBroker:
             px = prices.get(pos.root, pos.mark_price)
             reg = regimes.get(pos.root, Regime.PANIC)
             if abs(pos.qty) <= 1 or pos.sleeve == "tactical":
+                if live_exit is not None and live_exit(worst_key, -pos.qty, px) + 1e-9 < abs(pos.qty):
+                    break  # broker did not confirm the forced exit: never desync the local book
                 fill = self._close_position(worst_key, ts, px, reg, "margin_call_liquidation")
                 if fill:
                     forced.append(fill)
             else:
                 sgn = 1 if pos.qty > 0 else -1
+                if live_exit is not None and live_exit(worst_key, -float(sgn), px) < 1.0 - 1e-9:
+                    break
                 fill, _ = self.rebalance_direction_book(
                     ts=ts,
                     root=pos.root,
@@ -1011,10 +1098,17 @@ class FuturesPaperBroker:
         }
 
     def flatten_all(
-        self, ts: datetime, prices: dict[str, float], regimes: dict[str, Regime], reason: str
+        self,
+        ts: datetime,
+        prices: dict[str, float],
+        regimes: dict[str, Regime],
+        reason: str,
+        exclude_keys: Collection[str] = (),
     ) -> list[FuturesFill]:
         out: list[FuturesFill] = []
         for key in list(self.positions.keys()):
+            if key in exclude_keys:
+                continue
             pos = self.positions[key]
             px = prices.get(pos.root, pos.mark_price)
             reg = regimes.get(pos.root, Regime.PANIC)

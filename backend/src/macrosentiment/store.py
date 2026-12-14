@@ -331,7 +331,9 @@ class Store:
         return int(cur.lastrowid or 0)
 
     def count_trials(self) -> int:
-        row = self._db.execute("SELECT COUNT(*) FROM trials_registry").fetchone()
+        """Research-expenditure counter (feeds Sentinel's trials_M). Engine-restart regime calibrations
+        (``category='quantile_remap'``) are infrastructure logs, not strategy trials, and are excluded."""
+        row = self._db.execute("SELECT COUNT(*) FROM trials_registry WHERE category != 'quantile_remap'").fetchone()
         return int(row[0]) if row else 0
 
     def add_equity(self, ts: str, equity: float, ledgers: dict[str, float] | None = None) -> None:

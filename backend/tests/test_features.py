@@ -129,14 +129,15 @@ def test_skew_sign_flips_between_crude_and_copper():
     cl_eng = CommodityFeatureEngine(SPECS["CL"])  # s_c = +1
     hg_eng = CommodityFeatureEngine(SPECS["HG"])  # s_c = -1
     t0 = datetime(2025, 1, 2, 19, 30, tzinfo=UTC)
-    for d in range(40):
+    # OLS needs 30 prior pairs before it emits residuals, and the residual z-scorer 30 more: warm up 70 sessions.
+    for d in range(70):
         rr = -1.0 + 0.05 * (d % 7)
         cl_eng.update(_make_bar("CL", ts=t0 + timedelta(days=d), rr25=rr))
         hg_eng.update(_make_bar("HG", ts=t0 + timedelta(days=d), rr25=rr))
 
     # Positive call skew spike (+4.0): bullish fear for CL (+), relief for HG (-)
-    f_cl = cl_eng.update(_make_bar("CL", ts=t0 + timedelta(days=45), rr25=4.0))
-    f_hg = hg_eng.update(_make_bar("HG", ts=t0 + timedelta(days=45), rr25=4.0))
+    f_cl = cl_eng.update(_make_bar("CL", ts=t0 + timedelta(days=75), rr25=4.0))
+    f_hg = hg_eng.update(_make_bar("HG", ts=t0 + timedelta(days=75), rr25=4.0))
     assert f_cl.signed_rr25_z > 0.0
     assert f_hg.signed_rr25_z < 0.0
 

@@ -107,6 +107,7 @@ class KillSwitchLatencyReport:
     positions_flattened: int
     broker_errors: list[str]
     impaired_connectivity: bool
+    failed_symbols: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -203,11 +204,13 @@ class OrderRouter:
                     out.add(o.target_order_id)
         return out
 
-    def cancel_protective_stops_for_symbol(self, exec_symbol: str) -> int:
-        """Cancel any tracked child stop/target orders when a symbol is flattened to 0."""
+    def cancel_protective_stops_for_symbol(self, exec_symbol: str, sleeve: str | None = None) -> int:
+        """Cancel any tracked child stop/target orders when a symbol (optionally one sleeve) is flattened to 0."""
         cancelled = 0
         for o in self.orders.values():
             if o.exec_symbol != exec_symbol or o.status not in ("WORKING", "PARTIAL", "FILLED"):
+                continue
+            if sleeve is not None and o.sleeve != sleeve:
                 continue
             for child_id, attr in ((o.stop_order_id, "stop_order_id"), (o.target_order_id, "target_order_id")):
                 if child_id:
@@ -423,26 +426,33 @@ class OrderRouter:
         if not self._global_limiter.allow("global", now_mono=now_mono) or not self._root_limiter.allow(
             root, now_mono=now_mono
         ):
-            self.runaway_blocks += 1
-            rec = OrderRecord(
-                client_order_id=client_order_id,
-                root=root,
-                exec_symbol=exec_symbol,
-                contract=contract,
-                sleeve=sleeve,
-                hypothesis=hypothesis,
-                side=side,
-                qty=qty,
-                stop_price=0.0,
-                created_ts=now_iso,
-                updated_ts=now_iso,
-                status="REJECTED",
-                reject_reason="runaway_order_rate_limit",
-                data={"reduce_only": reduce_only},
+            if not reduce_only:
+                self.runaway_blocks += 1
+                rec = OrderRecord(
+                    client_order_id=client_order_id,
+                    root=root,
+                    exec_symbol=exec_symbol,
+                    contract=contract,
+                    sleeve=sleeve,
+                    hypothesis=hypothesis,
+                    side=side,
+                    qty=qty,
+                    stop_price=0.0,
+                    created_ts=now_iso,
+                    updated_ts=now_iso,
+                    status="REJECTED",
+                    reject_reason="runaway_order_rate_limit",
+                    data={"reduce_only": reduce_only},
+                )
+                self.orders[client_order_id] = rec
+                self._persist(rec, audit_kind="order_reject")
+                return rec, None, 0.0
+            # Risk-reducing exits (stops, flattens, margin calls, trims) are never blocked by the runaway guard.
+            self.store.append_audit(
+                ts=now_iso,
+                kind="reduce_only_rate_limit_override",
+                payload={"client_order_id": client_order_id, "root": root, "qty": qty},
             )
-            self.orders[client_order_id] = rec
-            self._persist(rec, audit_kind="order_reject")
-            return rec, None, 0.0
 
         rec = OrderRecord(
             client_order_id=client_order_id,
@@ -506,6 +516,138 @@ class OrderRouter:
             self._persist(rec, audit_kind="order_ack")
         return rec, res, lat_ms
 
+    def register_protective_stop(
+        self,
+        *,
+        client_order_id: str,
+        root: str,
+        exec_symbol: str,
+        contract: str,
+        sleeve: str,
+        side: OrderSide,
+        qty: int,
+        stop_price: float,
+        stop_order_id: str,
+        broker_order_id: str = "",
+    ) -> OrderRecord:
+        """Track a broker-resident stop created outside ``submit_bracket`` (e.g. attached during a contract roll)."""
+        now_iso = datetime.now(UTC).isoformat()
+        rec = OrderRecord(
+            client_order_id=client_order_id,
+            root=root,
+            exec_symbol=exec_symbol,
+            contract=contract,
+            sleeve=sleeve,
+            hypothesis="ROLL_STOP",
+            side=side,
+            qty=qty,
+            stop_price=stop_price,
+            created_ts=now_iso,
+            updated_ts=now_iso,
+            status="FILLED",
+            broker_order_id=broker_order_id,
+            stop_order_id=stop_order_id,
+            filled_qty=qty,
+        )
+        self.orders[client_order_id] = rec
+        self._persist(rec, audit_kind="stop_registered")
+        return rec
+
+    def _tracked_stop_orders(self, exec_symbol: str, sleeve: str | None = None) -> list[OrderRecord]:
+        return [
+            o
+            for o in self.orders.values()
+            if o.exec_symbol == exec_symbol
+            and o.stop_order_id
+            and o.status in ("WORKING", "PARTIAL", "FILLED")
+            and (sleeve is None or o.sleeve == sleeve)
+        ]
+
+    def resize_protective_stop(
+        self, exec_symbol: str, new_qty: int, new_stop_price: float, sleeve: str | None = None
+    ) -> bool:
+        """Resize and/or re-peg the broker-resident stop for ``exec_symbol``; transport errors are audit-logged."""
+        ok_any = False
+        for o in self._tracked_stop_orders(exec_symbol, sleeve):
+            if abs(o.stop_price - float(new_stop_price)) <= 1e-9 and int(o.data.get("stop_qty", o.qty)) == int(new_qty):
+                ok_any = True  # already working at the requested size and price
+                continue
+            try:
+                ok = bool(self.adapter.modify_stop(o.stop_order_id, float(new_stop_price), qty=int(new_qty)))
+            except Exception as exc:  # noqa: BLE001 - never let a stop-modify fault break the exit path
+                self.store.append_audit(
+                    ts=datetime.now(UTC).isoformat(),
+                    kind="stop_modify_error",
+                    payload={
+                        "exec_symbol": exec_symbol,
+                        "stop_order_id": o.stop_order_id,
+                        "error": f"{type(exc).__name__}:{exc}",
+                    },
+                )
+                self.store.commit()
+                continue
+            if ok:
+                o.stop_price = float(new_stop_price)
+                o.data["stop_qty"] = int(new_qty)
+                self._persist(o, audit_kind="stop_modify")
+                ok_any = True
+        return ok_any
+
+    def repeg_protective_stop(self, exec_symbol: str, new_stop_price: float, sleeve: str | None = None) -> bool:
+        """Move the working stop to ``new_stop_price`` when it differs from the tracked one (no resize)."""
+        ok_any = False
+        for o in self._tracked_stop_orders(exec_symbol, sleeve):
+            if abs(o.stop_price - float(new_stop_price)) <= 1e-9:
+                continue
+            try:
+                ok = bool(self.adapter.modify_stop(o.stop_order_id, float(new_stop_price)))
+            except Exception as exc:  # noqa: BLE001
+                self.store.append_audit(
+                    ts=datetime.now(UTC).isoformat(),
+                    kind="stop_modify_error",
+                    payload={
+                        "exec_symbol": exec_symbol,
+                        "stop_order_id": o.stop_order_id,
+                        "error": f"{type(exc).__name__}:{exc}",
+                    },
+                )
+                self.store.commit()
+                continue
+            if ok:
+                o.stop_price = float(new_stop_price)
+                self._persist(o, audit_kind="stop_repeg")
+                ok_any = True
+        return ok_any
+
+    def sync_working_orders(self) -> list[OrderRecord]:
+        """Advance WORKING / PARTIAL parent orders using the broker's open-order and fill feeds."""
+        updated: list[OrderRecord] = []
+        working = [o for o in self.orders.values() if o.status in ("WORKING", "PARTIAL") and o.broker_order_id]
+        if not working:
+            return updated
+        open_by_oid = {o.order_id: o for o in self.adapter.get_open_orders()}
+        fills_by_oid: dict[str, list[BrokerFill]] = {}
+        for fl in self.adapter.get_recent_fills():
+            fills_by_oid.setdefault(fl.order_id, []).append(fl)
+        for rec in working:
+            fl_list = fills_by_oid.get(rec.broker_order_id, [])
+            tot = sum(f.qty for f in fl_list)
+            if tot > 0:
+                rec.filled_qty = min(rec.qty, max(rec.filled_qty, tot))
+                rec.avg_fill_price = sum(f.qty * f.price for f in fl_list) / max(1, tot)
+            bo = open_by_oid.get(rec.broker_order_id)
+            if rec.filled_qty >= rec.qty:
+                new_status: OrderStatus = "FILLED"
+            elif bo is None:
+                new_status = "CANCELLED"  # gone from the broker book without a full fill: remainder is dead
+            else:
+                new_status = "PARTIAL" if rec.filled_qty > 0 else bo.status
+            if new_status != rec.status or tot > 0:
+                rec.status = new_status
+                self._persist(rec, audit_kind="order_sync")
+                updated.append(rec)
+        return updated
+
     def cancel_order(self, client_order_id: str) -> bool:
         rec = self.orders.get(client_order_id)
         if rec is None or not rec.broker_order_id:
@@ -552,6 +694,7 @@ class OrderRouter:
         local_margin_used: float,
         local_cash: float,
         local_fees: float,
+        since: datetime | None = None,
     ) -> ReconciliationReport:
         """Reconnect broker session, resolve any UNKNOWN/WORKING/PARTIAL orders, and run reconciliation."""
         self.adapter.connect()
@@ -564,6 +707,7 @@ class OrderRouter:
         for fl in fills:
             fills_by_oid.setdefault(fl.order_id, []).append(fl)
 
+        claimed_fill_ids: set[str] = set()
         for rec in self.orders.values():
             if rec.status not in ACTIVE_ORDER_STATUSES:
                 continue
@@ -574,7 +718,21 @@ class OrderRouter:
                 rec.status = "PARTIAL" if 0 < rec.filled_qty < rec.qty else bo.status
                 self._persist(rec, audit_kind="order_recovered")
             else:
-                matched_fills = fills_by_oid.get(rec.broker_order_id, [])
+                matched_fills = fills_by_oid.get(rec.broker_order_id, []) if rec.broker_order_id else []
+                if not matched_fills and not rec.broker_order_id:
+                    # Stranded SUBMITTING/UNKNOWN order (ack never arrived): match unbooked fills by symbol/side/qty
+                    # at/after the order's creation time, claiming each fill at most once.
+                    for fl in fills:
+                        if fl.fill_id in self.known_fill_ids or fl.fill_id in claimed_fill_ids:
+                            continue
+                        if fl.exec_symbol != rec.exec_symbol or fl.side != rec.side:
+                            continue
+                        if fl.timestamp.isoformat() < rec.created_ts:
+                            continue
+                        if sum(f.qty for f in matched_fills) + fl.qty > rec.qty:
+                            continue
+                        matched_fills.append(fl)
+                        claimed_fill_ids.add(fl.fill_id)
                 if matched_fills:
                     tot_q = sum(f.qty for f in matched_fills)
                     vwap = sum(f.qty * f.price for f in matched_fills) / max(1, tot_q)
@@ -594,6 +752,7 @@ class OrderRouter:
             local_margin_used=local_margin_used,
             local_cash=local_cash,
             local_fees=local_fees,
+            since=since,
         )
 
     def reconcile_now(
@@ -604,6 +763,7 @@ class OrderRouter:
         local_margin_used: float,
         local_cash: float,
         local_fees: float,
+        since: datetime | None = None,
     ) -> ReconciliationReport:
         """Run independent position, open-order, fill, cash, margin, fee & drop-copy reconciliation."""
         dc_rows = self.store.list_drop_copy_fills(limit=2000)
@@ -632,6 +792,7 @@ class OrderRouter:
             known_protective_order_ids=self.active_protective_order_ids(local_positions),
             drop_copy_fills=dc_fills if dc_fills else None,
             tolerances=self.tolerances,
+            since=since,
         )
         self.last_reconciliation = report
         self.last_reconcile_mono = time.monotonic()
@@ -655,6 +816,7 @@ class OrderRouter:
         errors: list[str] = []
         cancelled = 0
         flattened = 0
+        failed_symbols: list[str] = []
 
         # Phase 1: Cancel all working orders (bounded retries under impaired connectivity)
         for attempt in range(max_retries + 1):
@@ -688,6 +850,7 @@ class OrderRouter:
 
             for root_or_sym, exec_sym, contract, qty in positions_to_close:
                 close_side: OrderSide = "SELL" if qty > 0 else "BUY"
+                sym_done = False
                 for attempt in range(max_retries + 1):
                     try:
                         self.adapter.place_market_order(
@@ -700,11 +863,14 @@ class OrderRouter:
                             reduce_only=True,
                         )
                         flattened += 1
+                        sym_done = True
                         break
                     except Exception as exc:
                         errors.append(f"flatten_{exec_sym}_attempt_{attempt + 1}:{type(exc).__name__}:{exc}")
                         if attempt < max_retries:
                             time.sleep(0.01 * (2**attempt))
+                if not sym_done and exec_sym not in failed_symbols:
+                    failed_symbols.append(exec_sym)
 
         t_done = time.monotonic()
         rep = KillSwitchLatencyReport(
@@ -716,6 +882,7 @@ class OrderRouter:
             positions_flattened=flattened,
             broker_errors=errors,
             impaired_connectivity=bool(errors),
+            failed_symbols=failed_symbols,
         )
         self.last_kill_report = rep
         self.store.append_audit(ts=detected_iso, kind="kill_switch", payload=rep.as_dict())

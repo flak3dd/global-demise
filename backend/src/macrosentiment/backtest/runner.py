@@ -36,7 +36,7 @@ from macrosentiment.config import (
     max_gross_leverage,
 )
 from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
-from macrosentiment.core.features import CommodityBar
+from macrosentiment.core.features import CommodityBar, CommodityFeatureEngine, CommodityFeatureParams
 from macrosentiment.core.oos_gate import OOSGateReport, evaluate_oos_gate
 from macrosentiment.core.regime import (
     CalibrationGuard,
@@ -445,6 +445,10 @@ def _run_window(
             store = Store(settings.db_path)
             eng = Engine(settings, store, hub=Hub(), compiled_strategy=cfg.compiled_strategy)
             eng.broker.roll_cost_mult = max(0.0, float(cfg.roll_cost_mult))
+            # Stitched history is ONE settlement bar per session: use the daily-mode feature engine so the intraday
+            # constants (12 x 5m return window, 3-bar velocity x4, 4,680-bar composite window) are not misapplied.
+            for _r, _sl in eng.slots.items():
+                _sl.features = CommodityFeatureEngine(SPECS[_r], CommodityFeatureParams(bars_per_day=1))
             eng._world_step = lambda: None  # type: ignore[method-assign]
             eng._sentiment_report = lambda slot: (  # type: ignore[method-assign]
                 None
@@ -586,6 +590,7 @@ def _run_window(
                 neg_roots_today = [r for r, bl in day_slice.items() if bl[0].close <= 0.0]
                 negative_bars_processed += len(neg_roots_today)
                 day_news = []
+                day_impulse: dict[str, float] = {}
                 if news_idx < len(archived_news):
                     min_bar_ts = min(b.ts for bl in day_slice.values() for b in bl)
                     panama_px = {
@@ -596,7 +601,7 @@ def _run_window(
                     while news_idx < len(archived_news) and archived_news[news_idx].available_ts <= min_bar_ts:
                         it = archived_news[news_idx]
                         news_idx += 1
-                        s_item, _ = eng.news_tracker.ingest(
+                        s_item, imp_map = eng.news_tracker.ingest(
                             headline=it.headline,
                             source=it.source,
                             tier1=it.tier1,
@@ -607,6 +612,14 @@ def _run_window(
                         )
                         if s_item is not None and s_item.commodities:
                             day_news.append(s_item)
+                            for _r, _v in imp_map.items():
+                                day_impulse[_r] = day_impulse.get(_r, 0.0) + _v
+                if day_impulse:
+                    # Archived headlines feed the fast-fear news channel exactly as live wires do (PIT-gated above).
+                    day_slice = {
+                        r: [replace(b, news_impulse=b.news_impulse + day_impulse.get(r, 0.0)) for b in bl]
+                        for r, bl in day_slice.items()
+                    }
                 eng.step_bars(day_slice, new_news=day_news, broadcast=False, commit=False)
 
                 for nr in neg_roots_today:

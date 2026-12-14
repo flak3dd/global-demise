@@ -376,6 +376,7 @@ def walk_forward_psr_dsr(
     min_folds_passed: int = 3,
     max_marginal_dd: float | None = None,
     use_diffs_for_dsr: bool = False,
+    periods: int = PERIODS_PER_YEAR,
 ) -> WalkForwardReport:
     """Purged walk-forward out-of-sample PSR + DSR evaluation across ``n_folds`` contiguous folds.
 
@@ -434,8 +435,8 @@ def walk_forward_psr_dsr(
                 end_key=str(keys[hi - 1]) if keys is not None and hi - 1 < len(keys) else None,
                 paired_mean=m_df,
                 paired_psr=p_psr,
-                challenger_sharpe=sharpe(seg_ch),
-                champion_sharpe=sharpe(seg_cp),
+                challenger_sharpe=sharpe(seg_ch, periods),
+                champion_sharpe=sharpe(seg_cp, periods),
                 challenger_excess=sum(seg_ch),
                 champion_excess=sum(seg_cp),
                 challenger_max_dd=ch_mdd,

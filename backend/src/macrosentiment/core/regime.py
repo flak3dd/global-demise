@@ -247,17 +247,32 @@ class RegimeMachine:
             "active_in_state_min": self._active_in_state_min,
             "last_ts": self._last_ts.isoformat() if self._last_ts else None,
             "params": asdict(self.p),
+            "pending": {
+                "target": self._pending_target.value if self._pending_target is not None else None,
+                "rule": self._pending_rule,
+                "dwell": self._pending_dwell,
+                "elapsed_min": self._pending_elapsed_min,
+                "missed_bars": self._missed_bars,
+            },
         }
 
     @classmethod
     def from_snapshot(cls, params: RegimeParams | None, snap: dict[str, Any]) -> RegimeMachine:
         saved_params = RegimeParams(**snap["params"]) if "params" in snap else (params or RegimeParams())
-        return cls(
+        m = cls(
             params or saved_params,
             start=datetime.fromisoformat(snap["last_ts"]),
             initial_state=Regime(snap["state"]),
             initial_active_min=float(snap["active_in_state_min"]),
         )
+        pend = snap.get("pending") or {}
+        if pend.get("target"):
+            m._pending_target = Regime(pend["target"])
+            m._pending_rule = str(pend.get("rule", ""))
+            m._pending_dwell = int(pend.get("dwell", 0))
+            m._pending_elapsed_min = float(pend.get("elapsed_min", 0.0))
+            m._missed_bars = int(pend.get("missed_bars", 0))
+        return m
 
     # ---- core logic --------------------------------------------------------------------
     def _clear_pending(self) -> None:
@@ -268,14 +283,10 @@ class RegimeMachine:
         self._missed_bars = 0
 
     def _shock(self, f_raw: float, f_vel: float) -> bool:
+        """PANIC entry: unsmoothed F beyond ``panic_enter`` regardless of velocity sign (a slow IV blowout or an
+        overnight gap crisis has f_vel <= 0 yet is still a panic), or a fast-shock velocity breach."""
         p = self.p
-        return (f_raw >= p.panic_enter and f_vel > 0.0) or (f_raw >= p.panic_enter_fast and f_vel >= p.panic_vel_fast)
-
-    def _shock(self, f_raw: float, f_vel: float) -> bool:
-        p = self.p
-        return (f_raw >= p.panic_enter and f_vel > 0.0) or (
-            f_raw >= p.panic_enter_fast and f_vel >= p.panic_vel_fast
-        )
+        return f_raw >= p.panic_enter or (f_raw >= p.panic_enter_fast and f_vel >= p.panic_vel_fast)
 
     def _propose(
         self,
@@ -318,7 +329,8 @@ class RegimeMachine:
             prev = self.state
             self.state = Regime.PANIC
             self._active_in_state_min = 0.0
-            self._last_ts = max(now, self._last_ts) if self._last_ts else now
+            # ``_last_ts`` is owned by update(): an event stamped ahead of the next completed bar must not push the
+            # clock past it (that raised "Timestamps must be monotonic." under legacy event-shock mode).
             self._clear_pending()
             return self.state, Transition(now, prev, Regime.PANIC, "panic_event_override", f_unsmoothed, f_vel, 0.0)
         return self.state, None

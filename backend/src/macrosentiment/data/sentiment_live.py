@@ -209,16 +209,38 @@ def fetch_cboe_vol_history(index_name: str, timeout: float = HTTP_TIMEOUT_S) -> 
     return out
 
 
-def fetch_cboe_live_index(index_name: str, timeout: float = HTTP_TIMEOUT_S) -> float | None:
-    """Fetch live/delayed Cboe index quote (`_OVX.json` or `_GVZ.json`)."""
+def _parse_cboe_ts(raw: Any, now: datetime) -> datetime:
+    """Upstream Cboe quote time (naive US/Eastern ``YYYY-MM-DD HH:MM:SS``) -> UTC; falls back to ``now`` when the
+    payload carries no usable timestamp. Never later than ``now`` (a future stamp would defeat the staleness gate)."""
+    if isinstance(raw, str) and raw.strip():
+        txt = raw.strip().replace("T", " ")[:19]
+        try:
+            ts = datetime.strptime(txt, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ET).astimezone(UTC)
+            return min(ts, now)
+        except ValueError:
+            pass
+    return now
+
+
+def fetch_cboe_live_index_quote(
+    index_name: str, timeout: float = HTTP_TIMEOUT_S, now_utc: datetime | None = None
+) -> tuple[float | None, datetime]:
+    """Live/delayed Cboe index quote plus the upstream quote timestamp (``now`` if absent)."""
+    now = now_utc or datetime.now(UTC)
     url = f"https://cdn.cboe.com/api/global/delayed_quotes/quotes/_{index_name}.json"
     payload = json.loads(http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace"))
-    val = (payload.get("data") or {}).get("current_price")
+    data = payload.get("data") or {}
+    ts = _parse_cboe_ts(payload.get("timestamp") or data.get("last_trade_time"), now)
     try:
-        f = float(val)
-        return f if math.isfinite(f) and f > 0.0 else None
+        f = float(data.get("current_price"))
+        return (f if math.isfinite(f) and f > 0.0 else None), ts
     except (TypeError, ValueError):
-        return None
+        return None, ts
+
+
+def fetch_cboe_live_index(index_name: str, timeout: float = HTTP_TIMEOUT_S) -> float | None:
+    """Fetch live/delayed Cboe index quote (`_OVX.json` or `_GVZ.json`)."""
+    return fetch_cboe_live_index_quote(index_name, timeout=timeout)[0]
 
 
 def _median(vals: list[float]) -> float | None:
@@ -301,7 +323,7 @@ def fetch_cboe_option_surface(
         rr25=round(rr25, 3) if rr25 is not None else None,
         opt_flow_imbalance=round(flow_imb, 4) if flow_imb is not None else None,
         options_count=len(opts),
-        as_of=now,
+        as_of=_parse_cboe_ts(payload.get("timestamp") or data.get("last_trade_time"), now),
     )
 
 
@@ -494,7 +516,9 @@ _GEO_RELIEF_RE = re.compile(
 )
 _GEO_RELIEF_NEGATOR_RE = re.compile(
     r"\b(collaps\w*|violat\w*|breaks?\s+down|broke\s+down|stall\w*|fails?|failed|rejects?|rejected|"
-    r"ends?|ended|suspend\w*|abandon\w*|no|not|never|unlikely|doubts?|fad(?:e|es|ing))\b",
+    r"(?:cease-?fire|truce|talks?|deal|agreement)\s+(?:ends?|ended)|"
+    r"suspend\w*|abandon\w*|no\s+(?:cease-?fire|truce|deal|peace|talks?|agreement)|"
+    r"never|unlikely|doubts?|fad(?:e|es|ing))\b",
     re.IGNORECASE,
 )
 _GEO_ESCALATION_FEAR = 0.80  # illustrative
@@ -637,7 +661,7 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
         }
 
     low = clean.lower()
-    matched = [root for root, kws in _COMMODITY_KEYWORDS.items() if any(kw in low for kw in kws)]
+    matched = [root for root, kws in _COMMODITY_KEYWORDS.items() if any(_kw_re(kw).search(low) for kw in kws)]
     # Explicit relevance uses WORD-BOUNDARY keyword matches (substring matching hits 'spr' in 'widespread'/'Sprint',
     # 'oil' in 'turmoil'); the legacy substring list still drives commodities/fear so F is unchanged here.
     explicit: set[str] = {
@@ -702,7 +726,11 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
     elif any(w in low for w in ("drought", "freeze", "frost", "heatwave", "flood", "crop", "wasde")):
         channel = "WEATHER_CROP"
         matched = matched or ["ZC", "ZS", "ZW"]
-        dir_sign = -1 if any(w in low for w in ("bumper", "record harvest", "rain")) else 1
+        dir_sign = (
+            -1
+            if re.search(r"\b(bumper|record\s+harvest|beneficial\s+rains?|heavy\s+rains?|rains?|rainfall)\b", low)
+            else 1
+        )
         fear_val = 0.70 if dir_sign > 0 else 0.35
     elif any(w in low for w in ("inventory", "stockpile", "eia", "storage draw", "storage build", "cushing")):
         channel = "INVENTORY_SURPRISE"
@@ -723,7 +751,7 @@ def classify_commodity_item(headline: str, source: str, tier1: bool) -> dict[str
         channel = "INFLATION_HAWKISH"
         matched = matched or ["GC", "SI"]
         dir_sign, fear_val = -1, 0.55
-    elif any(w in low for w in ("dovish", "rate cut", "emergency cut", "qe", "fed pivot")):
+    elif any(w in low for w in ("dovish", "rate cut", "emergency cut", "fed pivot")) or re.search(r"\bqe\b", low):
         channel = "DEFLATION_DOVISH"
         matched = matched or ["GC", "SI"]
         dir_sign, fear_val = 1, 0.60
@@ -776,6 +804,8 @@ class _LiveCluster:
     shock_low: float = 0.0
     relevant: set[str] = field(default_factory=set)
     tier1: bool = False
+    shock_high_by_root: dict[str, float] = field(default_factory=dict)
+    shock_low_by_root: dict[str, float] = field(default_factory=dict)
 
 
 class NarrativeClusterTracker:
@@ -803,7 +833,9 @@ class NarrativeClusterTracker:
         """Ingest one wire item; returns ``(scored_item_or_None_if_dup, per_root_impulse)``."""
         scored = classify_commodity_item(headline, source, tier1)
         clean = scored["clean"]
-        item_id = hashlib.sha1(f"{source}:{clean[:120]}".encode()).hexdigest()[:16]
+        # Publication date is part of the identity so recurring headlines (weekly EIA / USDA releases) are not
+        # suppressed forever after their first appearance.
+        item_id = hashlib.sha1(f"{source}:{publish_ts.date().isoformat()}:{clean[:120]}".encode()).hexdigest()[:16]
         if item_id in self._seen_ids:
             return None, {}
         self._seen_ids.add(item_id)
@@ -837,7 +869,7 @@ class NarrativeClusterTracker:
                 commodities=set(scored["commodities"]),
                 urgency=scored["urgency"],
                 price_direction=dict(scored["price_direction"]),
-                first_ts=available_ts,
+                first_ts=min(publish_ts, available_ts),
                 latest_ts=available_ts,
                 sig=sig,
                 retracted=scored["is_retraction"],
@@ -895,6 +927,22 @@ class NarrativeClusterTracker:
                 impulses[root] = round(fp * item.urgency * novelty, 4)
         return item, impulses
 
+    def update_shock_range(self, root: str, high: float, low: float, bar_ts: datetime) -> None:
+        """Track the per-root price range of each cluster from its first appearance until the 12h post-shock-hold
+        window closes, so ``post_shock_hold`` can confirm the move is actually holding (price vs range midpoint)."""
+        if not (math.isfinite(high) and math.isfinite(low)) or high < low:
+            return
+        for cl in self._clusters.values():
+            if root not in cl.commodities:
+                continue
+            age = (bar_ts - cl.first_ts).total_seconds()
+            if age < 0:
+                continue
+            if age > 720.0 * 60.0:  # beyond the 12h post-shock-hold window nothing more is recorded
+                continue
+            cl.shock_high_by_root[root] = max(cl.shock_high_by_root.get(root, high), high)
+            cl.shock_low_by_root[root] = min(cl.shock_low_by_root.get(root, low), low)
+
     def active_summaries(self, now: datetime) -> list[NarrativeClusterSummary]:
         out: list[NarrativeClusterSummary] = []
         for cl in self._clusters.values():
@@ -914,6 +962,9 @@ class NarrativeClusterTracker:
                         rumor_only=cl.rumor_only,
                         relevant=tuple(sorted(cl.relevant)),
                         tier1=cl.tier1,
+                        item_count=cl.item_count,
+                        shock_high_by_root=dict(cl.shock_high_by_root),
+                        shock_low_by_root=dict(cl.shock_low_by_root),
                     )
                 )
         return sorted(out, key=lambda c: c.latest_ts, reverse=True)

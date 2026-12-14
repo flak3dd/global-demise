@@ -171,18 +171,66 @@ class EventWindowState:
     minutes_to_release: float | None = None
 
 
+def _easter(year: int) -> date:
+    """Gregorian Easter Sunday (anonymous algorithm)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d_, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d_ - g + 15) % 30
+    i, k = c // 4, c % 4
+    el = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * el) // 451
+    month = (h + el - 7 * m + 114) // 31
+    day = (h + el - 7 * m + 114) % 31 + 1
+    return date(year, month, day)
+
+
+def _is_good_friday(d: date) -> bool:
+    return d == _easter(d.year) - timedelta(days=2)
+
+
+def _nfp_release_date(year: int, month: int, hol: frozenset[date]) -> date:
+    """BLS Employment Situation date: the first Friday of the month, which is still released on Good Friday; when the
+    Friday is a fixed-date federal holiday it moves to the prior Thursday (Jul 4 / Dec 25) or, for Jan 1, to the next
+    Friday."""
+    first = date(year, month, 1)
+    fri = first + timedelta(days=(4 - first.weekday()) % 7)
+    if fri not in hol or _is_good_friday(fri):
+        return fri
+    if fri.month == 1 and fri.day == 1:
+        return fri + timedelta(days=7)
+    return fri - timedelta(days=1)
+
+
+def _is_nfp_date(d: date, hol: frozenset[date]) -> bool:
+    return d == _nfp_release_date(d.year, d.month, hol)
+
+
 def _tier_a_candidates_for_date(
     root: str,
     d: date,
     hol: frozenset[date] = frozenset(),
     *,
     extra_opec_dates: frozenset[date] = frozenset(),
+    allow_weekend: bool = False,
 ) -> list[tuple[datetime, str, str]]:
-    """Return all ``(release_utc, label, tier)`` events for ``root`` on ET calendar date ``d``."""
-    if d in hol or d.weekday() >= 5:
+    """Return all ``(release_utc, label, tier)`` events for ``root`` on ET calendar date ``d``.
+
+    ``allow_weekend=True`` additionally returns explicitly dated weekend meetings (OPEC+ ministerial, emergency FOMC)
+    so a Friday-close pre-event trim can see a Saturday/Sunday release before the next session opens.
+    """
+    weekend = d.weekday() >= 5
+    if (d in hol and not _is_good_friday(d)) or (weekend and not allow_weekend):
         return []
 
     candidates: list[tuple[datetime, str, str]] = []
+    if weekend:
+        if root == "CL" and (d in OPEC_MINISTERIAL_DATES or d in extra_opec_dates):
+            candidates.append((_et(d, 9, 0), "OPEC+ Ministerial", "A"))
+        if root in ("GC", "SI", "HG", "CL") and d in FOMC_ANNOUNCEMENT_DATES:
+            candidates.append((_et(d, 14, 0), "FOMC Rate Decision", "A"))
+        return candidates
 
     # 1. EIA Weekly Petroleum Status (Wed 10:30 ET, holiday-shifted) -> CL Tier A
     if root == "CL":
@@ -209,7 +257,7 @@ def _tier_a_candidates_for_date(
         candidates.append((_et(d, 14, 0), "FOMC Rate Decision", "A"))
 
     # 6. US Nonfarm Payrolls (1st Friday 08:30 ET) -> GC, SI Tier A; others Tier B
-    if d.weekday() == 4 and 1 <= d.day <= 7:
+    if _is_nfp_date(d, hol):
         tier = "A" if root in ("GC", "SI") else "B"
         candidates.append((_et(d, 8, 30), "US Nonfarm Payrolls", tier))
 
@@ -234,6 +282,27 @@ def next_tier_a_event_on_date(
     for rel_utc, label, tier in _tier_a_candidates_for_date(root, d, hol, extra_opec_dates=extra_opec_dates):
         if tier == "A" and rel_utc.astimezone(ET).date() == d:
             return True, label, f"{root}:{label}:{d.isoformat()}"
+    return False, "", ""
+
+
+def next_tier_a_event_after_close(
+    root: str,
+    d_close: date,
+    hol: frozenset[date] = frozenset(),
+    *,
+    extra_opec_dates: frozenset[date] = frozenset(),
+) -> tuple[bool, str, str]:
+    """Tier-A release that lands before the NEXT trading session opens: any calendar day after ``d_close`` up to and
+    including the next business day (so a Friday close sees a Sunday OPEC+ meeting as well as Monday releases)."""
+    nxt = add_bdays(d_close, 1, hol)
+    d = d_close + timedelta(days=1)
+    while d <= nxt:
+        for rel_utc, label, tier in _tier_a_candidates_for_date(
+            root, d, hol, extra_opec_dates=extra_opec_dates, allow_weekend=True
+        ):
+            if tier == "A" and rel_utc.astimezone(ET).date() == d:
+                return True, label, f"{root}:{label}:{d.isoformat()}"
+        d += timedelta(days=1)
     return False, "", ""
 
 

@@ -20,6 +20,7 @@ from macrosentiment.config import RESEARCH_ONLY_PROFILES
 DEFAULT_MIN_OOS_DAYS = 252
 DEFAULT_MIN_H3_TRADES = 10
 DEFAULT_MIN_EXCESS_SHARPE = 0.0
+MIN_CARRY_COVERAGE_PCT = 80.0
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,10 @@ class OOSGateReport:
     effective_direction_label: str = "H5+H6"
     cvar_95_pct: float | None = None
     fear_cvar_reduction_pct: float | None = None
+    signal_suite_passed: bool | None = None  # frozen 13-check Signal/LOMO verdict (None = suite not run)
+    pooled_psr: float | None = None
+    active_roots_traded: int | None = None
+    lomo_drop_top1_exsh: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +95,10 @@ class OOSGateReport:
             "effective_direction_label": self.effective_direction_label,
             "cvar_95_pct": self.cvar_95_pct,
             "fear_cvar_reduction_pct": self.fear_cvar_reduction_pct,
+            "signal_suite_passed": self.signal_suite_passed,
+            "pooled_psr": self.pooled_psr,
+            "active_roots_traded": self.active_roots_traded,
+            "lomo_drop_top1_exsh": self.lomo_drop_top1_exsh,
             "components": {k: v.as_dict() for k, v in self.components.items()},
             "approved_for_live": self.approved_for_live,
             "blockers": list(self.blockers),
@@ -128,6 +137,16 @@ class OOSGateReport:
             cvar_95_pct=(float(data["cvar_95_pct"]) if data.get("cvar_95_pct") is not None else None),
             fear_cvar_reduction_pct=(
                 float(data["fear_cvar_reduction_pct"]) if data.get("fear_cvar_reduction_pct") is not None else None
+            ),
+            signal_suite_passed=(
+                bool(data["signal_suite_passed"]) if data.get("signal_suite_passed") is not None else None
+            ),
+            pooled_psr=(float(data["pooled_psr"]) if data.get("pooled_psr") is not None else None),
+            active_roots_traded=(
+                int(data["active_roots_traded"]) if data.get("active_roots_traded") is not None else None
+            ),
+            lomo_drop_top1_exsh=(
+                float(data["lomo_drop_top1_exsh"]) if data.get("lomo_drop_top1_exsh") is not None else None
             ),
         )
 
@@ -175,6 +194,10 @@ def evaluate_oos_gate(
     h5_carry_active_pct: float = 100.0,
     cvar_95_pct: float | None = None,
     fear_cvar_reduction_pct: float | None = None,
+    signal_suite_passed: bool | None = None,
+    pooled_psr: float | None = None,
+    active_roots_traded: int | None = None,
+    lomo_drop_top1_exsh: float | None = None,
 ) -> OOSGateReport:
     """Build an auditable OOS gate verdict for the direction book and ``H3`` against T-bill cash."""
     vs_tbill = round(portfolio_return_pct - tbill_return_pct, 2)
@@ -263,6 +286,16 @@ def evaluate_oos_gate(
     # Live trading requires the portfolio AND core direction book to clear OOS excess Sharpe > 0
     # and prohibits research-only profiles (`active`). H3 is checked individually when enabled.
     approved = port_ok and h56_ok and (strategy_profile.lower() not in RESEARCH_ONLY_PROFILES)
+    # An H6-only free-data pass is NOT a promotion: live capital needs the carry leg actually exercised.
+    if not h5_carry_active:
+        blockers.append(
+            f"H5 carry inactive ({h5_carry_active_pct:.1f}% < {MIN_CARRY_COVERAGE_PCT:g}% F1/F2/F3 curve coverage); "
+            "a licensed individual-contract archive is required before live promotion"
+        )
+        approved = False
+    if signal_suite_passed is False:
+        blockers.append("Frozen 13-check Signal/LOMO validation suite did not pass")
+        approved = False
     return OOSGateReport(
         generated_at=datetime.now(UTC).isoformat(),
         dataset=dataset,
@@ -286,6 +319,10 @@ def evaluate_oos_gate(
         fear_cvar_reduction_pct=(
             round(float(fear_cvar_reduction_pct), 4) if fear_cvar_reduction_pct is not None else None
         ),
+        signal_suite_passed=signal_suite_passed,
+        pooled_psr=(round(float(pooled_psr), 4) if pooled_psr is not None else None),
+        active_roots_traded=active_roots_traded,
+        lomo_drop_top1_exsh=(round(float(lomo_drop_top1_exsh), 4) if lomo_drop_top1_exsh is not None else None),
     )
 
 

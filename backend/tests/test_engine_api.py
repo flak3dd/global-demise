@@ -122,7 +122,17 @@ def test_engine_and_fastapi_v32_contract(tmp_path):
         assert snap["commodities"]["CL"]["active_trading"] is True
         assert snap["commodities"]["NG"]["active_trading"] is False
         assert len(snap["portfolio"]["ledgers"]) == 10  # 6 validation + 2 profile shadows + cfd + whole-contract
-        assert snap["engine"]["trials_count"] == 8  # 8 mechanical quantile_remap logs
+        # 8 mechanical quantile_remap calibration logs exist but are NOT strategy trials (trials_M integrity).
+        # Warm-up runs on a background thread: wait for the calibration rows instead of racing it.
+        import time as _time
+
+        for _ in range(200):
+            if store._db.execute("SELECT COUNT(*) FROM trials_registry").fetchone()[0] >= 8:
+                break
+            _time.sleep(0.1)
+        snap = client.get("/api/state").json()
+        assert snap["engine"]["trials_count"] == 0
+        assert store._db.execute("SELECT COUNT(*) FROM trials_registry").fetchone()[0] == 8
 
         # Unauthenticated control rejected with 401
         assert client.post("/api/engine/pause").status_code == 401

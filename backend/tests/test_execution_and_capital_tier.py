@@ -49,11 +49,6 @@ def test_live_adapters_bracket_roll_and_reconcile(adapter_name: str) -> None:
                 "avg_fill_price": 70.5,
             },
             ("POST", "/iserver/account/U123/order/S1"): {"ok": True},
-            ("POST", "/iserver/account/U123/orders/spread"): {
-                "order_id": "R1",
-                "spread_fill_price": -0.35,
-                "status": "FILLED",
-            },
             ("GET", "/portfolio/U123/summary"): {
                 "netliquidation": 50000.0,
                 "initmarginreq": 2500.0,
@@ -224,7 +219,17 @@ def test_live_adapters_bracket_roll_and_reconcile(adapter_name: str) -> None:
             qty=1,
         )
     )
-    assert roll.roll_order_id == "R1"
+    if adapter_name == "ibkr":
+        # Client Portal has no /orders/spread endpoint: the roll is two standard single-leg /orders calls.
+        assert roll.roll_order_id == "P1->P1"
+        order_posts = [c for c in calls if c[1] == "/iserver/account/U123/orders"]
+        assert all(not c[1].endswith("/orders/spread") for c in calls)
+        assert len(order_posts) >= 3  # bracket + front close + back open
+        assert order_posts[-2][2]["orders"][0].get("reduceOnly") is True
+        assert order_posts[-2][2]["orders"][0]["contract"] == "MCLZ26"
+        assert order_posts[-1][2]["orders"][0]["contract"] == "MCLF27"
+    else:
+        assert roll.roll_order_id == "R1"
     assert roll.status == "FILLED"
 
     report = adapter.reconcile(

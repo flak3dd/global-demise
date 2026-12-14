@@ -7,9 +7,13 @@ the reviewer, date, approved maximum stage, and evidence hash.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
-from dataclasses import asdict, dataclass
+import os
+import re
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +34,11 @@ class PilotStageLimits:
     allow_live_orders: bool
     # What this stage is (and is NOT) designed to validate. Surfaced in /api/pilot, burn-in reports and docs so
     # nobody can mistake an infrastructure test for evidence about strategy performance.
+    # Infrastructure-only escape hatch (Stage 1): when whole-lot rounding floors the target to 0, still allow ONE
+    # micro contract if its disaster-stop risk is <= this fraction of sizing equity AND the gap / margin caps allow it.
+    # Without it a $25k account can never route a single order under balanced (0.6% risk, 4 ATR stops) and the
+    # burn-in could not validate the live order path. Must stay below ``max_hwm_lock_dd``.
+    infra_one_lot_max_stop_risk_frac: float | None = None
     purpose: str = ""
     validates: tuple[str, ...] = ()
     does_not_validate: tuple[str, ...] = ()
@@ -88,6 +97,7 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
         name_cap_frac=0.15,  # 15% single-name risk (vs 20% research)
         sector_cap_frac=0.30,  # 30% sector risk (vs 40% research)
         allow_live_orders=True,
+        infra_one_lot_max_stop_risk_frac=0.035,  # < max_hwm_lock_dd (4.0%)
         # CL/GC with a 2-lot total cap cannot also hold HG at 1 lot/root, and HG is the only root with positive
         # whole-lot backtest P&L. Stage 1 is therefore deliberately an infrastructure test, NOT an alpha test.
         # Adding MHG requires a reviewed change to the lot cap and risk limits (signed StageReviewApproval).
@@ -129,6 +139,9 @@ PILOT_STAGES: dict[int, PilotStageLimits] = {
 }
 
 
+_EVIDENCE_HASH_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
+
+
 @dataclass(frozen=True)
 class StageReviewApproval:
     max_stage_approved: int
@@ -136,9 +149,30 @@ class StageReviewApproval:
     review_date: str
     evidence_hash: str
     notes: str = ""
+    signature: str = ""  # optional HMAC-SHA256 over the canonical payload (enforced when a secret is configured)
+
+    def canonical_payload_bytes(self) -> bytes:
+        payload = {
+            "max_stage_approved": int(self.max_stage_approved),
+            "reviewer": self.reviewer,
+            "review_date": self.review_date,
+            "evidence_hash": self.evidence_hash,
+            "notes": self.notes,
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def sign(self, secret: bytes) -> StageReviewApproval:
+        sig = hmac.new(secret, self.canonical_payload_bytes(), hashlib.sha256).hexdigest()
+        return replace(self, signature=sig)
+
+    def verify(self, secret: bytes) -> bool:
+        if not self.signature:
+            return False
+        expected = hmac.new(secret, self.canonical_payload_bytes(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, self.signature)
 
     @classmethod
-    def load(cls, path: Path) -> StageReviewApproval | None:
+    def load(cls, path: Path, *, secret: bytes | None = None) -> StageReviewApproval | None:
         if not path.is_file():
             return None
         try:
@@ -149,13 +183,25 @@ class StageReviewApproval:
             return None
         if not raw.get("reviewer") or not raw.get("review_date") or not raw.get("evidence_hash"):
             return None
-        return cls(
-            max_stage_approved=int(raw.get("max_stage_approved", 1)),
+        try:
+            stage = int(raw.get("max_stage_approved", 1))
+        except (TypeError, ValueError):
+            return None
+        obj = cls(
+            max_stage_approved=stage,
             reviewer=str(raw["reviewer"]),
             review_date=str(raw["review_date"]),
             evidence_hash=str(raw["evidence_hash"]),
             notes=str(raw.get("notes", "")),
+            signature=str(raw.get("signature", "")),
         )
+        eff_secret = secret
+        if eff_secret is None:
+            env = os.environ.get("MSA_STAGE_APPROVAL_SECRET", "")
+            eff_secret = env.encode("utf-8") if env else None
+        if eff_secret is not None and (not _EVIDENCE_HASH_RE.match(obj.evidence_hash) or not obj.verify(eff_secret)):
+            return None
+        return obj
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

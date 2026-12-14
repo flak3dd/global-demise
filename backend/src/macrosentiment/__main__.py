@@ -50,6 +50,8 @@ def main() -> None:
     # CLI server runs live real-world paper trading by default unless MSA_FEED overrides it
     settings = Settings.from_env(default_feed="live")
     install_token_redaction(settings.api_token)  # token must never reach log files (uvicorn access log, ws ?token=)
+    install_token_redaction(settings.barchart_api_key)
+    install_token_redaction(settings.barchart_api_key)  # Barchart carries its key in the URL query string
     if not _is_loopback(settings.host) and settings.api_token is None:
         sys.exit(
             f"Refusing to bind {settings.host} without MSA_API_TOKEN: control endpoints "

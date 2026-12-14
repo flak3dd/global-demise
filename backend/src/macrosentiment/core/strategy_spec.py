@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from macrosentiment.config import DEFAULT_FEAR_KAPPA, STRATEGY_PROFILES, StrategyProfile
+from macrosentiment.config import DEFAULT_FEAR_KAPPA, RESEARCH_ONLY_PROFILES, STRATEGY_PROFILES, StrategyProfile
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityFeatures
 from macrosentiment.core.risk import REGIME_MULTIPLIER
@@ -428,7 +428,7 @@ class HypothesesSpec(_StrictModel):
     H2a: bool = True
     H2a_S: bool = Field(default=True, alias="H2a-S")
     H4a: bool = True
-    H3: bool = True
+    H3: bool = False  # off unless a manifest opts in (live H3 also needs its own OOS pass)
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
@@ -614,6 +614,8 @@ class StrategyManifest(_StrictModel):
     version: str = Field(default="1.0.0", min_length=1, max_length=24)
     author: str = Field(default="anonymous", min_length=1, max_length=64)
     description: str = Field(default="", max_length=600)
+    # Research-only manifests may run offline / in shadow sleeves but are never eligible for live capital.
+    research_only: bool = False
     universe: tuple[str, ...] = Field(default=UNIVERSE_ORDER)
     hypotheses: HypothesesSpec = Field(default_factory=HypothesesSpec)
     direction_model: DirectionModelSpec = Field(default_factory=DirectionModelSpec)
@@ -652,6 +654,14 @@ class StrategyManifest(_StrictModel):
                 raise ValueError(f"Duplicate tactical rule id {r.id!r}")
             seen.add(r.id)
         return v
+
+    @model_validator(mode="after")
+    def _check_research_only_presets(self) -> StrategyManifest:
+        if self.risk_envelope.base_preset in RESEARCH_ONLY_PROFILES and not self.research_only:
+            raise ValueError(
+                f"base_preset {self.risk_envelope.base_preset!r} is a research-only profile; set research_only: true"
+            )
+        return self
 
     def canonical_dict(self) -> dict[str, Any]:
         return self.model_dump(mode="json", by_alias=True)
@@ -836,7 +846,7 @@ class CompiledStrategy:
         *,
         starting_equity: float = 10_000.0,
         fractional: bool = True,
-        margin_model: str = "cfd",
+        margin_model: str = "cme",
     ) -> dict[str, Any]:
         """Return kwargs directly accepted by ``macrosentiment.backtest.runner.BacktestConfig``."""
         prof = self.to_strategy_profile()
@@ -856,6 +866,8 @@ class CompiledStrategy:
             "fractional": bool(fractional),
             "margin_model": margin_model,
             "anxiety_mult": float(self.manifest.fear_sizing.regime_mult.get("anxiety", 0.90)),
+            "fear_kappa": float(self.manifest.fear_sizing.fear_kappa),
+            "fear_floor": float(self.manifest.fear_sizing.fear_floor),
             "overrides": overrides or None,
             "enable_hyps": enable_hyps,
             "disable_hyps": disable_hyps,
@@ -1147,6 +1159,7 @@ def manifest_from_preset(preset: Literal["balanced", "active", "patient"] = "bal
         name=f"MacroSentiment Alpha v3.2 ({preset.title()})",
         version="3.2.2",
         author="core",
+        research_only=(preset == "active"),
         description=f"Canonical declarative manifest matching built-in '{preset}' profile.",
         universe=UNIVERSE_ORDER,
         direction_model=DirectionModelSpec(

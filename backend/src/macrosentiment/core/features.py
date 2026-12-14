@@ -201,6 +201,10 @@ class RollingOLSResidual:
         self._y: deque[float] = deque(maxlen=window)
         self._min = min_periods
 
+    @property
+    def ready(self) -> bool:
+        return len(self._x) >= self._min
+
     def residual(self, x: float, y: float) -> float:
         if not (math.isfinite(x) and math.isfinite(y)):
             return 0.0
@@ -437,8 +441,16 @@ class CommodityFeatureEngine:
     def __init__(self, spec: ContractSpec, params: CommodityFeatureParams | None = None) -> None:
         self.spec = spec
         p = self.p = params or CommodityFeatureParams()
-        intraday_w = p.intraday_window_days * p.bars_per_day
-        intraday_min = max(24, p.intraday_min_days * p.bars_per_day // 4)
+        self._daily_mode = p.bars_per_day == 1  # one settlement bar per session (stitched historical replay)
+        if self._daily_mode:
+            # One bar per session: the "intraday" composites standardise over the daily window, not 60 bars.
+            intraday_w = p.daily_window
+            intraday_min = p.daily_min
+        else:
+            # >= 60 trading days of bars even on 23h Globex (276 x 5m bars/day), where the legacy 78-bar-day
+            # constant spanned only ~17 sessions and re-centred sustained crises back to F ~ 0.
+            intraday_w = max(4680, p.intraday_window_days * p.bars_per_day)
+            intraday_min = max(24, p.intraday_min_days * p.bars_per_day // 4)
 
         # Slow channel z-scorers (daily settlement window = 504d)
         self._z_log_iv = RollingZ(p.daily_window, p.daily_min)
@@ -504,9 +516,9 @@ class CommodityFeatureEngine:
         self._held_log_rets: deque[float] = deque(maxlen=260)  # up to 252d TSMOM
         self._rv_var_ewma = Ewma(p.rv_ewma_halflife_days)
         self._ry_sa_3y = RollingZ(756, 20, clip=None)
-        self._ry_sa_recent: deque[float] = deque(maxlen=6)
+        self._ry_sa_recent: deque[float] = deque(maxlen=5)
         self._z_dry_5d = RollingZ(p.daily_window, max(15, p.daily_min // 2))
-        self._oi_hist: deque[float] = deque(maxlen=22)
+        self._oi_hist: deque[float] = deque(maxlen=20)
         self._episode_min_spread: float = math.inf
 
         # Variance-contribution audit counters (§3.2: IV family <= 0.65)
@@ -563,7 +575,10 @@ class CommodityFeatureEngine:
         p = self.p
         spec = self.spec
         as_of = bar.ts.date()
-        non_pos = bar.close <= 0.0 or bar.f1 <= 0.0 or bar.f3 <= 0.0
+        non_pos = bar.close <= 0.0 or bar.f1 <= 0.0 or bar.f2 <= 0.0 or bar.f3 <= 0.0
+        # A curve is 'observed' only when F2/F3 differ from F1; free continuous feeds set F2 = F3 = F1 (flat), which
+        # must not be pushed into the carry / curve-stress scorers as if it were a real zero roll yield.
+        curve_observed = (not non_pos) and (abs(bar.f3 - bar.f1) > 1e-9 or abs(bar.f2 - bar.f1) > 1e-9)
 
         if bar.bar_of_day == 0:
             self._panama_day_high, self._panama_day_low = -math.inf, math.inf
@@ -585,21 +600,28 @@ class CommodityFeatureEngine:
         self._prev_bar_contract = bar.held_contract
         self._ret_5m_window.append(r_5m)
 
-        r_1h = math.fsum(self._ret_5m_window)
-        rv_1h = math.sqrt(math.fsum(x * x for x in self._ret_5m_window))
-        tod_bucket = bar.bar_of_day // 12
+        if self._daily_mode:
+            hr = bar.held_ret_1d
+            r_1h = math.log1p(hr) if (hr is not None and math.isfinite(hr) and hr > -1.0) else 0.0
+            rv_1h = abs(r_1h)
+            tod_bucket = 0
+        else:
+            r_1h = math.fsum(self._ret_5m_window)
+            rv_1h = math.sqrt(math.fsum(x * x for x in self._ret_5m_window))
+            tod_bucket = bar.bar_of_day // 12
         tod_hist = self._rv1h_tod_buckets.setdefault(tod_bucket, deque(maxlen=20))
         if len(tod_hist) >= 5 and rv_1h > 0.0:
             med = _quantile(sorted(tod_hist), 0.5)
             rv_burst_raw = math.log(max(rv_1h, 1e-6) / max(med, 1e-6))
         else:
             rv_burst_raw = 0.0
-        if (bar.bar_of_day + 1) % 12 == 0 and rv_1h > 0.0:
-            tod_hist.append(rv_1h)
-            self._r1h_daily_std.push(r_1h)
 
+        # Score against the trailing normaliser BEFORE this bar's return enters it (strict t-1 causality).
         sigma_1h = max(self._r1h_daily_std.std(), 0.004)
         imp_raw = (spec.impulse_up * max(r_1h, 0.0) + spec.impulse_dn * max(-r_1h, 0.0)) / sigma_1h
+        if rv_1h > 0.0 and (self._daily_mode or (bar.bar_of_day + 1) % 12 == 0):
+            tod_hist.append(rv_1h)
+            self._r1h_daily_std.push(r_1h)
 
         # ---- 2. Realised & Forecast Volatility ----
         rv_var = self._rv_var_ewma.value if self._rv_var_ewma.value is not None else (0.015**2)
@@ -628,14 +650,19 @@ class CommodityFeatureEngine:
         slow_pairs: list[tuple[float, float]] = [(p.w_slow_log_iv, z_liv)]
         weight_parts = ["iv_rv_standin" if iv_standin else "iv30"]
 
-        if bar.iv_term_ratio is not None and math.isfinite(bar.iv_term_ratio) and bar.iv_term_ratio > 0:
+        if (
+            bar.iv_term_ratio is not None
+            and math.isfinite(bar.iv_term_ratio)
+            and bar.iv_term_ratio > 0
+            and self._ols_term.ready
+        ):
             term_res = self._ols_term.residual(log_iv, bar.iv_term_ratio)
             z_tm = self._z_term.score(term_res)
             slow_pairs.append((p.w_slow_term, z_tm))
             weight_parts.append("term")
 
         signed_rr25_z = 0.0
-        if bar.rr25 is not None and math.isfinite(bar.rr25):
+        if bar.rr25 is not None and math.isfinite(bar.rr25) and self._ols_rr25.ready:
             rr_res = self._ols_rr25.residual(log_iv, bar.rr25)
             signed_rr25_z = float(spec.skew_sign) * self._z_rr25.score(rr_res)
             slow_pairs.append((p.w_slow_rr25, signed_rr25_z))
@@ -684,11 +711,14 @@ class CommodityFeatureEngine:
             f = f + conflict_f
         f_tilde = self._ewma_f.update(f)
         self._fast_hist.append(self._ewma_fast.update(f_fast))
-        f_vel = 4.0 * (self._fast_hist[-1] - self._fast_hist[0]) if len(self._fast_hist) == 4 else 0.0
+        if self._daily_mode:
+            f_vel = (self._fast_hist[-1] - self._fast_hist[-2]) if len(self._fast_hist) >= 2 else 0.0
+        else:
+            f_vel = 4.0 * (self._fast_hist[-1] - self._fast_hist[0]) if len(self._fast_hist) == 4 else 0.0
 
         # ---- 5. Curve, Carry, and Greed / Positioning Channel (§3.4) ----
         ry_raw = roll_yield(bar.f1, bar.f3, bar.tau1, bar.tau3)
-        if math.isfinite(ry_raw):
+        if math.isfinite(ry_raw) and curve_observed:
             sn_ry = seasonal_norm(self._ry_seasonal_hist, as_of, bar.front_month)
             ry_sa = ry_raw - sn_ry[0] if sn_ry is not None else ry_raw
         else:
@@ -709,7 +739,7 @@ class CommodityFeatureEngine:
             if cot_pct_rank is not None:
                 g_pairs.append((p.w_g_cot, _clamped_probit(cot_pct_rank)))
 
-        z_ry = self._z_ry_sa.score(ry_sa)
+        z_ry = self._z_ry_sa.score(ry_sa) if curve_observed else 0.0
         g_pairs.append((p.w_g_curve, z_ry))
 
         if spec.etf_proxy is not None and bar.etf_flow_20d is not None and math.isfinite(bar.etf_flow_20d):
@@ -738,7 +768,7 @@ class CommodityFeatureEngine:
                 reasons.append("iv_term_p95")
 
         spread_1_2 = bar.f1 - bar.f2
-        z_spread = self._z_f1_f2.score(spread_1_2)
+        z_spread = self._z_f1_f2.score(spread_1_2) if curve_observed else 0.0
         if abs(z_ry) >= 2.0 or abs(z_spread) >= 2.0:
             reasons.append("curve_2sigma")
 
@@ -777,7 +807,7 @@ class CommodityFeatureEngine:
 
         # ---- 7. Direction Book Score D_c (H5 Carry + H6 Trend, §5.1) ----
         ry_std_3y = max(self._ry_sa_3y.std(), 0.03)
-        z_carry = ry_sa / ry_std_3y if len(self._ry_sa_3y) >= 15 else 0.0
+        z_carry = ry_sa / ry_std_3y if (curve_observed and len(self._ry_sa_3y) >= 15) else 0.0
         carry_comp = math.tanh(z_carry / 2.0)
 
         trend_terms: list[float] = []
@@ -799,6 +829,11 @@ class CommodityFeatureEngine:
             ry_above_5d_min = False
 
         r_5d = self._cum_held_return(5)
+        if bar.held_ret_1d is not None and math.isfinite(bar.held_ret_1d) and bar.held_ret_1d > -0.99:
+            # Align with d_ry_5d (which includes today's curve): add today's held return to the prior 4 sessions.
+            r_4d = self._cum_held_return(4)
+            if r_4d is not None:
+                r_5d = (1.0 + r_4d) * (1.0 + bar.held_ret_1d) - 1.0
         ret_5d_z = r_5d / max(rv_ewma_ann * math.sqrt(5.0 / 252.0), 1e-4) if r_5d is not None else 0.0
 
         prev_ep_min = self._episode_min_spread
@@ -871,25 +906,25 @@ class CommodityFeatureEngine:
             self._iv_5y.push(log_iv_adj)
             self._iv_seasonal_hist.append((as_of, as_of, as_of.month, log_iv))
             if bar.iv_term_ratio is not None and math.isfinite(bar.iv_term_ratio) and bar.iv_term_ratio > 0:
-                term_res = self._ols_term.residual(log_iv, bar.iv_term_ratio)
-                self._z_term.push(term_res)
+                if self._ols_term.ready:
+                    self._z_term.push(self._ols_term.residual(log_iv, bar.iv_term_ratio))
                 self._ols_term.push(log_iv, bar.iv_term_ratio)
                 self._term_5y.push(bar.iv_term_ratio)
             if bar.rr25 is not None and math.isfinite(bar.rr25):
-                rr_res = self._ols_rr25.residual(log_iv, bar.rr25)
-                self._z_rr25.push(rr_res)
+                if self._ols_rr25.ready:
+                    self._z_rr25.push(self._ols_rr25.residual(log_iv, bar.rr25))
                 self._ols_rr25.push(log_iv, bar.rr25)
             self._z_slow_raw.push(slow_raw)
 
-            if math.isfinite(ry_raw):
-                self._ry_seasonal_hist.append((as_of, as_of, bar.front_month, ry_raw))
-            self._z_ry_sa.push(ry_sa)
-            self._ry_sa_3y.push(ry_sa)
-            if len(self._ry_sa_recent) >= 5:
-                self._z_dry_5d.push(ry_sa - self._ry_sa_recent[0])
-            self._ry_sa_recent.append(ry_sa)
-
-            self._z_f1_f2.push(spread_1_2)
+            if curve_observed:
+                if math.isfinite(ry_raw):
+                    self._ry_seasonal_hist.append((as_of, as_of, bar.front_month, ry_raw))
+                self._z_ry_sa.push(ry_sa)
+                self._ry_sa_3y.push(ry_sa)
+                if len(self._ry_sa_recent) >= 5:
+                    self._z_dry_5d.push(ry_sa - self._ry_sa_recent[0])
+                self._ry_sa_recent.append(ry_sa)
+                self._z_f1_f2.push(spread_1_2)
             if spec.etf_proxy is not None and bar.etf_flow_20d is not None:
                 self._z_etf_flow.push(bar.etf_flow_20d)
             if bar.open_interest is not None and bar.open_interest > 0:

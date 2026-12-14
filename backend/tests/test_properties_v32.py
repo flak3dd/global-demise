@@ -202,7 +202,11 @@ def test_panic_kind_never_flips_supply_demand(seq):
             first = lab
         if first is not None:
             assert lab is first
-    if first is not None and any(k not in (first, PanicKind.UNCLASSIFIED) for k in seq):
+    eligible = {PanicKind.DEMAND_COLLAPSE, PanicKind.MACRO_LIQUIDATION}
+    # DEMAND_COLLAPSE <-> MACRO_LIQUIDATION broadening is not a conflict; any contradiction with SUPPLY_SHOCK is.
+    if first is not None and any(
+        k not in (first, PanicKind.UNCLASSIFIED) and not (first in eligible and k in eligible) for k in seq
+    ):
         assert not t.h1_eligible("ep")
 
 

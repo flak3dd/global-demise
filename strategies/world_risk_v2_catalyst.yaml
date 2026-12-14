@@ -3,6 +3,7 @@ id: world_risk_v2_catalyst
 name: World Risk v2 — Asymmetric Catalyst & Surprise
 version: 2.0.0
 author: core
+research_only: true  # contradicts the v3.2 thesis (geopolitical H3, PANIC floor) and has no powered OOS evidence
 description: >-
   Replaces the static symmetric conflict tax with velocity-based CFR surprise, asymmetric 0.50x
   adverse-shock haircuts when geopolitical escalations oppose core direction, faster de-escalation

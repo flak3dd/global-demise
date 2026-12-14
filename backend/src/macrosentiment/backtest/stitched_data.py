@@ -18,6 +18,7 @@ import csv
 import gzip
 import json
 import math
+import os
 import pickle
 import re
 import urllib.parse
@@ -41,6 +42,13 @@ from macrosentiment.core.commodity import (
 )
 from macrosentiment.core.features import CommodityBar
 from macrosentiment.core.pit import PITRecord, asof, cot_available_ts
+from macrosentiment.data.barchart import (
+    BARCHART_MACRO_SYMBOLS,
+    DEFAULT_BARCHART_BASE_URL,
+    BarchartClient,
+    barchart_continuous_symbol,
+    barchart_contract_code,
+)
 from macrosentiment.data.commodities_feed import (
     UniverseWarmupBundle,
     _fetch_cnbc_bars,
@@ -80,6 +88,23 @@ class StitchedUniverseMetadata:
     cot_records: int = 0
     ovx_days: int = 0
     gvz_days: int = 0
+
+
+
+def _prior_close(series: dict[date, float] | None, d: date, max_back_days: int = 10) -> float | None:
+    """Latest value strictly BEFORE ``d`` (point-in-time safe for closes published after the commodity settlement).
+
+    Cboe OVX/GVZ settle 16:00-16:15 ET, VIX 16:15 ET and DXY 17:00 ET - all later than the 13:30-14:30 ET commodity
+    settlements, so the same-day value would be 1.5-3.5h of look-ahead. RBOB/HO settle with CL (14:30 ET) and stay
+    same-day.
+    """
+    if not series:
+        return None
+    for k in range(1, max_back_days + 1):
+        v = series.get(d - timedelta(days=k))
+        if v is not None:
+            return v
+    return None
 
 
 def parse_contract_symbol(symbol: str) -> tuple[str, int, int] | None:
@@ -306,8 +331,8 @@ def stitch_multi_contract_series(
         poff = row["cum_adj"] - final_adj
         ts = settlement_utc(spec, d)
 
-        iv_val = iv_by_date.get(d) if iv_by_date else None
-        rr_val = rr25_by_date.get(d) if rr25_by_date else None
+        iv_val = _prior_close(iv_by_date, d)
+        rr_val = _prior_close(rr25_by_date, d)
         cot_rec = asof(pit_records, f"cot_mm_net_{spec.root}", ts) if pit_records else None
         oi_rec = asof(pit_records, f"cot_oi_{spec.root}", ts) if pit_records else None
 
@@ -344,8 +369,8 @@ def stitch_multi_contract_series(
                 rb_price=rb_by_date.get(d) if (spec.root == "CL" and rb_by_date) else None,
                 ho_price=ho_by_date.get(d) if (spec.root == "CL" and ho_by_date) else None,
                 r_usd=tbill_rate,
-                vix=vix_by_date.get(d) if vix_by_date else None,
-                dxy_change_20d=dxy_chg20_by_date.get(d) if dxy_chg20_by_date else None,
+                vix=_prior_close(vix_by_date, d),
+                dxy_change_20d=_prior_close(dxy_chg20_by_date, d),
                 bar_of_day=77,
                 session_close=True,
                 active_session=True,
@@ -466,7 +491,7 @@ def stitch_continuous_roll_adjusted(
         poff = row["cum_adj"] - final_adj
         ts = settlement_utc(spec, d)
 
-        iv_val = iv_by_date.get(d) if iv_by_date else None
+        iv_val = _prior_close(iv_by_date, d)
         cot_rec = asof(pit_records, f"cot_mm_net_{spec.root}", ts) if pit_records else None
         oi_rec = asof(pit_records, f"cot_oi_{spec.root}", ts) if pit_records else None
 
@@ -502,8 +527,8 @@ def stitch_continuous_roll_adjusted(
                 rb_price=rb_by_date.get(d) if (spec.root == "CL" and rb_by_date) else None,
                 ho_price=ho_by_date.get(d) if (spec.root == "CL" and ho_by_date) else None,
                 r_usd=tbill_rate,
-                vix=vix_by_date.get(d) if vix_by_date else None,
-                dxy_change_20d=dxy_chg20_by_date.get(d) if dxy_chg20_by_date else None,
+                vix=_prior_close(vix_by_date, d),
+                dxy_change_20d=_prior_close(dxy_chg20_by_date, d),
                 bar_of_day=77,
                 session_close=True,
                 active_session=True,
@@ -531,6 +556,8 @@ def fetch_historical_stitched_universe(
     refresh: bool = False,
     tbill_rate: float = 0.0425,
     news_archive_path: Path | None = None,
+    barchart_api_key: str | None = None,
+    barchart_base_url: str = DEFAULT_BARCHART_BASE_URL,
 ) -> tuple[UniverseWarmupBundle, StitchedUniverseMetadata]:
     """Fetch (or load from cache) a multi-year roll-adjusted CME universe + PIT COT/IV bundle."""
     if cache_path is not None and cache_path.exists() and not refresh:
@@ -550,24 +577,39 @@ def fetch_historical_stitched_universe(
     curve_specs = {r: cycle_contracts(SPECS[r], today_et, count=3, hol=hol) for r in roots}
     health: dict[str, str] = {}
 
+    # Optional Barchart OnDemand primary provider (explicit key or BARCHART_API_KEY); CNBC is the per-symbol fallback.
+    bc_key = (barchart_api_key if barchart_api_key is not None else os.environ.get("BARCHART_API_KEY", "")).strip()
+    bc = BarchartClient(bc_key, base_url=barchart_base_url) if bc_key else None
+    bc_cont_roots: set[str] = set()
+
+    def _daily(bsyms: str | tuple[str, ...], cnbc_sym: str) -> tuple[dict[date, OHLCV], str]:
+        if bc is not None:
+            for bsym in (bsyms,) if isinstance(bsyms, str) else bsyms:
+                try:
+                    dm = bc.fetch_daily_bars(bsym, start_dt, now, 12.0)
+                except Exception:
+                    continue
+                if dm:
+                    return dm, "barchart"
+        return _parse_daily_map(_fetch_cnbc_bars(cnbc_sym, "1D", start_dt, now, 12.0)), "cnbc"
+
     with ThreadPoolExecutor(max_workers=12) as pool:
         fut_cot = pool.submit(fetch_pit_cot_history, years=years)
         fut_ovx = pool.submit(fetch_cboe_vol_history, "OVX", 12.0)
         fut_gvz = pool.submit(fetch_cboe_vol_history, "GVZ", 12.0)
 
         macro_syms = {".VIX": ".VIX", ".DXY": ".DXY", "RB": "@RB.1", "HO": "@HO.1"}
-        fut_macro = {k: pool.submit(_fetch_cnbc_bars, sym, "1D", start_dt, now, 12.0) for k, sym in macro_syms.items()}
+        fut_macro = {k: pool.submit(_daily, BARCHART_MACRO_SYMBOLS[k], sym) for k, sym in macro_syms.items()}
 
         fut_cont = {
-            r: pool.submit(_fetch_cnbc_bars, CONTINUOUS_CNBC_SYMBOL[r], "1D", start_dt, now, 12.0)
-            for r in roots
+            r: pool.submit(_daily, barchart_continuous_symbol(r), CONTINUOUS_CNBC_SYMBOL[r]) for r in roots
         }
         fut_listed: dict[tuple[str, tuple[int, int]], object] = {}
         for r in roots:
             spec = SPECS[r]
             for cy, cm in curve_specs[r]:
                 psym = provider_contract_code(spec, cy, cm)
-                fut_listed[(r, (cy, cm))] = pool.submit(_fetch_cnbc_bars, psym, "1D", start_dt, now, 12.0)
+                fut_listed[(r, (cy, cm))] = pool.submit(_daily, barchart_contract_code(spec, cy, cm), psym)
 
         try:
             pit_records = fut_cot.result()
@@ -588,21 +630,23 @@ def fetch_historical_stitched_universe(
         macro_maps: dict[str, dict[date, OHLCV]] = {}
         for k, fut in fut_macro.items():
             try:
-                macro_maps[k] = _parse_daily_map(fut.result())
+                macro_maps[k] = fut.result()[0]
             except Exception:
                 macro_maps[k] = {}
 
         cont_maps: dict[str, dict[date, OHLCV]] = {}
         for r, fut in fut_cont.items():
             try:
-                cont_maps[r] = _parse_daily_map(fut.result())
+                cont_maps[r], cont_src = fut.result()
+                if cont_src == "barchart":
+                    bc_cont_roots.add(r)
             except Exception:
                 cont_maps[r] = {}
 
         listed_by_root: dict[str, dict[tuple[int, int], dict[date, OHLCV]]] = {r: {} for r in roots}
         for (r, ym), fut in fut_listed.items():
             try:
-                dm = _parse_daily_map(fut.result())  # type: ignore[arg-type]
+                dm = fut.result()[0]  # type: ignore[attr-defined]
                 if dm:
                     listed_by_root[r][ym] = dm
             except Exception:
@@ -620,7 +664,11 @@ def fetch_historical_stitched_universe(
 
     bars_by_root: dict[str, list[CommodityBar]] = {}
     meta = StitchedUniverseMetadata(
-        source="cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv",
+        source=(
+            "barchart_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv"
+            if bc_cont_roots
+            else "cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv"
+        ),
         years_requested=years,
         cot_records=len(pit_records),
         ovx_days=len(ovx_hist),
@@ -698,6 +746,10 @@ def load_contracts_from_csv_dir(
     pit_records: list[PITRecord] | None = None,
     iv_by_root: dict[str, dict[date, float]] | None = None,
     rr25_by_root: dict[str, dict[date, float]] | None = None,
+    vix_by_date: dict[date, float] | None = None,
+    dxy_chg20_by_date: dict[date, float] | None = None,
+    rb_by_date: dict[date, float] | None = None,
+    ho_by_date: dict[date, float] | None = None,
     tbill_rate: float = 0.0425,
 ) -> tuple[UniverseWarmupBundle, StitchedUniverseMetadata]:
     """Load individual futures contracts from CSV files and run exact roll-calendar stitching.
@@ -770,6 +822,10 @@ def load_contracts_from_csv_dir(
             pit_records=pits,
             iv_by_date=iv_loaded.get(root),
             rr25_by_date=rr_loaded.get(root),
+            vix_by_date=vix_by_date,
+            dxy_chg20_by_date=dxy_chg20_by_date,
+            rb_by_date=rb_by_date,
+            ho_by_date=ho_by_date,
             tbill_rate=tbill_rate,
         )
         bars_by_root[root] = bars
