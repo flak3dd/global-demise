@@ -1,0 +1,325 @@
+{
+  "generated_at_utc": "2026-12-11T06:56:40.162154+00:00",
+  "dataset": "cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv",
+  "rebalance_and_config_reproduction": {
+    "rebalance_and_gate_ab": {
+      "10k_cme_frac": {
+        "pre_fix_asym_nogate": {
+          "total_ret_pct": 15.29,
+          "vs_tbill_pct": -3.84,
+          "excess_sharpe": -0.499,
+          "psr": 0.155,
+          "max_dd_pct": -1.05,
+          "fills": 2074,
+          "fees_usd": 219.6,
+          "roll_costs_usd": 29.18,
+          "total_cost_usd": 265.86,
+          "total_cost_bps": 265.86,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "only_sym_band_nogate": {
+          "total_ret_pct": 15.41,
+          "vs_tbill_pct": -3.72,
+          "excess_sharpe": -0.476,
+          "psr": 0.166,
+          "max_dd_pct": -1.07,
+          "fills": 1960,
+          "fees_usd": 208.2,
+          "roll_costs_usd": 29.24,
+          "total_cost_usd": 254.55,
+          "total_cost_bps": 254.55,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "only_edge_gate_asym": {
+          "total_ret_pct": 16.37,
+          "vs_tbill_pct": -2.76,
+          "excess_sharpe": -0.359,
+          "psr": 0.233,
+          "max_dd_pct": -0.99,
+          "fills": 1571,
+          "fees_usd": 167.8,
+          "roll_costs_usd": 25.88,
+          "total_cost_usd": 204.79,
+          "total_cost_bps": 204.79,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "post_fix_sym_and_gate": {
+          "total_ret_pct": 17.09,
+          "vs_tbill_pct": -2.04,
+          "excess_sharpe": -0.262,
+          "psr": 0.297,
+          "max_dd_pct": -1.0,
+          "fills": 1480,
+          "fees_usd": 158.7,
+          "roll_costs_usd": 26.0,
+          "total_cost_usd": 195.87,
+          "total_cost_bps": 195.87,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "deltas_post_vs_pre": {
+          "fills_delta": -594,
+          "fills_delta_pct": -28.6,
+          "ret_pct_delta": 1.8,
+          "excess_sharpe_delta": 0.237,
+          "fees_usd_delta": -60.9,
+          "total_cost_usd_delta": -69.99
+        }
+      },
+      "10k_cfd_frac": {
+        "pre_fix_asym_nogate": {
+          "total_ret_pct": 15.29,
+          "vs_tbill_pct": -3.84,
+          "excess_sharpe": -0.499,
+          "psr": 0.155,
+          "max_dd_pct": -1.05,
+          "fills": 2074,
+          "fees_usd": 219.6,
+          "roll_costs_usd": 29.18,
+          "total_cost_usd": 265.86,
+          "total_cost_bps": 265.86,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "only_sym_band_nogate": {
+          "total_ret_pct": 15.41,
+          "vs_tbill_pct": -3.72,
+          "excess_sharpe": -0.476,
+          "psr": 0.166,
+          "max_dd_pct": -1.07,
+          "fills": 1960,
+          "fees_usd": 208.2,
+          "roll_costs_usd": 29.24,
+          "total_cost_usd": 254.55,
+          "total_cost_bps": 254.55,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "only_edge_gate_asym": {
+          "total_ret_pct": 18.81,
+          "vs_tbill_pct": -0.32,
+          "excess_sharpe": -0.055,
+          "psr": 0.455,
+          "max_dd_pct": -0.89,
+          "fills": 406,
+          "fees_usd": 45.3,
+          "roll_costs_usd": 10.29,
+          "total_cost_usd": 50.17,
+          "total_cost_bps": 50.17,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "post_fix_sym_and_gate": {
+          "total_ret_pct": 18.99,
+          "vs_tbill_pct": -0.14,
+          "excess_sharpe": -0.021,
+          "psr": 0.483,
+          "max_dd_pct": -0.88,
+          "fills": 378,
+          "fees_usd": 42.5,
+          "roll_costs_usd": 10.29,
+          "total_cost_usd": 47.37,
+          "total_cost_bps": 47.37,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "BLOCKED"
+        },
+        "deltas_post_vs_pre": {
+          "fills_delta": -1696,
+          "fills_delta_pct": -81.8,
+          "ret_pct_delta": 3.7,
+          "excess_sharpe_delta": 0.478,
+          "fees_usd_delta": -177.1,
+          "total_cost_usd_delta": -218.49
+        }
+      },
+      "250k_cme_whole": {
+        "pre_fix_asym_nogate": {
+          "total_ret_pct": 20.58,
+          "vs_tbill_pct": 1.45,
+          "excess_sharpe": 0.475,
+          "psr": 0.835,
+          "max_dd_pct": -0.36,
+          "fills": 131,
+          "fees_usd": 122.4,
+          "roll_costs_usd": 36.1,
+          "total_cost_usd": 223.4,
+          "total_cost_bps": 8.94,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "H6-only PASS (H5 inactive; H3 0t)"
+        },
+        "only_sym_band_nogate": {
+          "total_ret_pct": 20.58,
+          "vs_tbill_pct": 1.45,
+          "excess_sharpe": 0.475,
+          "psr": 0.835,
+          "max_dd_pct": -0.36,
+          "fills": 131,
+          "fees_usd": 122.4,
+          "roll_costs_usd": 36.1,
+          "total_cost_usd": 223.4,
+          "total_cost_bps": 8.94,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "H6-only PASS (H5 inactive; H3 0t)"
+        },
+        "only_edge_gate_asym": {
+          "total_ret_pct": 20.58,
+          "vs_tbill_pct": 1.45,
+          "excess_sharpe": 0.475,
+          "psr": 0.835,
+          "max_dd_pct": -0.36,
+          "fills": 131,
+          "fees_usd": 122.4,
+          "roll_costs_usd": 36.1,
+          "total_cost_usd": 223.4,
+          "total_cost_bps": 8.94,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "H6-only PASS (H5 inactive; H3 0t)"
+        },
+        "post_fix_sym_and_gate": {
+          "total_ret_pct": 20.58,
+          "vs_tbill_pct": 1.45,
+          "excess_sharpe": 0.475,
+          "psr": 0.835,
+          "max_dd_pct": -0.36,
+          "fills": 131,
+          "fees_usd": 122.4,
+          "roll_costs_usd": 36.1,
+          "total_cost_usd": 223.4,
+          "total_cost_bps": 8.94,
+          "h5_carry_active_pct": 10.3,
+          "gate_label": "H6-only PASS (H5 inactive; H3 0t)"
+        },
+        "deltas_post_vs_pre": {
+          "fills_delta": 0,
+          "fills_delta_pct": 0.0,
+          "ret_pct_delta": 0.0,
+          "excess_sharpe_delta": 0.0,
+          "fees_usd_delta": 0.0,
+          "total_cost_usd_delta": 0.0
+        }
+      }
+    },
+    "config_alignment": {
+      "fields": {
+        "margin_model": {
+          "backtest_default": "cme",
+          "runtime_paper_default": "cfd",
+          "runtime_ibkr_default": "cme",
+          "ibkr_aligned": true
+        },
+        "edge_cost_gate_enabled": {
+          "backtest_default": true,
+          "runtime_paper_default": true,
+          "runtime_ibkr_default": true,
+          "ibkr_aligned": true
+        },
+        "fractional": {
+          "backtest_whole_lots_flag": false,
+          "runtime_paper_default": true,
+          "runtime_ibkr_default": false,
+          "ibkr_aligned": true
+        },
+        "anxiety_mult": {
+          "backtest_default": 0.9,
+          "runtime_ibkr_default": 0.9,
+          "ibkr_aligned": true
+        },
+        "rebalance_band": {
+          "backtest_default": 0.25,
+          "runtime_ibkr_default": 0.25,
+          "ibkr_aligned": true
+        },
+        "sigma_target_ann": {
+          "backtest_default": 0.1,
+          "runtime_ibkr_default": 0.1,
+          "ibkr_aligned": true
+        },
+        "book_risk_frac": {
+          "backtest_default": 0.006,
+          "runtime_ibkr_default": 0.006,
+          "ibkr_aligned": true
+        },
+        "tbill_rate": {
+          "backtest_default": 0.0425,
+          "runtime_ibkr_default": 0.0425,
+          "ibkr_aligned": true
+        },
+        "conflicts_enabled": {
+          "backtest_default": false,
+          "runtime_ibkr_default": true,
+          "note": "Backtest disables live CFR conflict polling (no historical archive); live enables unless MSA_CONFLICTS=0."
+        }
+      }
+    }
+  },
+  "live_ibkr_gateway_probe": {
+    "configured_account_id": null,
+    "client_portal_url": "https://127.0.0.1:5000/v1/api",
+    "tcp_ports": {
+      "tws_paper_7497": false,
+      "ib_gateway_paper_4002": false,
+      "client_portal_5000": false
+    },
+    "client_portal_auth": {
+      "reachable": false,
+      "authenticated": false,
+      "detail": "ConnectError: [Errno 1] Operation not permitted"
+    },
+    "live_ibkr_paper_ready": false
+  },
+  "ibkr_http_wire_order_path_audit": {
+    "all_passed": true,
+    "passed_count": 9,
+    "total_checks": 9,
+    "checks": [
+      {
+        "check": "auth_and_realtime_6509_gate",
+        "passed": true,
+        "detail": "live=(True,ibkr_realtime_live_6509_R), delayed=(False,ibkr_non_realtime_6509(D))"
+      },
+      {
+        "check": "bracket_entry_conid_and_reply_confirm",
+        "passed": true,
+        "detail": "local_pos=1, broker_pos=1, legs=2, conid_attached=True"
+      },
+      {
+        "check": "reconcile_clean_with_working_protective_stop",
+        "passed": true,
+        "detail": "is_clean=True, broker_open_stops=['IBW-STP-1'], breaches=[]"
+      },
+      {
+        "check": "parity_shadow_price_independent_of_broker_fill",
+        "passed": true,
+        "detail": "intended=70.0, simulated=70.0, broker=70.05"
+      },
+      {
+        "check": "exit_standalone_mkt_no_dangling_stop",
+        "passed": true,
+        "detail": "exit_legs=1, reduceOnly=True, open_stops_left=0, recon_clean=True"
+      },
+      {
+        "check": "drop_copy_mismatch_halts_engine",
+        "passed": true,
+        "detail": "drop_copy_mismatches=['drop_copy_only:IBW-FAKE-DRIFT'], breaker=halted"
+      },
+      {
+        "check": "crash_unknown_duplicate_and_reconnect_recovery",
+        "passed": true,
+        "detail": "unk=UNKNOWN, restart_frozen=True, blocked=uncertain_orders_pending_reconciliation, recovered=True"
+      },
+      {
+        "check": "kill_switch_standalone_flatten_latency_and_locked_persistence",
+        "passed": true,
+        "detail": "total_ms=0.55, kill_legs=1, flat=True, locked_after_restart=True, audit_entries=27, chain_ok=True (ok)"
+      },
+      {
+        "check": "burnin_frozen_criteria_delayed_reject_and_audit_chain",
+        "passed": true,
+        "detail": "digest=862dc2d0d43f, delayed_blocked=True, session_status=PASS, chain_ok=True"
+      }
+    ]
+  }
+}

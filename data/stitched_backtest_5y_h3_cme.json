@@ -1,0 +1,208 @@
+{
+  "metadata": {
+    "source": "cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv",
+    "years_requested": 5,
+    "start_date": "2021-10-22",
+    "end_date": "2026-12-09",
+    "roots": {
+      "CL": {
+        "total_days": 1285,
+        "observed_curve_days": 41,
+        "roll_events": 61,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1285,
+        "iv_days": 1284
+      },
+      "GC": {
+        "total_days": 1289,
+        "observed_curve_days": 55,
+        "roll_events": 31,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1289,
+        "iv_days": 1288
+      },
+      "NG": {
+        "total_days": 1286,
+        "observed_curve_days": 34,
+        "roll_events": 61,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1286,
+        "iv_days": 0
+      },
+      "SI": {
+        "total_days": 1288,
+        "observed_curve_days": 76,
+        "roll_events": 26,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1288,
+        "iv_days": 0
+      },
+      "HG": {
+        "total_days": 1288,
+        "observed_curve_days": 76,
+        "roll_events": 26,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1288,
+        "iv_days": 0
+      },
+      "ZC": {
+        "total_days": 1288,
+        "observed_curve_days": 76,
+        "roll_events": 26,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1288,
+        "iv_days": 0
+      },
+      "ZS": {
+        "total_days": 1289,
+        "observed_curve_days": 119,
+        "roll_events": 25,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1289,
+        "iv_days": 0
+      },
+      "ZW": {
+        "total_days": 1289,
+        "observed_curve_days": 76,
+        "roll_events": 26,
+        "start": "2021-10-22",
+        "end": "2026-12-09",
+        "cot_days": 1289,
+        "iv_days": 0
+      }
+    },
+    "cot_records": 4384,
+    "ovx_days": 4331,
+    "gvz_days": 4331
+  },
+  "results": [
+    {
+      "label": "balanced",
+      "preset": "balanced",
+      "dataset": "cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv",
+      "oos_window": "2022-10-24 -> 2026-12-09",
+      "oos_days": 1038,
+      "anxiety_mult": 0.9,
+      "final_equity": 11672.23,
+      "total_ret_pct": 16.72,
+      "cagr_pct": 3.82,
+      "ann_vol_pct": 1.27,
+      "excess_sharpe_vs_tbill": -0.385,
+      "sortino": -0.52,
+      "max_dd_pct": -0.81,
+      "calmar": 4.7,
+      "psr_gt_zero": 0.216,
+      "tbill_ret_pct": 19.13,
+      "vs_tbill_pct": -2.41,
+      "fear_ablation_pct": 0.89,
+      "trim_ablation_pct": 0.6,
+      "passive_roll_pct": 43.76,
+      "trading_pnl_ex_tbill": -209.53,
+      "tbill_interest": 1881.76,
+      "fees": 153.8,
+      "fills": 1441,
+      "closed_trades": 219,
+      "max_margin_util_pct": 3.6,
+      "max_gross_x": 0.49,
+      "breaker_trips": 0,
+      "locked": false,
+      "regime_pct": {
+        "calm": 67.9,
+        "anxiety": 17.6,
+        "panic": 12.9,
+        "euphoria": 1.6
+      },
+      "pnl_by_root": {
+        "GC": 203.56,
+        "SI": 23.59,
+        "HG": -30.97,
+        "ZC": -50.27,
+        "ZW": -92.27,
+        "NG": -108.41,
+        "ZS": -119.42,
+        "CL": -189.13
+      },
+      "fills_by_root": {
+        "CL": 211,
+        "GC": 275,
+        "NG": 45,
+        "SI": 171,
+        "HG": 173,
+        "ZC": 206,
+        "ZS": 218,
+        "ZW": 142
+      },
+      "pnl_by_sleeve": {
+        "H5+H6": -391.71,
+        "H3": 28.37,
+        "other": 0.0
+      },
+      "h56_excess_sharpe": -0.746,
+      "h56_excess_return_pct": -3.92,
+      "h56_trades": 1318,
+      "h3_excess_sharpe": 0.197,
+      "h3_excess_return_pct": 0.28,
+      "h3_trades": 58,
+      "roll_costs": 23.35,
+      "total_cost_usd": 189.41,
+      "total_cost_bps": 189.41,
+      "avg_gross_x": 0.357,
+      "avg_margin_util_pct": 2.58,
+      "stop_exits": 5,
+      "h5_carry_active": false,
+      "h5_carry_active_pct": 10.3,
+      "gate_label": "BLOCKED",
+      "oos_gate": {
+        "generated_at": "2026-12-11T06:43:48.669377+00:00",
+        "dataset": "cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv",
+        "oos_window": "2022-10-24 -> 2026-12-09",
+        "oos_days": 1038,
+        "strategy_profile": "balanced",
+        "anxiety_mult": 0.9,
+        "portfolio_excess_sharpe": -0.385,
+        "portfolio_return_pct": 16.72,
+        "tbill_return_pct": 19.13,
+        "vs_tbill_pct": -2.41,
+        "fear_ablation_pct": 0.89,
+        "max_dd_pct": -0.81,
+        "components": {
+          "H5+H6": {
+            "component": "H5+H6",
+            "passed": false,
+            "excess_sharpe_vs_tbill": -0.746,
+            "excess_return_pct": -3.92,
+            "oos_days": 1038,
+            "trades": 1318,
+            "reason": "FAIL: excess Sharpe -0.75 (need > 0) or excess return -3.92% <= 0 over 1038 OOS sessions"
+          },
+          "H3": {
+            "component": "H3",
+            "passed": true,
+            "excess_sharpe_vs_tbill": 0.197,
+            "excess_return_pct": 0.28,
+            "oos_days": 1038,
+            "trades": 58,
+            "reason": "PASS: excess Sharpe +0.20 > 0 (+0.28% vs T-bills, 58 trades)"
+          }
+        },
+        "approved_for_live": false,
+        "blockers": [
+          "H5+H6 direction book failed OOS gate (FAIL: excess Sharpe -0.75 (need > 0) or excess return -3.92% <= 0 over 1038 OOS sessions)",
+          "Portfolio excess Sharpe -0.39 / vs T-bill -2.41% failed > 0"
+        ]
+      }
+    }
+  ],
+  "walk_forward": null,
+  "signal_validation_suite": null,
+  "anxiety_ablation": null,
+  "stress_suite": null,
+  "sentinel_replay": []
+}
