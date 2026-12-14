@@ -242,16 +242,20 @@ def effectiveness(
     mdd = max_drawdown(eq)
     years = max(len(r) / periods, 1e-9)
     cagr = (eq[-1] / eq[0]) ** (1 / years) - 1.0 if eq[0] > 0 and eq[-1] > 0 else None
-    calmar = None if cagr is None or mdd <= 1e-12 else cagr / mdd
     nz = [x for x in r if abs(x) > 1e-12]
     hit = sum(1 for x in nz if x > 0) / len(nz) if nz else None
-    excess = beats = sh_x = None
+    excess = beats = sh_x = tb_cagr = None
     if tbill is not None and len(tbill) == n and tbill[0] > 0:
         tb_tot = tbill[-1] / tbill[0] - 1.0
         excess = tot - tb_tot
         beats = excess > 1e-9
         rt = returns_from_equity(tbill)
         sh_x = sharpe([a - b for a, b in zip(r, rt, strict=True)], periods)
+        if tbill[-1] > 0:
+            tb_cagr = (tbill[-1] / tbill[0]) ** (1 / years) - 1.0
+    # Excess Calmar over T-bills (consistent with backtest.runner._equity_metrics) when T-bill curve is available
+    ex_cagr = (cagr - tb_cagr) if (cagr is not None and tb_cagr is not None) else cagr
+    calmar = None if ex_cagr is None or mdd <= 1e-12 else ex_cagr / mdd
     return Effectiveness(book, n, tot, sharpe(r, periods), sortino(r, periods), calmar, mdd, hit, excess, beats, sh_x)
 
 

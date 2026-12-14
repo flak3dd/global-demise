@@ -12,10 +12,12 @@ never reach logs, ``provider_health`` or the API.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 from collections.abc import Sequence
@@ -112,6 +114,23 @@ def resolve_barchart_api_key(explicit: str | None = None) -> str | None:
     return None
 
 
+def validate_barchart_base_url(url: str) -> str:
+    """Validate that ``base_url`` uses HTTPS to Barchart (or localhost/127.0.0.1 for local mock tests)."""
+    cleaned = (url or DEFAULT_BARCHART_BASE_URL).strip().rstrip("/")
+    parsed = urllib.parse.urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    scheme = (parsed.scheme or "").lower()
+    is_local = host in {"127.0.0.1", "localhost", "::1"}
+    is_barchart = host == "barchart.com" or host.endswith(".barchart.com")
+    if is_local and scheme in {"http", "https"}:
+        return cleaned
+    if scheme == "https" and is_barchart:
+        return cleaned
+    raise BarchartAPIError(
+        f"Untrusted BARCHART_BASE_URL ({scheme}://{host or '?'}): must be https://*.barchart.com"
+    )
+
+
 def resolve_barchart_base_url(explicit: str | None = None) -> str:
     raw = (
         explicit
@@ -119,7 +138,7 @@ def resolve_barchart_base_url(explicit: str | None = None) -> str:
         or os.environ.get("MSA_BARCHART_BASE_URL")
         or DEFAULT_BARCHART_BASE_URL
     ).strip()
-    return (raw or DEFAULT_BARCHART_BASE_URL).rstrip("/")
+    return validate_barchart_base_url(raw or DEFAULT_BARCHART_BASE_URL)
 
 
 def parse_barchart_price(raw: object) -> float | None:
@@ -138,6 +157,22 @@ def parse_barchart_price(raw: object) -> float | None:
         return None
     if not math.isfinite(val) or val <= -1000.0 or abs(val) >= 900_000.0:
         return None
+    return val
+
+
+def parse_barchart_volume(raw: object) -> float:
+    """Parse non-negative futures volume without applying the price sanity cap (>=900k)."""
+    if raw is None:
+        return 0.0
+    s = str(raw).strip().replace(",", "")
+    if not s or s.upper() in {"UNCH", "N/A", "NA", "--", "NULL"}:
+        return 0.0
+    try:
+        val = float(s)
+    except ValueError:
+        return 0.0
+    if not math.isfinite(val) or val <= 0.0:
+        return 0.0
     return val
 
 
@@ -205,22 +240,32 @@ def _opt_kind(row: dict[str, Any]) -> str | None:
 
 
 class BarchartClient:
-    def __init__(self, api_key: str, base_url: str = DEFAULT_BARCHART_BASE_URL) -> None:
+    def __init__(self, api_key: str, base_url: str = DEFAULT_BARCHART_BASE_URL, max_retries: int = 3) -> None:
         self.api_key = (api_key or "").strip()
-        self.base_url = (base_url or DEFAULT_BARCHART_BASE_URL).strip().rstrip("/")
+        self.base_url = validate_barchart_base_url(base_url or DEFAULT_BARCHART_BASE_URL)
+        self.max_retries = max(0, int(max_retries))
         install_token_redaction(self.api_key)
 
     # ---- transport ------------------------------------------------------------------------------
     def _get_json(self, endpoint: str, params: dict[str, Any], timeout: float = HTTP_TIMEOUT_S) -> dict[str, Any]:
         url = f"{self.base_url}/{endpoint}.json?" + urllib.parse.urlencode({**params, "apikey": self.api_key})
-        try:
-            payload = json.loads(http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace"))
-        except urllib.error.HTTPError as exc:
-            raise self._err(f"Barchart {endpoint} HTTP {exc.code}", exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise self._err(f"Barchart {endpoint} transport error: {type(exc).__name__}") from None
-        except ValueError:
-            raise self._err(f"Barchart {endpoint} returned invalid JSON") from None
+        payload: Any = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                payload = json.loads(http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace"))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
+                    time.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._err(f"Barchart {endpoint} HTTP {exc.code}", exc.code) from None
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._err(f"Barchart {endpoint} transport error: {type(exc).__name__}") from None
+            except ValueError:
+                raise self._err(f"Barchart {endpoint} returned invalid JSON") from None
         if not isinstance(payload, dict):
             raise self._err(f"Barchart {endpoint} returned unexpected payload")
         status = payload.get("status") or {}
@@ -249,29 +294,42 @@ class BarchartClient:
     def fetch_daily_bars(
         self, symbol: str, start_dt: datetime, end_dt: datetime, timeout: float = HTTP_TIMEOUT_S
     ) -> dict[date, DailyBar]:
-        payload = self._get_json(
-            "getHistory",
-            {
-                "symbol": symbol,
-                "type": "daily",
-                "startDate": start_dt.astimezone(ET).strftime("%Y%m%d"),
-                "endDate": end_dt.astimezone(ET).strftime("%Y%m%d"),
-                "order": "asc",
-            },
-            timeout,
-        )
+        cur_start = start_dt.astimezone(ET).date()
+        end_d = end_dt.astimezone(ET).date()
         out: dict[date, DailyBar] = {}
-        for r in self._results(payload):
-            ds = str(r.get("tradingDay") or r.get("timestamp") or "")[:10]
-            try:
-                d = date.fromisoformat(ds)
-            except ValueError:
-                continue
-            cleaned = _row_ohlc(r)
-            if cleaned is None:
-                continue
-            vol = max(0.0, _parse_num(r.get("volume")) or 0.0)
-            out[d] = (*cleaned, vol)
+        max_records = 10_000
+        for _ in range(20):
+            if cur_start > end_d:
+                break
+            payload = self._get_json(
+                "getHistory",
+                {
+                    "symbol": symbol,
+                    "type": "daily",
+                    "startDate": cur_start.strftime("%Y%m%d"),
+                    "endDate": end_d.strftime("%Y%m%d"),
+                    "order": "asc",
+                    "maxRecords": str(max_records),
+                },
+                timeout,
+            )
+            rows = self._results(payload)
+            last_d: date | None = None
+            for r in rows:
+                ds = str(r.get("tradingDay") or r.get("timestamp") or "")[:10]
+                try:
+                    d = date.fromisoformat(ds)
+                except ValueError:
+                    continue
+                last_d = d if last_d is None or d > last_d else last_d
+                cleaned = _row_ohlc(r)
+                if cleaned is None:
+                    continue
+                vol = parse_barchart_volume(r.get("volume"))
+                out[d] = (*cleaned, vol)
+            if len(rows) < max_records or last_d is None or last_d <= cur_start:
+                break
+            cur_start = last_d + timedelta(days=1)
         return out
 
     def fetch_intraday_bars(
@@ -298,7 +356,7 @@ class BarchartClient:
             cleaned = _row_ohlc(r)
             if cleaned is None:
                 continue
-            vol = max(0.0, _parse_num(r.get("volume")) or 0.0)
+            vol = parse_barchart_volume(r.get("volume"))
             out.append((ts, *cleaned, vol))
         out.sort(key=lambda b: b[0])
         return out
@@ -451,9 +509,11 @@ def download_barchart_universe_csvs(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     raw_dir = output_dir / "_raw_barchart"
-    raw_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_dir = raw_dir / "contracts"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     bc = client or BarchartClient(api_key, base_url=resolve_barchart_base_url(base_url))
+    bounded_workers = max(1, min(int(max_workers), 8))
 
     tasks: list[tuple[str, str, str]] = []
     for root in roots:
@@ -467,19 +527,46 @@ def download_barchart_universe_csvs(
     by_root: dict[str, dict[tuple[str, str], DailyBar]] = {r: {} for r in roots}
     contracts_fetched = 0
     contracts_empty = 0
+    contracts_resumed = 0
     errors: list[str] = []
 
-    def _pull(item: tuple[str, str, str]) -> tuple[str, str, dict[date, DailyBar]]:
+    def _pull(item: tuple[str, str, str]) -> tuple[str, str, dict[date, DailyBar], bool]:
         r_code, full_c, b_sym = item
+        ckpt_path = ckpt_dir / f"{b_sym}.csv"
+        if ckpt_path.is_file() and ckpt_path.stat().st_size > 0:
+            resumed_bars: dict[date, DailyBar] = {}
+            with ckpt_path.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    try:
+                        d_b = date.fromisoformat(row["date"])
+                        resumed_bars[d_b] = (
+                            float(row["open"]),
+                            float(row["high"]),
+                            float(row["low"]),
+                            float(row["close"]),
+                            float(row["volume"]),
+                        )
+                    except (KeyError, ValueError):
+                        continue
+            if resumed_bars:
+                return r_code, full_c, resumed_bars, True
         bars = bc.fetch_daily_bars(b_sym, start_dt, end_dt, timeout=20.0)
-        return r_code, full_c, bars
+        if bars:
+            with ckpt_path.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "open", "high", "low", "close", "volume"])
+                for d_bar, (o, h, lo, c, vol) in sorted(bars.items()):
+                    w.writerow([d_bar.isoformat(), f"{o:.6f}", f"{h:.6f}", f"{lo:.6f}", f"{c:.6f}", f"{vol:.0f}"])
+        return r_code, full_c, bars, False
 
-    if max_workers <= 1:
+    if bounded_workers <= 1:
         for t in tasks:
             try:
-                r_code, full_c, bars = _pull(t)
+                r_code, full_c, bars, resumed = _pull(t)
                 if bars:
                     contracts_fetched += 1
+                    if resumed:
+                        contracts_resumed += 1
                     for d_bar, ohlcv in bars.items():
                         by_root[r_code][(d_bar.isoformat(), full_c)] = ohlcv
                 else:
@@ -487,14 +574,16 @@ def download_barchart_universe_csvs(
             except BarchartAPIError as exc:
                 errors.append(f"{t[2]}: {exc}")
     else:
-        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+        with ThreadPoolExecutor(max_workers=bounded_workers) as pool:
             futs = {pool.submit(_pull, t): t for t in tasks}
             for fut in as_completed(futs):
                 _, _, b_sym = futs[fut]
                 try:
-                    r_code, full_c, bars = fut.result()
+                    r_code, full_c, bars, resumed = fut.result()
                     if bars:
                         contracts_fetched += 1
+                        if resumed:
+                            contracts_resumed += 1
                         for d_bar, ohlcv in bars.items():
                             by_root[r_code][(d_bar.isoformat(), full_c)] = ohlcv
                     else:
@@ -503,6 +592,7 @@ def download_barchart_universe_csvs(
                     errors.append(f"{b_sym}: {exc}")
 
     written_files: dict[str, str] = {}
+    file_checksums: dict[str, str] = {}
     rows_written = 0
     for root in roots:
         entries = by_root.get(root) or {}
@@ -517,19 +607,25 @@ def download_barchart_universe_csvs(
                 for (d_iso, code), (o, h, lo, c, vol) in sorted(entries.items()):
                     w.writerow([d_iso, code, f"{o:.6f}", f"{h:.6f}", f"{lo:.6f}", f"{c:.6f}", f"{vol:.0f}"])
         written_files[root] = str(norm_path)
+        file_checksums[root] = hashlib.sha256(norm_path.read_bytes()).hexdigest()
         rows_written += len(entries)
 
-    return {
+    manifest = {
         "provider": "barchart_ondemand",
+        "generated_at": datetime.now(UTC).isoformat(),
         "base_url": bc.base_url,
         "start": start_d.isoformat(),
         "end": end_d.isoformat(),
         "contracts_queried": len(tasks),
         "contracts_with_data": contracts_fetched,
+        "contracts_resumed_from_checkpoint": contracts_resumed,
         "contracts_empty": contracts_empty,
         "rows_written": rows_written,
         "roots_written": sorted(written_files),
         "files": written_files,
+        "sha256_by_root": file_checksums,
         "errors": errors[:25],
         "error_count": len(errors),
     }
+    (output_dir / "_ingest_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.data import barchart as barchart_mod
 from macrosentiment.data.barchart import (
@@ -156,7 +157,9 @@ def test_barchart_futures_option_surface_computes_iv_term_and_rr25(monkeypatch: 
             },
         ],
     }
-    monkeypatch.setattr(barchart_mod, "http_get_bytes", lambda url, timeout=6.0, headers=None: json.dumps(payload).encode())
+    monkeypatch.setattr(
+        barchart_mod, "http_get_bytes", lambda url, timeout=6.0, headers=None: json.dumps(payload).encode()
+    )
     client = BarchartClient("test_bc_key_123456")
     surf = client.fetch_futures_option_surface("ZC", now_utc=now)
     assert surf.etf_symbol == "ZC_FUTOPT"
@@ -184,7 +187,9 @@ def test_live_feed_falls_back_to_cnbc_when_barchart_errors(monkeypatch: pytest.M
             {"tradeTime": "20261210", "open": "70.0", "high": "71.0", "low": "69.5", "close": "70.5", "volume": "1000"}
         ],
     )
-    dm, src = feed._fetch_daily_map("CL*1", "@CL.1", datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 11, tzinfo=UTC))
+    dm, src = feed._fetch_daily_map(
+        "CL*1", "@CL.1", datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 11, tzinfo=UTC)
+    )
     assert src == "cnbc"
     assert dm[date(2026, 12, 10)][3] == pytest.approx(70.5)
 
@@ -238,11 +243,11 @@ def test_enumerate_and_ingest_barchart_universe_unlocks_full_carry(
     assert audit["overall_carry_active_pct"] >= 99.0
     assert all(audit["roots"][r]["status"] == "PASS" for r in UNIVERSE_ORDER)
 
-    # Also verify CLI `normalize` handles Barchart tradingDay + CBOT 1/8th fractions
+    # Also verify CLI `normalize` handles Barchart tradingDay + CBOT 1/8th fractions + >=900k volumes + manifest
     raw_in = tmp_path / "raw_vendor"
     raw_in.mkdir()
     (raw_in / "ZCH26.csv").write_text(
-        "symbol,tradingDay,open,high,low,close,volume\nZCH26,2026-01-15,450-0,452-4,449-2,451-6,91000\n",
+        "symbol,tradingDay,open,high,low,close,volume\nZCH26,2026-01-15,450-0,452-4,449-2,451-6,1250000\n",
         encoding="utf-8",
     )
     norm_out = tmp_path / "norm_out"
@@ -250,3 +255,10 @@ def test_enumerate_and_ingest_barchart_universe_unlocks_full_carry(
     assert norm_res["rows_kept"] == 1
     written_txt = (norm_out / "ZC_contracts.csv").read_text(encoding="utf-8")
     assert "451.750000" in written_txt
+    assert "1250000" in written_txt
+    assert (norm_out / "_ingest_manifest.json").is_file()
+    assert (out_dir / "_ingest_manifest.json").is_file()
+
+    # Untrusted plain-HTTP non-localhost base URL must be rejected
+    with pytest.raises(BarchartAPIError, match="Untrusted BARCHART_BASE_URL"):
+        BarchartClient("bc_test_key", base_url="http://evil.example.com")

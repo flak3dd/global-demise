@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import subprocess
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,38 @@ DEFAULT_MIN_EXCESS_SHARPE = 0.0
 MIN_CARRY_COVERAGE_PCT = 80.0
 DEFAULT_MAX_GATE_AGE_DAYS = 90
 _IBKR_PAPER_ACCT_RE = re.compile(r"^(DU|DF)[0-9A-Z]{5,12}$")
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def current_code_commit() -> str | None:
+    """Latest git commit touching ``backend/src`` (plus ``-dirty`` if uncommitted code edits exist)."""
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(_REPO_ROOT), "log", "-n", "1", "--format=%h", "--", "backend/src"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        sha = res.stdout.strip() if res.returncode == 0 else ""
+        if not sha:
+            return None
+        st = subprocess.run(
+            ["git", "-C", str(_REPO_ROOT), "status", "--porcelain", "--", "backend/src"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if st.returncode == 0 and st.stdout.strip():
+            return f"{sha}-dirty"
+        return sha
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+class OOSGateKeyError(RuntimeError):
+    """Raised when a configured OOS gate signing-key file is unreadable or empty (fail closed)."""
 
 
 def is_ibkr_paper_account(account_id: str) -> bool:
@@ -35,16 +68,21 @@ def is_ibkr_paper_account(account_id: str) -> bool:
 
 
 def resolve_oos_gate_signing_key() -> bytes | None:
-    """Resolve optional HMAC-SHA256 signing key for ``oos_gate.json`` from file or env."""
+    """Resolve optional HMAC-SHA256 signing key for ``oos_gate.json`` from file or env.
+
+    Fails closed (raises :class:`OOSGateKeyError`) when a ``*_SIGNING_KEY_FILE`` env var is set
+    but unreadable or empty, matching ``BARCHART_API_KEY_FILE`` semantics.
+    """
     for file_env in ("MSA_OOS_GATE_SIGNING_KEY_FILE", "MSA_BURNIN_SIGNING_KEY_FILE"):
         p = (os.environ.get(file_env) or "").strip()
         if p:
             try:
                 raw = Path(p).expanduser().read_text(encoding="utf-8").strip()
-                if raw:
-                    return raw.encode("utf-8")
-            except OSError:
-                pass
+            except OSError as exc:
+                raise OOSGateKeyError(f"{file_env} is not readable ({type(exc).__name__})") from None
+            if not raw:
+                raise OOSGateKeyError(f"{file_env} is empty")
+            return raw.encode("utf-8")
     for val_env in ("MSA_OOS_GATE_SIGNING_KEY", "MSA_BURNIN_SIGNING_KEY"):
         raw = (os.environ.get(val_env) or "").strip()
         if raw:
@@ -439,6 +477,8 @@ def check_live_trading_allowed(
     signing_key: bytes | None = None,
     require_hmac: bool = False,
     max_age_days: int = DEFAULT_MAX_GATE_AGE_DAYS,
+    expected_code_commit: str | None = None,
+    expected_config_hash: str | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify whether live capital execution is allowed for the currently enabled hypotheses."""
     if report is None:
@@ -449,10 +489,29 @@ def check_live_trading_allowed(
         ]
 
     reasons: list[str] = list(report.blockers)
-    key = signing_key if signing_key is not None else resolve_oos_gate_signing_key()
+    try:
+        key = signing_key if signing_key is not None else resolve_oos_gate_signing_key()
+    except OOSGateKeyError as exc:
+        if str(exc) not in reasons:
+            reasons.append(str(exc))
+        key = None
     for issue in report.verify_integrity(signing_key=key, require_hmac=require_hmac, max_age_days=max_age_days):
         if issue not in reasons:
             reasons.append(issue)
+    if expected_code_commit is not None and (not report.code_commit or report.code_commit != expected_code_commit):
+        msg = (
+            f"OOS gate code_commit mismatch (gate={report.code_commit!r}, "
+            f"current={expected_code_commit!r}); regenerate oos_gate.json on current code"
+        )
+        if msg not in reasons:
+            reasons.append(msg)
+    if expected_config_hash is not None and (not report.config_hash or report.config_hash != expected_config_hash):
+        msg = (
+            f"OOS gate config_hash mismatch (gate={report.config_hash!r}, "
+            f"current={expected_config_hash!r}); regenerate oos_gate.json on current config"
+        )
+        if msg not in reasons:
+            reasons.append(msg)
     if report.signal_suite_passed is False:
         msg = "Frozen 13-check Signal/LOMO validation suite did not pass"
         if msg not in reasons:

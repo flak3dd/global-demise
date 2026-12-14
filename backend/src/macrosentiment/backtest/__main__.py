@@ -30,8 +30,16 @@ from macrosentiment.backtest.stitched_data import (
     fetch_pit_cot_history,
     load_contracts_from_csv_dir,
 )
-from macrosentiment.config import DEFAULT_MIN_TRADE_NOTIONAL, PILOT_CONCENTRATED_ROOTS, STRATEGY_PROFILES
+from macrosentiment.config import (
+    DEFAULT_MIN_TRADE_NOTIONAL,
+    PILOT_CONCENTRATED_ROOTS,
+    STRATEGY_PROFILES,
+    Settings,
+    config_hash,
+    effective_config,
+)
 from macrosentiment.core.commodity import UNIVERSE_ORDER
+from macrosentiment.core.oos_gate import current_code_commit, evaluate_oos_gate
 from macrosentiment.data.barchart import download_barchart_universe_csvs, resolve_barchart_api_key
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
@@ -411,28 +419,71 @@ def main(argv: list[str] | None = None) -> int:
         else next((r for r in results if abs(r.anxiety_mult - 0.90) < 1e-6), results[0])
     )
     if args.write_gate and primary.oos_gate is not None:
-        gate_out = primary.oos_gate
+        g0 = primary.oos_gate
+        git_sha = current_code_commit()
+        prof = STRATEGY_PROFILES[args.profile]
+        cfg_digest = config_hash(
+            effective_config(
+                Settings.from_env(),
+                profile_name=prof.name,
+                profile_weights={},
+                profile_effective=prof.as_dict(),
+                profile_base=prof.as_dict(),
+            )
+        )
         if signal_suite_result is not None:
             # The frozen 13-check Signal/LOMO verdict is a hard promotion input (never an advisory printout).
             arm_full = signal_suite_result.arms["H5+H6"]
             top1 = arm_full.concentration.top1_root
             drop_top1 = next((le for le in signal_suite_result.lomo if le.dropped_root == top1), None)
+            v56 = g0.components["H5+H6"]
+            v3 = g0.components["H3"]
+            gate_out = evaluate_oos_gate(
+                dataset=g0.dataset,
+                oos_window=g0.oos_window,
+                oos_days=g0.oos_days,
+                strategy_profile=g0.strategy_profile,
+                anxiety_mult=g0.anxiety_mult,
+                portfolio_excess_sharpe=g0.portfolio_excess_sharpe,
+                portfolio_return_pct=g0.portfolio_return_pct,
+                tbill_return_pct=g0.tbill_return_pct,
+                fear_ablation_pct=g0.fear_ablation_pct,
+                max_dd_pct=g0.max_dd_pct,
+                h56_excess_sharpe=v56.excess_sharpe_vs_tbill,
+                h56_excess_return_pct=v56.excess_return_pct,
+                h56_trades=v56.trades,
+                h3_excess_sharpe=v3.excess_sharpe_vs_tbill,
+                h3_excess_return_pct=v3.excess_return_pct,
+                h3_trades=v3.trades,
+                h5_carry_active=g0.h5_carry_active,
+                h5_carry_active_pct=g0.h5_carry_active_pct,
+                cvar_95_pct=g0.cvar_95_pct,
+                fear_cvar_reduction_pct=g0.fear_cvar_reduction_pct,
+                signal_suite_passed=bool(signal_suite_result.passed),
+                pooled_psr=float(arm_full.walk_forward.pooled_psr_gt_zero),
+                active_roots_traded=int(arm_full.concentration.n_active_roots),
+                lomo_drop_top1_exsh=(float(drop_top1.pooled_excess_sharpe) if drop_top1 is not None else None),
+                code_commit=git_sha,
+                config_hash=cfg_digest,
+            )
             suite_blockers = [
                 f"Signal/LOMO check failed: {c['name']}: {c['detail']}"
                 for c in signal_suite_result.checks
                 if not c["passed"]
             ]
-            gate_out = replace(
-                gate_out,
-                signal_suite_passed=bool(signal_suite_result.passed),
-                pooled_psr=float(arm_full.walk_forward.pooled_psr_gt_zero),
-                active_roots_traded=int(arm_full.concentration.n_active_roots),
-                lomo_drop_top1_exsh=(float(drop_top1.pooled_excess_sharpe) if drop_top1 is not None else None),
-                blockers=[*gate_out.blockers, *suite_blockers],
-                approved_for_live=bool(gate_out.approved_for_live and signal_suite_result.passed),
-            )
-        gate_out.save(args.gate_path)
-        print(f"\nWrote OOS promotion gate -> {args.gate_path} (approved_for_live={gate_out.approved_for_live})")
+            if suite_blockers:
+                gate_out = replace(
+                    gate_out,
+                    blockers=[*gate_out.blockers, *suite_blockers],
+                    approved_for_live=False,
+                )
+        else:
+            gate_out = replace(g0, code_commit=git_sha, config_hash=cfg_digest)
+        gate_out = gate_out.save(args.gate_path)
+        print(
+            f"\nWrote OOS promotion gate -> {args.gate_path} "
+            f"(approved_for_live={gate_out.approved_for_live}, signature_mode={gate_out.signature_mode})"
+        )
         for b in gate_out.blockers:
             print(f"  BLOCKER: {b}")
 

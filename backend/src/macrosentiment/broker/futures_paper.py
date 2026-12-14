@@ -1229,6 +1229,7 @@ class ShadowSleeveBook:
     cumulative_swap_cost: float = 0.0
     cumulative_spread_cost: float = 0.0
     mco_liquidations: int = 0
+    recent_fills: list[tuple[str, float]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         self.peak_equity = self.cash
@@ -1297,6 +1298,7 @@ class ShadowSleeveBook:
         self.last_prices[root] = price
         self.contracts[root] = contract
         self.trades += 1
+        self.recent_fills.append((root, delta))
         self._update_dd()
 
     def accrue_tbill(self, rate: float) -> None:

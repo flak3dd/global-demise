@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -261,8 +262,14 @@ def test_oos_gate_evaluation_and_live_enforcement(tmp_path: Path):
     assert ok_fail is False and len(blockers_fail) >= 1
 
 
-def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
+def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from macrosentiment.config import config_hash
+    from macrosentiment.core.oos_gate import current_code_commit
+
     missing_gate = tmp_path / "missing_oos_gate.json"
+    monkeypatch.setenv("MSA_OOS_GATE_SIGNING_KEY", "unit-test-gate-key")
+    monkeypatch.delenv("MSA_OOS_GATE_SIGNING_KEY_FILE", raising=False)
+    monkeypatch.delenv("MSA_BURNIN_SIGNING_KEY_FILE", raising=False)
 
     # Paper mode is NEVER blocked even without a gate file, and exposes /api/oos-gate read-only
     paper_settings = Settings(
@@ -302,7 +309,10 @@ def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
     with pytest.raises(EngineError, match="OOS excess-Sharpe gate"):
         live_eng.start()
 
-    # Write a passing H5+H6 gate (H3 still unproven): live start() now succeeds, enabling H3 stays blocked
+    cur_sha = current_code_commit()
+    cur_cfg_hash = config_hash(live_eng._build_config_snapshot())
+
+    # Write a passing H5+H6 gate WITHOUT HMAC: live start() must reject unsigned artifacts
     pass_h56 = evaluate_oos_gate(
         dataset="cme_5y",
         oos_window="2022 -> 2026",
@@ -321,7 +331,40 @@ def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
         h3_excess_return_pct=0.0,
         h3_trades=0,
         signal_suite_passed=True,
+        code_commit=cur_sha,
+        config_hash=cur_cfg_hash,
     )
+    pass_h56.save(missing_gate, signing_key=b"")
+    with pytest.raises(EngineError, match="HMAC-SHA256"):
+        live_eng.start()
+
+    # Mismatched config_hash must also be blocked even when HMAC-signed
+    bad_cfg = evaluate_oos_gate(
+        dataset="cme_5y",
+        oos_window="2022 -> 2026",
+        oos_days=600,
+        strategy_profile="balanced",
+        anxiety_mult=0.90,
+        portfolio_excess_sharpe=0.65,
+        portfolio_return_pct=25.0,
+        tbill_return_pct=12.0,
+        fear_ablation_pct=2.5,
+        max_dd_pct=-5.5,
+        h56_excess_sharpe=0.68,
+        h56_excess_return_pct=13.0,
+        h56_trades=120,
+        h3_excess_sharpe=0.0,
+        h3_excess_return_pct=0.0,
+        h3_trades=0,
+        signal_suite_passed=True,
+        code_commit=cur_sha,
+        config_hash="0000000000000000",
+    )
+    bad_cfg.save(missing_gate)
+    with pytest.raises(EngineError, match="config_hash mismatch"):
+        live_eng.start()
+
+    # Properly HMAC-signed + commit/config-bound H5+H6 gate: live start() succeeds, enabling H3 stays blocked
     pass_h56.save(missing_gate)
     live_eng.start()
     assert live_eng.status == "running"
@@ -347,6 +390,8 @@ def test_engine_enforces_oos_gate_in_live_mode_and_exposes_api(tmp_path: Path):
         h3_excess_return_pct=4.5,
         h3_trades=22,
         signal_suite_passed=True,
+        code_commit=cur_sha,
+        config_hash=cur_cfg_hash,
     )
     pass_both.save(missing_gate)
     live_eng.set_hypothesis("H3", True)
@@ -433,6 +478,44 @@ def test_oos_gate_tamper_hmac_and_live_account_bypass_prevention(tmp_path: Path)
         live_ibkr_eng.start()
 
 
+def test_unreadable_signing_key_file_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from macrosentiment.core.oos_gate import OOSGateKeyError, resolve_oos_gate_signing_key
+
+    bad_key_file = tmp_path / "does_not_exist.key"
+    monkeypatch.setenv("MSA_OOS_GATE_SIGNING_KEY_FILE", str(bad_key_file))
+    with pytest.raises(OOSGateKeyError, match="not readable"):
+        resolve_oos_gate_signing_key()
+
+    empty_key_file = tmp_path / "empty.key"
+    empty_key_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("MSA_OOS_GATE_SIGNING_KEY_FILE", str(empty_key_file))
+    with pytest.raises(OOSGateKeyError, match="empty"):
+        resolve_oos_gate_signing_key()
+
+    # check_live_trading_allowed catches OOSGateKeyError and returns blocked (never unsigned pass)
+    rep = evaluate_oos_gate(
+        dataset="cme_5y",
+        oos_window="2022 -> 2026",
+        oos_days=600,
+        strategy_profile="balanced",
+        anxiety_mult=0.90,
+        portfolio_excess_sharpe=0.80,
+        portfolio_return_pct=31.0,
+        tbill_return_pct=12.0,
+        fear_ablation_pct=2.5,
+        max_dd_pct=-5.5,
+        h56_excess_sharpe=0.68,
+        h56_excess_return_pct=13.0,
+        h56_trades=120,
+        h3_excess_sharpe=0.0,
+        h3_excess_return_pct=0.0,
+        h3_trades=0,
+        signal_suite_passed=True,
+    )
+    ok, reasons = check_live_trading_allowed(rep, enabled_hypotheses={"H5", "H6"}, require_hmac=True)
+    assert ok is False and any("empty" in r for r in reasons)
+
+
 def test_stitched_backtest_runner_smoke():
     # Fast causal smoke run over 320 daily stitched sessions (60d cal + 260d OOS)
     feed = SyntheticCommodityFeed(seed=7)
@@ -462,3 +545,54 @@ def test_stitched_backtest_runner_smoke():
     assert math.isfinite(res.excess_sharpe_vs_tbill)
     assert res.oos_gate is not None
     assert "H5+H6" in res.oos_gate.components and "H3" in res.oos_gate.components
+
+
+def test_next_open_fills_gap_adjusts_book_and_twins():
+    from dataclasses import replace as dc_replace
+
+    feed = SyntheticCommodityFeed(seed=7)
+    bundle = feed.warmup_universe(warmup_days=320)
+    # Inject deterministic +0.50 overnight gap on every OOS session open after bar[60]
+    gapped_daily: dict[str, list[Any]] = {}
+    for r, bars in bundle.bars_by_root.items():
+        daily = [b for b in bars if b.session_close]
+        out_bars = []
+        for idx, b in enumerate(daily):
+            if idx >= 61:
+                out_bars.append(dc_replace(b, open=daily[idx - 1].close + 0.50))
+            else:
+                out_bars.append(b)
+        gapped_daily[r] = out_bars
+
+    univ = UniverseWarmupBundle(
+        bars_by_root=gapped_daily,
+        pit_records=[],
+        news_items=[],
+        provider_health={"source": "unit_test_next_open"},
+        option_surfaces={},
+        ticks_by_root={},
+    )
+    base_cfg = BacktestConfig(
+        label="SameClose",
+        preset="balanced",
+        active_roots=("CL", "GC"),
+        starting_equity=100_000.0,
+        cal_days=60,
+        anxiety_mult=0.90,
+        next_open_fills=False,
+    )
+    close_res = run_stitched_backtest(univ, base_cfg, dataset_label="unit_test_next_open")
+    open_res = run_stitched_backtest(
+        univ,
+        dc_replace(base_cfg, label="NextOpen", next_open_fills=True),
+        dataset_label="unit_test_next_open",
+    )
+    assert close_res.fills > 0 and open_res.fills == close_res.fills
+    assert open_res.final_equity != close_res.final_equity
+    # Twins must also be gap-adjusted in next-open mode (not pinned to same-close twin cash)
+    close_no_fear = round(close_res.total_ret_pct - close_res.fear_ablation_pct, 2)
+    open_no_fear = round(open_res.total_ret_pct - open_res.fear_ablation_pct, 2)
+    close_no_trim = round(close_res.total_ret_pct - close_res.trim_ablation_pct, 2)
+    open_no_trim = round(open_res.total_ret_pct - open_res.trim_ablation_pct, 2)
+    assert open_no_fear != close_no_fear
+    assert open_no_trim != close_no_trim

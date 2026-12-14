@@ -21,12 +21,13 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 import os
 import re
 import sys
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from macrosentiment.data.barchart import (  # noqa: E402
     DEFAULT_BARCHART_BASE_URL,
     download_barchart_universe_csvs,
     parse_barchart_price,
+    parse_barchart_volume,
     resolve_barchart_api_key,
 )
 
@@ -157,7 +159,7 @@ def normalize_csv_files(
                     rows_skipped += 1
                     continue
                 o, h, lo, c = o_p, h_p, lo_p, c_p
-                vol = max(0.0, parse_barchart_price(norm.get("volume")) or 0.0)
+                vol = parse_barchart_volume(norm.get("volume"))
                 if csi_grain_cents and root in ("ZC", "ZS", "ZW") and abs(c) < 50.0:
                     # Convert dollars/bushel -> cents/bushel to match SPECS[root] (CBOT quotes in cents)
                     o, h, lo, c = o * 100.0, h * 100.0, lo * 100.0, c * 100.0
@@ -165,6 +167,7 @@ def normalize_csv_files(
                 rows_kept += 1
 
     written_files: dict[str, str] = {}
+    sha256_by_root: dict[str, str] = {}
     for root in UNIVERSE_ORDER:
         entries = dedup.get(root)
         if not entries:
@@ -176,14 +179,21 @@ def normalize_csv_files(
             for (d_iso, code), (o, h, lo, c, vol) in sorted(entries.items()):
                 w.writerow([d_iso, code, f"{o:.6f}", f"{h:.6f}", f"{lo:.6f}", f"{c:.6f}", f"{vol:.0f}"])
         written_files[root] = str(out_path)
+        sha256_by_root[root] = hashlib.sha256(out_path.read_bytes()).hexdigest()
 
-    return {
+    manifest = {
+        "provider": "local_csv_normalize",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "input_files": [str(p) for p in input_paths],
         "rows_read": rows_read,
         "rows_kept": rows_kept,
         "rows_skipped": rows_skipped,
         "roots_written": sorted(written_files),
         "files": written_files,
+        "sha256_by_root": sha256_by_root,
     }
+    (output_dir / "_ingest_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
 
 
 def fetch_databento_glbx(
@@ -238,7 +248,11 @@ def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, 
             missing_roots.append(root)
             root_reports[root] = {"status": "MISSING", "bars": 0, "carry_active_pct": 0.0}
             continue
-        active_c = sum(1 for b in bars if abs(b.f2 - b.f1) > 1e-6 or abs(b.f3 - b.f1) > 1e-6)
+        active_c = sum(
+            1
+            for b in bars
+            if abs(b.f2 - b.f1) > 1e-6 and abs(b.f3 - b.f1) > 1e-6 and abs(b.f3 - b.f2) > 1e-6
+        )
         pct = round(active_c / len(bars) * 100.0, 2)
         total_bars += len(bars)
         carry_bars += active_c
@@ -254,7 +268,19 @@ def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, 
         }
 
     overall_carry_pct = round(carry_bars / total_bars * 100.0, 2) if total_bars > 0 else 0.0
-    licensed_ready = (not missing_roots) and overall_carry_pct >= min_carry_pct and total_bars >= 8 * 1000
+    all_roots_pass = (not missing_roots) and all(r.get("status") == "PASS" for r in root_reports.values())
+    span_days = 0
+    if meta.start_date and meta.end_date:
+        try:
+            span_days = (date.fromisoformat(meta.end_date) - date.fromisoformat(meta.start_date)).days
+        except ValueError:
+            span_days = 0
+    licensed_ready = (
+        all_roots_pass
+        and overall_carry_pct >= min_carry_pct
+        and span_days >= 3650
+        and total_bars >= 8 * 1000
+    )
     return {
         "directory": str(directory),
         "start_date": meta.start_date,
@@ -275,16 +301,15 @@ def main(argv: list[str] | None = None) -> int:
         "fetch-barchart",
         help="Fetch F1/F2/F3 expired & active contracts via Barchart OnDemand (BARCHART_API_KEY)",
     )
-    p_bc.add_argument("--start", default="2019-01-01", help="ISO start date (default: 2019-01-01)")
+    p_bc.add_argument("--start", default="2015-01-01", help="ISO start date (default: 2015-01-01)")
     p_bc.add_argument("--end", default=date.today().isoformat(), help="ISO end date (default: today)")
     p_bc.add_argument("--output-dir", type=Path, required=True, help="Output directory for normalized CSVs")
-    p_bc.add_argument("--api-key", default=None, help="Barchart OnDemand API key (default: $BARCHART_API_KEY)")
     p_bc.add_argument(
         "--base-url",
         default=None,
         help=f"Barchart OnDemand base URL (default: $MSA_BARCHART_BASE_URL or {DEFAULT_BARCHART_BASE_URL})",
     )
-    p_bc.add_argument("--max-workers", type=int, default=6, help="Parallel HTTP workers (default: 6)")
+    p_bc.add_argument("--max-workers", type=int, default=6, help="Parallel HTTP workers, clamped 1..8 (default: 6)")
     p_bc.add_argument("--roots", default=None, help="Optional comma-separated roots subset (e.g. CL,GC,HG)")
 
     p_fetch = sub.add_parser("fetch-databento", help="Fetch GLBX.MDP3 ohlcv-1d via DATABENTO_API_KEY")
@@ -305,11 +330,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     if args.cmd == "fetch-barchart":
-        key = resolve_barchart_api_key(args.api_key)
+        key = resolve_barchart_api_key()
         if not key:
             print(
-                "BLOCKED: BARCHART_API_KEY (or MSA_BARCHART_API_KEY) is not set. "
-                "Obtain an API key from https://www.barchart.com/ondemand/api and pass --api-key or export BARCHART_API_KEY.",
+                "BLOCKED: BARCHART_API_KEY_FILE or BARCHART_API_KEY (or MSA_BARCHART_API_KEY) is not set. "
+                "Obtain an API key from https://www.barchart.com/ondemand/api and set BARCHART_API_KEY_FILE.",
                 file=sys.stderr,
             )
             return 2
@@ -325,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             roots=roots or UNIVERSE_ORDER,
             base_url=args.base_url,
-            max_workers=args.max_workers,
+            max_workers=max(1, min(int(args.max_workers), 8)),
         )
         audit = audit_csv_dir(args.output_dir)
         print(json.dumps({"ingest": summary, "audit": audit}, indent=2))

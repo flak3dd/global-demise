@@ -120,7 +120,12 @@ from macrosentiment.core.features import (
     validate_commodity_bar,
 )
 from macrosentiment.core.gates import EntryGate, normalize_binding_gate
-from macrosentiment.core.oos_gate import OOSGateReport, check_live_trading_allowed, is_ibkr_paper_account
+from macrosentiment.core.oos_gate import (
+    OOSGateReport,
+    check_live_trading_allowed,
+    current_code_commit,
+    is_ibkr_paper_account,
+)
 from macrosentiment.core.ops_resilience import (
     ClockSyncStatus,
     audit_runtime_security,
@@ -3613,6 +3618,9 @@ class Engine:
             gate_path=self.settings.oos_gate_path,
             strategy_profile=self.profile.name,
             pre_event_trim_enabled=self.settings.pre_event_trim_enabled,
+            require_hmac=True,
+            expected_code_commit=current_code_commit(),
+            expected_config_hash=config_hash(self._build_config_snapshot()),
         )
 
     def _enforce_live_oos_gate(self, extra_hyp: str | None = None) -> None:
@@ -3624,15 +3632,19 @@ class Engine:
         """Current OOS promotion-gate verdict (read-only in paper mode, enforced in live mode)."""
         report = self._reload_oos_gate()
         enabled = {hid for hid, h in self.hypotheses.items() if h.enabled}
+        enforced = self._oos_gate_enforced()
         allowed, reasons = check_live_trading_allowed(
             report,
             enabled_hypotheses=enabled,
             gate_path=self.settings.oos_gate_path,
             strategy_profile=self.profile.name,
             pre_event_trim_enabled=self.settings.pre_event_trim_enabled,
+            require_hmac=enforced,
+            expected_code_commit=current_code_commit(),
+            expected_config_hash=config_hash(self._build_config_snapshot()),
         )
         return {
-            "enforced": self._oos_gate_enforced(),
+            "enforced": enforced,
             "paper_broker_account": self._is_paper_broker_account(),
             "execution_adapter": self.settings.execution_adapter,
             "gate_path": str(self.settings.oos_gate_path),

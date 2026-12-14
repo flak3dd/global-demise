@@ -33,11 +33,12 @@ from macrosentiment.config import (
     DEFAULT_MIN_TRADE_NOTIONAL,
     STRATEGY_PROFILES,
     Settings,
+    config_hash,
     max_gross_leverage,
 )
 from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityBar, CommodityFeatureEngine, CommodityFeatureParams
-from macrosentiment.core.oos_gate import OOSGateReport, evaluate_oos_gate
+from macrosentiment.core.oos_gate import OOSGateReport, current_code_commit, evaluate_oos_gate
 from macrosentiment.core.regime import (
     CalibrationGuard,
     Regime,
@@ -569,6 +570,16 @@ def _run_window(
             prev_h3_cum = 0.0
             prev_eq = cfg.starting_equity
             fills_seen = 0
+            twin_books = (
+                eng.ledgers.no_fear,
+                eng.ledgers.no_trim,
+                eng.ledgers.passive_roll,
+                eng.ledgers.fractional_shadow,
+                eng.ledgers.cfd_realistic,
+                eng.ledgers.whole_realistic,
+                *eng.ledgers.profile_books.values(),
+            )
+            twin_fills_seen: dict[str, int] = {b.name: len(b.recent_fills) for b in twin_books}
             cum_realized_by_sleeve: dict[str, float] = {"H5+H6": 0.0, "H3": 0.0, "other": 0.0}
 
             max_margin_util = 0.0
@@ -667,6 +678,27 @@ def _run_window(
                 fills_seen = len(eng.broker.fills)
 
                 if cfg.next_open_fills:
+                    for tb in twin_books:
+                        prev_tf = twin_fills_seen.get(tb.name, 0)
+                        if next_day_bars is not None:
+                            for t_root, t_delta in tb.recent_fills[prev_tf:]:
+                                cur_b = oos_by_day[d_key].get(t_root)
+                                nxt_b = next_day_bars.get(t_root)
+                                if (
+                                    cur_b is not None
+                                    and nxt_b is not None
+                                    and math.isfinite(nxt_b.open)
+                                    and nxt_b.open > 0.0
+                                    and cur_b.close > 0.0
+                                ):
+                                    tb.cash += (
+                                        -t_delta
+                                        * (nxt_b.open - cur_b.close)
+                                        * SPECS[t_root].exec_point_value(eng.settings.prefer_micro)
+                                    )
+                                    tb._update_dd()
+                        twin_fills_seen[tb.name] = len(tb.recent_fills)
+                    no_fear_eq_vals[-1] = eng.ledgers.no_fear.cash
                     eq = eng.broker.equity()
                     if daily_eq and math.isfinite(eq):
                         daily_eq[-1] = (daily_eq[-1][0], eq)
@@ -821,6 +853,8 @@ def _run_window(
                 h5_carry_active_pct=carry_pct,
                 cvar_95_pct=cvar_95_val,
                 fear_cvar_reduction_pct=fear_cvar_red,
+                code_commit=current_code_commit(),
+                config_hash=config_hash(eng._build_config_snapshot()),
             )
             h56_passed = bool(gate.components.get("H5+H6") and gate.components["H5+H6"].passed)
             if gate.approved_for_live:

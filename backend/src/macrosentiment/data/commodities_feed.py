@@ -30,6 +30,7 @@ from macrosentiment.core.pit import PITRecord, asof
 from macrosentiment.data.barchart import (
     BARCHART_MACRO_SYMBOLS,
     DEFAULT_BARCHART_BASE_URL,
+    BarchartAPIError,
     BarchartClient,
     _parse_barchart_ts,
     barchart_continuous_symbol,
@@ -285,12 +286,13 @@ class LiveCommodityFeed:
         """Daily OHLCV map and its source tag (``barchart`` | ``cnbc``). Raises only if the CNBC fallback fails."""
         if self.barchart is not None:
             cands = (barchart_syms,) if isinstance(barchart_syms, str) else barchart_syms
+            end_d = end_dt.date()
             for bsym in cands:
                 try:
                     dm = self.barchart.fetch_daily_bars(bsym, start_dt, end_dt, timeout)
-                except Exception:
+                except (BarchartAPIError, ValueError, OSError):
                     continue
-                if dm:
+                if dm and max(dm) >= end_d - timedelta(days=14):
                     return dm, "barchart"
         return _parse_daily_map(_fetch_cnbc_bars(cnbc_sym, "1D", start_dt, end_dt, timeout)), "cnbc"
 

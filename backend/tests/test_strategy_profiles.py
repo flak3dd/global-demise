@@ -209,7 +209,7 @@ def test_h3_geopolitical_guard_holds_for_every_profile(monkeypatch):
     def ctx(channel, urgency, thr):
         cl = SimpleNamespace(
             commodities=("CL",), urgency=urgency, retracted=False, rumor_only=False, channel=channel,
-            price_direction={"CL": 1}, cluster_id="c1",
+            price_direction={"CL": 1}, cluster_id="c1", tier1=True,
         )  # fmt: skip
         return SimpleNamespace(
             atr_1h=0.5, in_roll_window=False, event_blackout=False, root="CL", h3_min_urgency=thr,

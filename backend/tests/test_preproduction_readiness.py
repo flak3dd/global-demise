@@ -28,10 +28,10 @@ from macrosentiment.broker.execution_adapter import (
 )
 from macrosentiment.broker.futures_paper import FuturesPaperBroker
 from macrosentiment.broker.order_router import make_client_order_id
-from macrosentiment.config import Settings
+from macrosentiment.config import Settings, config_hash
 from macrosentiment.core.commodity import SPECS
 from macrosentiment.core.features import CommodityBar
-from macrosentiment.core.oos_gate import evaluate_oos_gate
+from macrosentiment.core.oos_gate import current_code_commit, evaluate_oos_gate
 from macrosentiment.core.ops_resilience import (
     SlidingWindowRateLimiter,
     audit_runtime_security,
@@ -182,7 +182,13 @@ class SimulatedLiveIBKR:
         raise KeyError(f"Unhandled mock endpoint {method} {endpoint}")
 
 
-def _write_passing_oos_gate(path: Path) -> None:
+def _write_passing_oos_gate(
+    path: Path,
+    *,
+    code_commit: str | None = None,
+    cfg_hash: str | None = None,
+    signing_key: bytes | None = None,
+) -> None:
     rep = evaluate_oos_gate(
         dataset="test_stitched_5y",
         oos_window="2022 -> 2026",
@@ -200,8 +206,11 @@ def _write_passing_oos_gate(path: Path) -> None:
         h3_excess_sharpe=0.0,
         h3_excess_return_pct=0.0,
         h3_trades=0,
+        signal_suite_passed=True,
+        code_commit=code_commit,
+        config_hash=cfg_hash,
     )
-    rep.save(path)
+    rep.save(path, signing_key=signing_key)
 
 
 def _make_live_engine(
@@ -400,9 +409,19 @@ def test_e2e_order_path_partial_reject_cancel_disconnect_duplicate_and_restart(t
 # ---- Pillar 2 & 4: Independent Reconciliation, Auto-Halt, Immutable Audit Trail & Drop-Copy -------
 
 
-def test_independent_reconciliation_halts_on_mismatch_and_verifies_immutable_audit(tmp_path: Path) -> None:
+def test_independent_reconciliation_halts_on_mismatch_and_verifies_immutable_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MSA_OOS_GATE_SIGNING_KEY", "test-preprod-gate-key")
+    monkeypatch.delenv("MSA_OOS_GATE_SIGNING_KEY_FILE", raising=False)
+    monkeypatch.delenv("MSA_BURNIN_SIGNING_KEY_FILE", raising=False)
     sim = SimulatedLiveIBKR(starting_equity=25_000.0)
     settings, eng = _make_live_engine(tmp_path, sim)
+    _write_passing_oos_gate(
+        settings.oos_gate_path,
+        code_commit=current_code_commit(),
+        cfg_hash=config_hash(eng._build_config_snapshot()),
+    )
     eng.start()
     assert eng.status == "running"
 

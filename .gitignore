@@ -11,8 +11,14 @@ frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo
 
-# Runtime data, logs & backups
-/data/
+# Runtime data, logs & backups (preserve audited JSON verification artifacts)
+/data/*
+!/data/oos_gate.json
+!/data/signal_lomo_validation_250k_cme.json
+!/data/signal_lomo_validation_licensed_250k_cme.json
+!/data/independent_audit_report.json
+!/data/stitched_backtest_5y_h3_cme.json
+!/data/stitched_backtest_5y_h3_cfd.json
 /backend/data/
 *.sqlite3
 *.sqlite3-*

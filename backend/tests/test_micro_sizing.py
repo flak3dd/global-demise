@@ -98,8 +98,11 @@ def test_live_cl_state_is_already_in_micro_lots_and_stop_cap_binds():
     assert min_equity_for_one_lot(EQ, f, b) == pytest.approx(EQ / f, abs=1.0)
     assert 400_000 < EQ / f < 425_000
     # The min-equity gate is computed with the MICRO point value (full size would be 10x).
+    chk_3 = check_min_account(equity=EQ, point_value=100.0, daily_atr=3.797, book_k_stop=3.0)
+    assert chk_3.book_min_equity == pytest.approx(542_429, rel=1e-3)
+    # Default book_k_stop=4.0 aligns with balanced profile dir_k_stop=4.0
     chk = check_min_account(equity=EQ, point_value=100.0, daily_atr=3.797)
-    assert chk.book_min_equity == pytest.approx(542_429, rel=1e-3)
+    assert chk.book_min_equity == pytest.approx(chk_3.book_min_equity * (4.0 / 3.0), rel=1e-6)
     assert check_min_account(equity=EQ, point_value=1_000.0, daily_atr=3.797).book_min_equity == pytest.approx(
         10 * chk.book_min_equity
     )

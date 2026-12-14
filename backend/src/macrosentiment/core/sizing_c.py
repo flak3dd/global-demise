@@ -260,7 +260,7 @@ def check_min_account(
     point_value: float,
     daily_atr: float,
     book_risk_frac: float = 0.006,
-    book_k_stop: float = 3.0,
+    book_k_stop: float = 4.0,  # aligned with balanced profile dir_k_stop=4.0
     h1_risk_frac: float = 0.0015,
     h1_k_stop: float = 2.0,
 ) -> TradeabilityCheck:

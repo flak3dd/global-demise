@@ -2,11 +2,12 @@
 
 - **Document Role:** Single canonical strategy, quantitative specification, empirical validation dossier, governance design, and operational runbook (supersedes all prior v3.2 specs, strategy reviews, third-party memos, Sentinel concept docs, gap-trim notes, and standalone runbooks).
 - **Strategy Version:** `v3.2.2` (Rebalanced Execution, Stitched Historical Backtester, PIT News Archive, Signal/LOMO Validation Suite, Closed-Loop Sentinel `v0.2-p3`, Institutional 8-Pillar Control Plane & 20-Session Burn-In Protocol)
-- **As-Of Date:** 2026-12-14 (`HEAD` commit `113346c` + uncommitted follow-up remediation described in §13.2)
-- **Live Capital Status:** **PAPER / RESEARCH VALIDATION — NOT YET APPROVED FOR LIVE FUNDING.**
-  - Machine-enforced OOS gate (`data/oos_gate.json`): **`BLOCKED`** on default fractional tiers (`H3` passes at `+0.195` Excess Sharpe over `58` PIT-news OOS trades, while `H5+H6` fails at `-0.116` CFD / `-0.746` CME).
-  - Free-data whole-lot pilot (`USD 250k`, `cme`): **`H6-only PASS` (`H5` carry inactive on `89.8%` of OOS)**; fails the strict 13-check frozen Signal/LOMO validation suite (`data/signal_lomo_validation_250k_cme.json`: pooled Excess Sharpe `+0.415 < +0.50`, `PSR 0.801 < 0.95`, `3/8` active roots, `HG` top-1 concentration `66.3% > 55%`, LOMO drop-top-1 `+0.123 < +0.25`).
-  - Two external **P0 gates** block Stage 1 funding: (1) procure a licensed 10-year individual-contract `F1/F2/F3` archive (`>= 80%` active carry coverage) and clear the 13-check Signal/LOMO suite, and (2) execute the 20-session IBKR Paper shadow burn-in on paid CME real-time Level 1 data.
+- **As-Of Date:** 2026-12-15 (audited code & preserved artifacts in `data/*.json`)
+- **Live Capital Status:** **BLOCKED — DO NOT FUND LIVE CAPITAL.**
+  - Machine-enforced OOS gate ([data/oos_gate.json](data/oos_gate.json), `signature_mode=hmac_sha256`, `signal_suite_passed=false`): **`BLOCKED`** on both the 5-year free cache and the 18-year Barchart licensed curve (`H5+H6` fails at `-0.443` ExSh / `-13.57%` vs T-bills on `4,486` licensed sessions).
+  - **18-year Barchart licensed curve (`2008-02-21 -> 2026-12-14`, `97.7%` strict pairwise-distinct `F1/F2/F3` carry; `99.7%` OOS carry):** Passing real F1/F2/F3 data exercises `H5` carry across `6/8` roots (`HG` concentration drops `99.7% -> 53.6%`), and `H5+H6` (`-0.182` pooled ExSh) outperforms both isolated arms (`H5-only -0.456`, `H6-only -0.243`), **but fails the 13-check Signal/LOMO suite** ([data/signal_lomo_validation_licensed_250k_cme.json](data/signal_lomo_validation_licensed_250k_cme.json): `6` checks fail — pooled ExSh `-0.182 < +0.50`, `PSR 0.222 < 0.95`, `1/5` positive folds, LOMO `-HG = -0.421 < +0.25`).
+  - **5-year free cache (`2021-10-22 -> 2026-12-09`, `10.2%–10.3%` carry):** Fails the 13-check suite ([data/signal_lomo_validation_250k_cme.json](data/signal_lomo_validation_250k_cme.json): `7` checks fail — `10.2% < 80%` carry coverage, `H5+H6` pooled ExSh `+0.398 < +0.50`, `PSR 0.791 < 0.95`, `HG 99.7% > 55%`, LOMO `-HG = -0.318`).
+  - Two **P0 gates** remain open: (1) achieve a positive, statistically significant, LOMO-resilient 13-check Signal/LOMO `PASS` on the licensed `F1/F2/F3` archive, and (2) execute the 20-session IBKR Paper shadow burn-in on paid CME real-time Level 1 data (`live_ibkr_paper_ready: false`).
 - **Reference Codebase:** `backend/src/macrosentiment/` (Python 3.11, FastAPI, SQLite WAL, property-tested core, React 19 Web Console, SwiftUI iOS Companion, and `MSA-Sentinel v0.2-p3`)
 - **Disclaimer:** This document describes a systematic quantitative research and paper-trading framework. It is not financial advice, an offer to manage capital, or a representation of audited live-account performance.
 
@@ -25,18 +26,18 @@
 5. **Hard machine-enforced gates before live capital:** Non-paper adapters (`ibkr`, `tradovate`, `rithmic`) enforce an OOS excess-Sharpe promotion gate (`core/oos_gate.py`), staged non-scalable capital caps (`core/staged_pilot.py`, Stage 1 `INFRASTRUCTURE_ONLY`), end-to-end OMS/reconciliation/drop-copy audit (`broker/order_router.py`), and a 20-session IBKR Paper burn-in protocol (`core/burnin.py`).
 6. **Live runs are locked against mid-session churn:** On `feed == "live"`, manual operator parameter edits are routed into isolated shadow/paper sleeves instead of corrupting the live track record, while `MSA-Sentinel v0.2-p3` runs closed-loop Walk-Forward PSR/DSR validation on real stitched bars and deploys only capped, auto-rollback-armed canary sleeves.
 
-### 1.2 Verified System Scorecard (As of 2026-12-12)
+### 1.2 Verified System Scorecard (As of 2026-12-15)
 
 | Dimension | Current Verified State | Code / Evidence Anchor |
 | :--- | :--- | :--- |
-| **Point-in-Time (PIT) Discipline** | Strictly causal `t-1` rolling statistics; CFTC COT gated at Fri 15:30 ET + 5m; no future option surface leakage; `6,351` PIT historical news items (`2021-10-22 -> 2026-12-11`) | `core/pit.py`, `core/features.py`, `data/news_archive.py`, `tests/test_warmup_pit.py` |
-| **Roll-Adjusted Continuity** | Additive Panama back-adjustment anchored to latest close; roll-gap-free held-contract returns; Sentinel stitcher repairs unadjusted live roll seams (`8/8` repaired across `33,308` real bars) | `backtest/stitched_data.py`, `core/commodity.py`, `sentinel/stitcher.py` |
-| **Fear-Layer Value Add (Ablation)** | Positive across 5-year OOS (`+4.61%` on `USD 250k` whole-lot; `+2.52%` on `USD 10k` CME frac; `+4.42%` on `USD 10k` CFD frac) and `33.3k` real bars | `backtest/runner.py`, `broker/futures_paper.py` |
-| **Rebalanced `ANXIETY` & Execution** | `ANXIETY = 0.90` + patient bands (`0.25` / `4.0 ATR`) lifted 33.3k-bar Sharpe `+2.83 -> +3.44` (-37% churn) and `USD 250k` 5y ExSh `+0.33 -> +0.47`; decoupling ablation (`1.00` vs `0.90`) confirmed `0.90` wins across all tiers | `core/risk.py`, `config.py`, `data/review_validation_250k_cme.json` |
-| **PIT News Archive & `H3` OOS** | `H3` evaluated causally on `6,351` archived headlines (`58` OOS trades): **`+0.197` CME / `+0.195` CFD Excess Sharpe** (`+0.28%` vs T-bills) — `H3` component `PASS`; full portfolio still `BLOCKED` by `H5+H6` | `data/news_archive.py`, `data/stitched_backtest_5y_h3_cme.json`, `data/oos_gate.json` |
-| **Signal & LOMO Validation Suite** | Frozen 13-check gate (`criteria_digest e076afaf...`) fails on free 5y data (`H5` carry only `10.2%` active; `USD 250k` pooled ExSh `+0.415`, `PSR 0.801`, `HG` `66.3%` share, LOMO drop-`HG` `+0.123`) | `backtest/runner.py`, `data/signal_lomo_validation_250k_cme.json`, `scripts/ingest_licensed_curve.py` |
-| **MSA-Sentinel (`v0.2-p3`) & Live Lock** | Closed-loop research-to-canary pipeline (stitched bars -> Walk-Forward PSR/DSR -> capped risk budgets -> `/api/canary/*` + 8 auto-rollback triggers); live runs auto-lock manual edits to isolated shadow sleeves | `sentinel/stitcher.py`, `sentinel/applier.py`, `engine.py`, `broker/futures_paper.py` |
-| **Institutional Control Plane & IBKR Wire Audit** | All 8 pre-production pillars + 20-session burn-in protocol + Web/iOS UI + preflight tool implemented; real-HTTP IBKR Client Portal wire-level audit **`9/9` passed** (`0.55 ms` local kill-switch); **live broker sandbox still untested** (`live_ibkr_paper_ready: false`) | `broker/order_router.py`, `broker/execution_adapter.py`, `core/burnin.py`, `data/independent_audit_report.json` |
+| **Point-in-Time (PIT) Discipline** | Strictly causal `t-1` rolling statistics; CFTC COT gated at Fri 15:30 ET + 5m; strictly-prior `t-1` IV/RR25/VIX/DXY; `6,351` PIT historical news items (`2021-10-22 -> 2026-12-11`) | `core/pit.py`, `core/features.py`, `data/news_archive.py`, `tests/test_warmup_pit.py` |
+| **Roll-Adjusted Continuity & Barchart** | Additive Panama back-adjustment anchored to latest close; Barchart OnDemand client (`getHistory`, `getQuote`, `getFuturesOptions`) + licensed `F1/F2/F3` ingest (`97.7%` strict carry across 8 roots, `2008-02-21 -> 2026-12-14`) | `backtest/stitched_data.py`, `data/barchart.py`, `scripts/ingest_licensed_curve.py` |
+| **Fear-Layer Value Add (Ablation)** | Post-follow-up (`kappa=0.50`, `$300`, fixed `concentration_cap`): `+0.04%`–`+1.12%` on `USD 250k` 5y (`-32.4%` CVaR95); `+1.51%`–`+3.72%` on `USD 10k` CME frac; `+0.49%` (`-14.4%` CVaR95) on 18y licensed curve | `backtest/runner.py`, `broker/futures_paper.py` |
+| **Rebalanced `ANXIETY` & Execution** | `ANXIETY = 0.90` + patient bands (`0.25` / `4.0 ATR`) + `$300` min notional; decoupling ablation (`1.00` vs `0.90`) confirmed `0.90` wins across all tiers; next-open sensitivity quantified in `§11.4a` | `core/risk.py`, `config.py`, `data/review_validation_250k_cme.json` |
+| **PIT News Archive & `H3` OOS** | `H3` evaluated causally on `6,351` archived headlines: `+0.197` CME / `+0.195` CFD ExSh (`58` trades, 5y frac) and `+0.221` ExSh (`21` trades, 18y `$250k` licensed); drops `+0.22 -> +0.05` (`USD 10k` CME) under `--next-open` | `data/news_archive.py`, `data/stitched_backtest_5y_h3_cme.json`, `data/oos_gate.json` |
+| **Signal & LOMO Validation Suite** | Frozen 13-check gate (`criteria_digest e076afaf...`) **FAILS** on both 5y free cache (`10.2%` carry, `H5+H6` pooled ExSh `+0.398`, `HG` `99.7%`) and 18y Barchart licensed curve (`99.7%` carry, `H5+H6` pooled ExSh `-0.182`, `6/8` roots, `HG` `53.6%`) | `data/signal_lomo_validation_250k_cme.json`, `data/signal_lomo_validation_licensed_250k_cme.json` |
+| **Governance & Gate Signing** | `signal_suite_passed=None` blocks promotion; `oos_gate.json` carries canonical `integrity_sha256`, `hmac_sha256`, `code_commit`, `config_hash` (enforced on live path; unreadable key file fails closed); `MSA_REQUIRE_OOS_GATE=0` honored only for `paper` / IBKR `DU*`/`DF*` | `core/oos_gate.py`, `engine.py`, `data/oos_gate.json` |
+| **Institutional Control Plane & IBKR** | All 8 pre-production pillars + 20-session burn-in protocol + Web/iOS UI + preflight tool implemented; real-HTTP IBKR Client Portal wire-level audit `9/9` passed (`0.55 ms` kill); **0 burn-in sessions run** (`live_ibkr_paper_ready: false`) | `broker/order_router.py`, `broker/execution_adapter.py`, `core/burnin.py`, `data/independent_audit_report.json` |
 
 ---
 
@@ -303,7 +304,9 @@ Sample: `33,332` real recorded Globex bars across 8 roots (`38` trading days, `8
 *(38 trading days is strictly below the 60-day maturity bar; Sentinel `gate` currently promotes `0` hypotheses against `trials_M = 245`.)*
 
 ### 11.2 Five-Year Stitched CME / CFD Backtests (`2021-10-22` $\rightarrow$ `2026-12-09`)
-Dataset: `cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv` (`252` warmup days + **`1,038` OOS sessions**; `4,384` PIT COT rows; `4,331` Cboe OVX/GVZ days; T-bill hurdle `+19.13%`). **Free-data carry disclosure:** Only `10.3%` of OOS bars have distinct listed `F2`/`F3` contracts (`89.7%` have `F2 = F3 = F1` $\Rightarrow$ `H5` inactive).
+Dataset: `cnbc_continuous_roll_adjusted+listed_curve+cftc_pit+cboe_iv` (`252` warmup days + **`1,038` OOS sessions**; `4,384` PIT COT rows; `4,331` Cboe OVX/GVZ days; T-bill hurdle `+19.13%`). **Free-data carry disclosure:** Only `10.3%` of single-run `1,038` OOS bars (`10.2%` across the `1,033`-bar 5-fold pooled CV window) have distinct listed `F2`/`F3` contracts (`89.7%–89.8%` have `F2 = F3 = F1` $\Rightarrow$ `H5` inactive).
+
+**Pre-follow-up baseline table `[SUPERSEDED by post-follow-up defaults below]`:**
 
 | Strategy Run (Rebalanced `balanced`, `anx=0.90`) | Equity / Mode | Total Ret | vs T-Bills | Fear Ablation | Excess Sharpe (PSR) | Max DD | Fills / Fees | OOS Gate |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -346,12 +349,26 @@ Executed via `make backtest-signal-suite` (`n_folds=5`, `purge=5d`, `1,033` tota
 | `USD 10k` Frac (`cme`) — `H6-only` | `-0.665` (`0.088`) | `-6.38%` | `-2.96%` | `-0.365` (`0.230`) | `-0.398` (`2/5`) | `-1.94%` | `2,036` |
 | `USD 10k` Frac (`cme`) — `H5+H6` | `-0.214` (`0.332`) | `-1.65%` | `-0.88%` | `-0.023` (`0.481`) | `+0.035` (`3/5`) | `-0.87%` | `1,509` |
 
-**Post-follow-up `$250k` whole-lot 5-fold purged walk-forward (`H5+H6`, `kappa=0.50`, `$300`, fixed `concentration_cap`; 2026-12-14):** pooled `ExSh +0.656` (`PSR 0.910`), mean fold `+0.865`, median `+1.250`, `4/5` positive folds, worst-fold DD `-0.45%`, `H5` carry active on `10.2%` of OOS. The frozen 13-check Signal/LOMO suite has **not** been re-run on the follow-up code, so the verdicts below (and the `licensed_f1_f2_f3_carry_coverage` blocker, `10.2% < 80%`) remain the standing baseline; the free-data carry shortfall alone still blocks Stage 1 live promotion.
+**Re-run on current code (`4e450b8` + governance/next-open fixes, 2026-12-15):**
+- **5y free cache (`10.2%` carry, [data/signal_lomo_validation_250k_cme.json](data/signal_lomo_validation_250k_cme.json)):** `USD 250k` whole-lot CME full run `Ret=+22.31%` (`vsTB=+3.18%`, `ExSh=+0.98`, `PSR=0.98`, `167` fills); 5-fold Signal/LOMO `H5-only +0.666` (`PSR 0.932`), `H6-only -0.056`, `H5+H6 +0.398` (`PSR 0.791`, `3/5` pos folds, `4/8` active roots, `HG 99.7%` concentration, LOMO `-HG = -0.318`) — **FAIL** (`7/13` checks fail).
+- **18y Barchart licensed curve (`99.7%` OOS carry, [data/signal_lomo_validation_licensed_250k_cme.json](data/signal_lomo_validation_licensed_250k_cme.json)):** `USD 250k` whole-lot CME (`2009-02-20 -> 2026-12-14`, `4,486d`) full run `Ret=+96.87%` (`vsTB=-16.21%`, `ExSh=-0.45`, `PSR=0.03`, `MaxDD=-1.13%`, `VolUtil=9.8%`, `1,823` fills, `H3 21t +0.22sr`); 5-fold Signal/LOMO `H5-only -0.456` (`PSR 0.028`), `H6-only -0.243` (`PSR 0.152`), `H5+H6 -0.182` (`PSR 0.222`, `1/5` pos folds, `6/8` active roots, `HG 53.6%` concentration PASS, LOMO `-HG = -0.421`, `-ZC = +0.126`) — **FAIL** (`6/13` checks fail).
 
 **Leave-One-Market-Out (LOMO) & 13-Check Gate Blockers:**
-- On `USD 250k` whole-lot, only `3/8` roots traded (`CL`, `GC`, `HG`; required `>= 4`). Dropping `CL` raises pooled ExSh to `+0.861` (`PSR 0.962`); dropping `GC` lowers it to `+0.244`; dropping top-1 contributor **`HG` (`66.3%` of positive PnL, HHI `0.553`)** drops pooled ExSh to **`+0.123`** (fails `>= +0.25` LOMO survival floor).
-- On `USD 10k` fractional, all 8 markets trade, but `GC` contributes **`93.6%`** of positive PnL (dropping `GC` sends pooled ExSh to `-0.457`).
-- Both tiers fail `7` of the `13` frozen checks, led by `licensed_f1_f2_f3_carry_coverage` (`10.2% < 80.0%`), `pooled_excess_sharpe < +0.50`, `pooled_psr < 0.95`, and concentration/LOMO survival.
+- On the 5y free-data `USD 250k` run (`4/8` active roots: `CL`, `GC`, `HG`, `ZC`), dropping `HG` (`99.7%` of positive PnL) collapses pooled ExSh `+0.398 -> -0.318` (fails `>= +0.25`).
+- On the 18y licensed-curve `USD 250k` run (`6/8` active roots: `CL`, `GC`, `NG`, `SI`, `HG`, `ZC`), `HG` concentration drops below `55%` (`53.6%`, `HHI 0.428`), but overall pooled ExSh is `-0.182` (`LOMO -HG = -0.421`, failing `>= +0.25`; dropping `ZC` raises ExSh `+0.126`).
+
+### 11.4a Same-Close vs Next-Open Fill Sensitivity (`--next-open`, 2026-12-15)
+All fills in `§11.2`/`§11.4` above assume execution at the signal settlement bar's close (`--next-open` off). Running with `--next-open` (charging the `close -> next_day.open` overnight gap symmetrically on both the live book and ablation twins):
+
+| Run / Dataset | Same-Close Ret (`vsTB`) | Next-Open Ret (`vsTB`) | Same-Close ExSh (`PSR`) | Next-Open ExSh (`PSR`) | Delta (`ExSh` / `Ret`) | Other Shift |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`USD 250k` Whole (`cme`, 5y free)** | `+22.31%` (`+3.18%`) | `+21.93%` (`+2.80%`) | `+0.98` (`0.98`) | `+0.84` (`0.96`) | `-0.14` / `-0.38pp` | `MaxDD -0.34% -> -0.31%` |
+| **`USD 250k` 5-Fold `H5+H6` (`§11.4`, 5y free)** | — | — | `+0.398` (`0.791`) | `+0.306` (`0.733`) | `-0.092` | `LOMO -HG -0.318 -> -0.451` |
+| **`USD 10k` Frac (`cme`, 5y free)** | `+21.59%` (`+2.46%`) | `+21.90%` (`+2.77%`) | `+0.33` (`0.75`) | `+0.37` (`0.77`) | `+0.04` / `+0.31pp` | `H3 37t +0.22sr -> +0.05sr` |
+| **`USD 10k` Frac (`cfd`, 0% T-bill cash, 5y)** | `+1.97%` (`-17.16%`) | `+2.11%` (`-17.02%`) | `-3.50` (`0.00`) | `-3.45` (`0.00`) | `+0.05` / `+0.14pp` | `H3 30t +0.08sr -> -0.06sr` |
+| **`USD 10k` Frac (`cme`, 18y Barchart)** | `+87.19%` (`-25.89%`) | `+87.31%` (`-25.77%`) | `-0.41` (`0.04`) | `-0.41` (`0.04`) | `0.00` / `+0.12pp` | `MaxDD -2.48% -> -2.89%` |
+
+*(Note: Under current code, `margin_model="cfd"` accrues `0%` T-bill interest on idle cash, matching regulated retail CFD accounts, while `vsTB` benchmarks against the `+19.13%` T-bill cash hurdle.)*
 
 ### 11.5 `ANXIETY` Decoupling Ablation (`1.00` vs `0.90`, Research-Only)
 Holding `M_regime(ANXIETY) = 1.00` (leaving `M_fear` alone) **degraded 5-fold CV Mean Excess Sharpe across every tier** (`USD 250k`: `+0.422 -> +0.322`; `USD 10k` CME: `+0.047 -> -0.055`; `USD 10k` CFD: `-0.477 -> -0.606`), worsened worst-fold DD, and increased fills. **Live default remains `ANXIETY = 0.90`.**
@@ -414,9 +431,9 @@ All eight institutional controls are implemented in code and governed by the ope
 
 | Priority | Item | Current Reality / Remaining Gate |
 | :---: | :--- | :--- |
-| **P0 (OPEN)** | **Procure 10-year licensed individual-contract `F1/F2/F3` archive & pass 13-check Signal/LOMO Suite** | Free CNBC data leaves `H5` carry inactive on `89.8%` of OOS (`10.2% < 80%` required) and leaves `USD 250k` concentrated in `HG` (`66.3%`). Use `scripts/ingest_licensed_curve.py` (`fetch-databento` or `normalize` CSI/FirstRate) + `backtest --csv-dir ... --signal-suite --write-gate` targeting `PSR >= 0.95`, `>= 4` active roots, and LOMO drop-top-1 `>= +0.25`. |
-| **P0 (OPEN)** | **Execute 20-session IBKR Paper Shadow Burn-In** | All code, 9/9 wire tests, preflight CLI (`make burnin-preflight`), and Web/iOS burn-in UI are ready, but live IBKR Gateway/TWS has not yet been connected (`live_ibkr_paper_ready: false`). Requires paid CME non-pro Level 1 data, `20` sessions, `0` hard breaches, weekly `< 2s` kill drills, and signed report in `audit_log`. |
-| **P1 (OPEN)** | **Resolve `USD 250k` whole-lot breadth vs equity tier** | At `USD 250k` (`sigma_target=0.10`, `book_risk_frac=0.006`), `5/8` non-micro or higher-margin roots (`NG`, `SI`, `ZC`, `ZS`, `ZW`) floor to `0` whole lots, giving `0.62%` realized vol vs `10%` target. Requires either full `F1/F2/F3` carry signal strength, higher pilot equity (`core/capital_tier.py`), or reviewed Stage 2 root/budget approval. |
+| **P0 (OPEN)** | **Clear 13-check Signal/LOMO Suite on Licensed 10y+ `F1/F2/F3` Archive** | Barchart Premier 18y archive (`data/licensed_curve`, `97.7%` strict carry across all 8 roots) was ingested and audited (`READY=True`), unlocking `H5` carry on `99.7%` of OOS bars (`6/8` active roots, `HG 53.6%`), **but the 13-check Signal/LOMO suite still FAILS** (`pooled ExSh -0.182 < +0.50`, `PSR 0.222 < 0.95`, LOMO `-HG = -0.421`). Live capital remains **BLOCKED**. |
+| **P0 (OPEN)** | **Execute 20-session IBKR Paper Shadow Burn-In** | All code, 9/9 wire tests, preflight CLI (`make burnin-preflight`), and Web/iOS burn-in UI are ready, but live IBKR Gateway/TWS has not yet been connected (`live_ibkr_paper_ready: false`, `0/20` sessions). Requires paid CME non-pro Level 1 data, `20` sessions, `0` hard breaches, weekly `< 2s` kill drills, and signed report in `audit_log`. |
+| **P1 (OPEN)** | **Resolve `USD 250k` whole-lot breadth vs equity tier** | At `USD 250k` (`sigma_target=0.10`, `book_risk_frac=0.006`), `2/8` roots (`ZS`, `ZW`) still floor to `0` whole lots even on 18y licensed carry (`9.8%` vol util on 18y / `6.5%`–`8.2%` on 5y vs `10%` target). Do **not** raise `sigma_target` or lift `ANXIETY` to mask underutilisation; resolve via higher pilot equity (`core/capital_tier.py`) or signal refinement. |
 | **P2 (DONE)** | **Pre-event existing-position trim (`core/pit.py`, `futures_paper.py`, `engine.py`)** | Implemented scheduled Tier-A calendar (EIA Petroleum/NatGas, USDA WASDE, OPEC+ Ministerial, FOMC, NFP — **NFP is Tier A only for `GC`/`SI`; Tier B, sizing-only, for other roots**) + reduce-only `apply_pre_event_trim` cutting existing exposure into the 2% gap / grain limit-lock cap; required before live capital (`MSA_PRE_EVENT_TRIM=1`). |
 | **P2 (OPEN)** | **Validate Conflict Channel & Calibrate CFD Quotes** | `conflict_channel.py` weights (`0.15` / cap `0.15`) are unvalidated OOS; CFD spreads/financing remain uncalibrated against 20 sessions of live dealer quotes (only needed if CFD fallback is ever pursued). |
 
@@ -431,6 +448,12 @@ All eight institutional controls are implemented in code and governed by the ope
 7. **`M_fear` OOS Calibration with CVaR Tail-Risk Criterion (`--calibrate-fear`):** Added `cvar_tail_risk` gate in `sentinel/reviewer.py` (fear-layer mutations cannot promote if 95% CVaR worsens) and purged 5-fold walk-forward OOS calibrator `calibrate_fear_layer_oos`. On `$250k` CME 5y OOS (`no_fear` CVaR95 `0.1710%`): `kappa=0.50` achieves the lowest tail loss (`CVaR95 0.0708%`, `-58.6%` reduction, full ExSh `+0.607`), `kappa=0.35` minimizes composite tail+Sharpe loss (`CVaR95 0.0736%`, `-57.0%`, WF pooled ExSh `+0.591`, median `+1.098`), while `kappa=0.25` lifts WF pooled ExSh to `+0.708` at `+12.6%` higher tail loss (`0.0797%`). `floor` is invariant across `[0.25, 0.50]`.
 8. **Pre-Event Existing-Position Trim:** Active on EIA, WASDE, OPEC+, FOMC, and NFP (Tier A for `GC`/`SI` only) releases (reduces `$250k` CME 95% CVaR from `0.078% -> 0.071%`, `-9%` tail loss, and enforces grain limit-lock / 2% gap safety; mandatory for live execution).
 9. **Parameter Single Source of Truth:** Removed the silent `if prof != STRATEGY_PROFILES["balanced"]` skip in `engine.py` (which had bypassed `8%/25%` trims and `2.5R` tactical targets at runtime under `balanced`), unified `signals.py` defaults to `STRATEGY_PROFILES["balanced"]`, aligned `Settings.starting_equity = PILOT_STARTING_EQUITY = 250_000.0`, and synced `README.md` with `STRATEGY_PROFILES`.
+
+### 13.2 Follow-Up Remediation, Governance Hardening & Licensed-Curve Audit (2026-12-14 $\rightarrow$ 2026-12-15)
+1. **Concentration Budget & Post-Follow-Up Defaults (`kappa=0.50`, `$300` notional):** Fixed `book_risk_budget_roots` in `core/risk.py::concentration_cap` (`max(n_active, 5)` instead of `max(n_eff, 1)`), adopted `DEFAULT_MIN_TRADE_NOTIONAL = 300.0` (cutting `$10k` CME fills `1,703 -> 632`, `-3.86% -> +1.13%` vs T-bills), and re-confirmed `kappa = 0.50` on `--calibrate-fear`.
+2. **Governance Hardening (`core/oos_gate.py`, `engine.py`):** Closed three live-gate gaps before burn-in: (a) `signal_suite_passed=None` now blocks `approved_for_live` and `check_live_trading_allowed`; (b) `oos_gate.json` requires canonical `integrity_sha256`, `hmac_sha256` on the live path (`require_hmac=True`), `code_commit` + `config_hash` matching on load, and fails closed if `MSA_OOS_GATE_SIGNING_KEY_FILE` is unreadable/empty; (c) `MSA_REQUIRE_OOS_GATE=0` is ignored by `Engine` unless `execution_adapter == "paper"` or IBKR `DU*`/`DF*` paper account.
+3. **Barchart & Ingest Hardening (`data/barchart.py`, `scripts/ingest_licensed_curve.py`):** Added HTTPS `*.barchart.com` URL validation, bounded retry/backoff + pagination + per-contract checkpoints + `_ingest_manifest.json`, removed `--api-key` CLI flag, fixed `>=900k` volume parsing, and tightened `audit_csv_dir` to require pairwise-distinct `F1/F2/F3`, per-root carry `>= 80%`, and `>= 10`-year span.
+4. **Next-Open Sensitivity & Twin/Calmar Parity:** Added `--next-open` fill sensitivity mode (with symmetric twin gap adjustment in `ShadowSleeveBook` / `runner.py`), aligned `check_min_account` default `book_k_stop=4.0`, and aligned Sentinel `effectiveness()` Calmar to excess CAGR over T-bills.
 
 ---
 
@@ -450,10 +473,10 @@ make backtest-ablate-trims
 make backtest-calibrate-fear
 make backtest-stress
 
-# 3. Ingest & audit a licensed 10-year F1/F2/F3 archive (Databento / CSI / FirstRate)
-python3 scripts/ingest_licensed_curve.py fetch-databento --start 2015-01-01 --out-dir data/licensed_curve
+# 3. Ingest & audit a licensed 10-year F1/F2/F3 archive (Barchart / Databento / CSI / FirstRate)
+python3 scripts/ingest_licensed_curve.py fetch-databento --start 2015-01-01 --output-dir data/licensed_curve
 python3 scripts/ingest_licensed_curve.py audit --csv-dir data/licensed_curve
-cd backend && uv run python -m macrosentiment.backtest \
+cd backend && MSA_OOS_GATE_SIGNING_KEY_FILE=../data/.oos_gate_signing.key uv run python -m macrosentiment.backtest \
   --csv-dir ../data/licensed_curve --equity 250000 --whole-lots --margin-model cme \
   --folds 5 --purge-days 5 --signal-suite --write-gate
 

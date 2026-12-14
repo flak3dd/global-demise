@@ -42,7 +42,8 @@ DEFAULT_FEAR_FLOOR: float = 0.35
 #   $10k (post-follow-up kappa=0.50 & fixed concentration_cap budget, STRATEGY.md §11.2):
 #     CME $100 -> $300 = -3.86% -> +1.13% vs T-bills, ExSh -0.434 -> +0.148, fills 1,703 -> 632;
 #     CFD $100 -> $300 = -1.55% -> +0.09% vs T-bills, ExSh -0.244 -> +0.021, fills 599 -> 270.
-#   (Pre-follow-up archive run before concentration_cap fix: CME -4.83% -> +0.42%, 1,635 -> 584; CFD -1.78% -> +0.10%, 592 -> 255.)
+#   (Pre-follow-up archive run before concentration_cap fix: CME -4.83% -> +0.42%, 1,635 -> 584;
+#    CFD -1.78% -> +0.10%, 592 -> 255.)
 #   Exits and risk-reducing trims are exempt, so the threshold never blocks de-risking.
 DEFAULT_MIN_TRADE_NOTIONAL: float = 300.0
 # Research-only / deprecated profiles blocked from live capital (Active: -7.69% vs T-bills, Sharpe -0.50, 3,424 fills)

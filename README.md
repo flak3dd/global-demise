@@ -1,13 +1,17 @@
 # MacroSentiment α — Commodities Edition (v3.2)
 
-Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-14**).
+> [!CAUTION]
+> **LIVE CAPITAL STATUS: BLOCKED — DO NOT FUND LIVE CAPITAL.**
+> Two P0 gates remain open: (1) **OOS Signal/LOMO gate fails** on both the 5-year free cache (`10.2%` carry) and the 18-year Barchart licensed curve (`99.7%` carry, pooled ExSh `-0.182 < +0.50`, `data/oos_gate.json` `approved_for_live: false`), and (2) the **20-session IBKR Paper burn-in has 0 sessions run** (`live_ibkr_paper_ready: false`).
 
-- **Backend (`backend/`):** Python 3.11 + FastAPI + SQLite WAL deterministic multi-commodity engine streaming all 8 CME/CBOT futures curves, causal `F`/`G` sentiment channels, per-commodity regimes (`θ_c`), futures margin, contract rolls, and 6 simultaneous ablation ledgers over `/ws`.
+Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-15**).
+
+- **Backend (`backend/`):** Python 3.11 + FastAPI + SQLite WAL deterministic multi-commodity engine streaming all 8 CME/CBOT futures curves, causal `F`/`G` sentiment channels, per-commodity regimes (`θ_c`), futures margin, contract rolls, and 9 parallel comparison/ablation ledgers (plus dynamic canary/manual shadow sleeves) over `/ws`.
 - **Frontend (`frontend/`):** React 19 + TypeScript + TradingView Lightweight Charts **Multi-Commodity Seismograph Console**.
 
 > [!WARNING]
-> **Paper trading & research framework only — not financial advice.**
-> With `MSA_FEED=live` (the CLI default), the engine ingests **live real-world CME/CBOT Globex futures curves, Cboe `OVX`/`GVZ` & ETF `25Δ` options skew, CFTC Disaggregated COT (PIT-gated), and 11 news wires (7 commodity/macro + 4 geopolitical)**, while all orders, margin, T-bill collateral interest, and calendar-spread rolls are simulated inside `FuturesPaperBroker`. Nothing in this repository connects to a live brokerage or places real orders.
+> **Paper trading & research framework — live capital is machine-blocked.**
+> With `MSA_FEED=live` and `MSA_EXECUTION_ADAPTER=paper` (the CLI defaults), the engine ingests **live real-world CME/CBOT Globex futures curves, Cboe `OVX`/`GVZ` & ETF `25Δ` options skew, CFTC Disaggregated COT (PIT-gated), and 11 news wires (7 commodity/macro + 4 geopolitical)** while simulating all orders, margin, T-bill collateral interest, and calendar-spread rolls inside `FuturesPaperBroker`. An optional IBKR Client Portal execution adapter (`broker/execution_adapter.py`) exists for the gated paper burn-in (`DU*`/`DF*` accounts) and is hard-blocked on live `U*` accounts without an HMAC-signed, commit/config-bound `data/oos_gate.json`; `Tradovate` and `Rithmic` remain transport stubs.
 
 ---
 
@@ -99,7 +103,7 @@ each input's status, value, age and limit.
 
 ---
 
-## Universe & Micro Pilot (§1.1, §7.2, §11.1)
+## Universe & Micro Pilot (STRATEGY.md §3, §7, §11.1)
 
 All **8 CME/CBOT commodity futures roots** are streamed, curve-stitched, COT/options-scored, and regime-classified continuously:
 
@@ -210,8 +214,8 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 | `MSA_SIGMA_TARGET` | `0.10` | Portfolio annualised volatility target (`10%`) |
 | `MSA_TBILL_RATE` | `0.0425` | Collateral cash T-bill rate & implied lease rate input |
 | `EIA_API_KEY` / `FRED_API_KEY` | unset | Optional official EIA v2 weekly inventory & FRED macro series enrichment |
-| `BARCHART_API_KEY` / `BARCHART_API_KEY_FILE` | unset | Optional [Barchart OnDemand](https://www.barchart.com/ondemand/api) key (`MSA_BARCHART_API_KEY` also accepted). Makes Barchart the primary source for daily/5m/1m futures bars, batch quotes and CME-group futures-option surfaces (IV30, term ratio, RR25 for all 8 roots, incl. `HG`/`ZC`/`ZS`/`ZW`), with automatic per-call fallback to CNBC / Cboe. The `_FILE` variant (first line of a `0600` file; set-but-unreadable/empty is a hard error) wins and keeps the key out of `ps`/shell history. The key is never logged (redacted) and never part of `config_hash`. Also used by the stitched backtest fetcher when set. |
-| `BARCHART_BASE_URL` | `https://ondemand.websol.barchart.com` | Override the Barchart OnDemand host (e.g. `marketdata.websol.barchart.com` for some plans) |
+| `BARCHART_API_KEY` / `BARCHART_API_KEY_FILE` | unset | Optional [Barchart OnDemand](https://www.barchart.com/ondemand/api) key (`MSA_BARCHART_API_KEY` also accepted). Makes Barchart the primary source for daily/5m/1m futures bars, batch quotes and CME-group futures-option surfaces (IV30, term ratio, RR25 for all 8 roots, incl. `HG`/`ZC`/`ZS`/`ZW`), with automatic per-call fallback to CNBC / Cboe (requires recent coverage). The `_FILE` variant (first line of a `0600` file; set-but-unreadable/empty is a hard error) wins and keeps the key out of `ps`/shell history. The key is never logged (redacted) and never part of `config_hash`. Also used by `ingest_licensed_curve.py fetch-barchart` and the stitched backtest fetcher when set. |
+| `BARCHART_BASE_URL` | `https://ondemand.websol.barchart.com` | Override the Barchart OnDemand host (`https://*.barchart.com` enforced; e.g. `https://marketdata.websol.barchart.com`) |
 | `MSA_BARCHART_OPTIONS` | `1` | `0` skips Barchart `getFuturesOptions` (e.g. a key without options entitlement); Cboe ETF surfaces remain the fallback |
 
 ---
