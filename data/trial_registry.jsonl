@@ -1,0 +1,1 @@
+{"kind": "walk_forward", "meta": {"n_trials": 20, "pooled_excess_sharpe": -0.335, "pooled_psr_gt_zero": 0.228, "total_oos_days": 2185, "traded_oos_days": 1651}, "metric": "pooled_dsr", "observed": 0.0041035617390614565, "spec_hash": "d5d8b72ce17f51aeffecb0ebde54d649a1aa97f627e580ebaa6d28b8600e7f5a", "threshold": 0.95, "trial_no": 1, "ts": "2026-12-14T19:34:17Z"}

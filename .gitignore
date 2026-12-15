@@ -19,6 +19,11 @@ frontend/dist/
 !/data/independent_audit_report.json
 !/data/stitched_backtest_5y_h3_cme.json
 !/data/stitched_backtest_5y_h3_cfd.json
+!/data/trial_registry.jsonl
+!/data/holdout_consumed.jsonl
+!/data/step_g_baseline_licensed_250k_cme.json
+!/data/prereg_bc_comparison_250k_cme.json
+!/data/prereg_bc_comparison_250k_frac.json
 /backend/data/
 *.sqlite3
 *.sqlite3-*
