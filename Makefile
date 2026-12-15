@@ -1,4 +1,4 @@
-.PHONY: run run-pilot run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-ablate-trims backtest-calibrate-fear backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
+.PHONY: run run-all35 dev-all35 run-pilot run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-ablate-trims backtest-calibrate-fear backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
 
 # Plain `make` = `make run` = build the UI and start LIVE paper trading (real CME/CFTC/Cboe data + live
 # news wires, CFR conflicts feeding the capped conflict channel). `make synthetic` = offline replay.
@@ -42,6 +42,16 @@ live: build
 	cd backend && MSA_FEED=live MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
 
 serve: live
+
+# Explicit opt-in 35-market UI/paper preview (isolated DB so core8 state stays separate; unvalidated markets!)
+run-all35: build
+	cd backend && MSA_FEED=live MSA_UNIVERSE=all35 MSA_DB_PATH=$${MSA_DB_PATH:-../data/macrosentiment_v32_all35.sqlite3} MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
+
+dev-all35:
+	@trap 'kill 0' INT TERM; \
+	(cd backend && MSA_FEED=live MSA_UNIVERSE=all35 MSA_DB_PATH=$${MSA_DB_PATH:-../data/macrosentiment_v32_all35.sqlite3} MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment) & \
+	(cd frontend && npm run dev) & \
+	wait
 
 # Concentrated whole-lot pilot (CL, GC, HG active; NG, SI, ZC, ZS, ZW watch-only; $250k whole-lot)
 run-pilot: build

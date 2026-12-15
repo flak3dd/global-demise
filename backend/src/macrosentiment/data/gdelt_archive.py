@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import urllib.request
@@ -33,7 +34,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
-DEFAULT_BQ_PROJECT = "my-oauth-app-2026"
+DEFAULT_BQ_PROJECT = ""  # Must be configured explicitly via MSA_BQ_PROJECT or --project
 GDELT_LASTUPDATE_URL = "https://data.gdeltproject.org/gdeltv2/lastupdate.txt"
 AVAIL_LAG = timedelta(minutes=15)
 
@@ -884,6 +885,16 @@ def _bucket_from_bq_dict(d: dict[str, str]) -> GdeltBucket:
     )
 
 
+def resolve_bq_project(project_id: str | None = None) -> str:
+    """Resolve GCP BigQuery billing project from explicit arg or ``MSA_BQ_PROJECT`` env (fail closed)."""
+    eff = (project_id or os.environ.get("MSA_BQ_PROJECT") or "").strip()
+    if not eff:
+        raise ValueError(
+            "GCP BigQuery project_id is required; pass project_id/--project or set MSA_BQ_PROJECT."
+        )
+    return eff
+
+
 def run_bq_window(
     start_date: date,
     end_date: date,
@@ -892,12 +903,13 @@ def run_bq_window(
     max_rows: int = 120_000,
 ) -> tuple[list[GdeltBucket], int]:
     """Execute one chunked BigQuery extraction for ``[start_date, end_date)``; returns ``(buckets, bytes_billed)``."""
+    eff_project = resolve_bq_project(project_id)
     sql = build_bq_window_sql(start_date, end_date)
     # First inspect dry-run bytes billed cleanly, then execute CSV export.
     dry = subprocess.run(
         [
             "bq",
-            f"--project_id={project_id}",
+            f"--project_id={eff_project}",
             "query",
             "--use_legacy_sql=false",
             "--dry_run",
@@ -914,7 +926,7 @@ def run_bq_window(
     res = subprocess.run(
         [
             "bq",
-            f"--project_id={project_id}",
+            f"--project_id={eff_project}",
             "--quiet",
             "query",
             "--use_legacy_sql=false",
@@ -956,6 +968,7 @@ def fetch_gdelt_bigquery_archive(
     max_workers: int = 4,
 ) -> dict[str, object]:
     """Resumable BigQuery GDELT v2 ingestion into ``db_path``."""
+    eff_project = resolve_bq_project(project_id)
     con = open_gdelt_archive(db_path)
     total_rows = 0
     total_bytes = 0
@@ -973,7 +986,7 @@ def fetch_gdelt_bigquery_archive(
             workers = max(1, min(int(max_workers), len(pending)))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futs = {
-                    pool.submit(run_bq_window, ws, we, project_id=project_id): (ws, we, wkey)
+                    pool.submit(run_bq_window, ws, we, project_id=eff_project): (ws, we, wkey)
                     for ws, we, wkey in pending
                 }
                 for fut in as_completed(futs):

@@ -2,9 +2,9 @@
 
 > [!CAUTION]
 > **LIVE CAPITAL STATUS: BLOCKED — DO NOT FUND LIVE CAPITAL.**
-> Two P0 gates remain open: (1) **OOS Signal/LOMO gate fails** on both the 5-year free cache (`10.2%` carry) and the 18-year Barchart licensed curve (`99.7%` carry, pooled ExSh `-0.182 < +0.50`, `data/oos_gate.json` `approved_for_live: false`), and (2) the **20-session IBKR Paper burn-in has 0 sessions run** (`live_ibkr_paper_ready: false`).
+> Two P0 gates remain open: (1) **OOS Signal/LOMO gate fails** on both the 5-year free cache (`10.2%` carry) and the 18-year Barchart licensed curve (`99.7%` carry, pooled ExSh `-0.317 < +0.50`, `Cal -0.196`, `DSR 0.003 @ M=20`, [data/oos_gate.json](data/oos_gate.json) `signature_mode=hmac_sha256`, `approved_for_live: false`), and (2) the **20-session IBKR Paper burn-in has 0 sessions run** (`live_ibkr_paper_ready: false`).
 
-Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-15**).
+Multi-commodity futures paper-trading & regime research console implementing [STRATEGY.md](STRATEGY.md) (**v3.2.2 — 2026-12-16**).
 
 - **Backend (`backend/`):** Python 3.11 + FastAPI + SQLite WAL deterministic multi-commodity engine streaming all 8 CME/CBOT futures curves, causal `F`/`G` sentiment channels, per-commodity regimes (`θ_c`), futures margin, contract rolls, and 9 parallel comparison/ablation ledgers (plus dynamic canary/manual shadow sleeves) over `/ws`.
 - **Frontend (`frontend/`):** React 19 + TypeScript + TradingView Lightweight Charts **Multi-Commodity Seismograph Console**.
@@ -30,7 +30,8 @@ make test && make lint
 ### Strategy profiles (`MSA_STRATEGY_PROFILE`)
 
 ```bash
-make run              # balanced (default) — rebalanced patient-style bands & wider stops at ×1.0 size
+make run              # balanced (default, core8) — rebalanced patient-style bands & wider stops at ×1.0 size
+make run-all35        # opt-in 35-market UI/paper preview (isolated SQLite DB; unvalidated extended universe)
 make run-pilot        # concentrated whole-lot pilot ($250k CME: CL, GC, HG active; other 5 watch-only)
 make run-patient      # smaller positions held longer, higher entry bar, wider stops, slower trims
 make run-active       # RESEARCH ONLY (OOS -7.69% vs T-bills, Sharpe -0.50, 3,424 fills — blocked from live)
@@ -204,6 +205,7 @@ Every run maintains **6 simultaneous books** on identical prices and slippage:
 | `MSA_PILOT_CONCENTRATED` | `0` | `1` concentrates active execution on `CL,GC,HG` (whole-lot pilot) with `NG,SI,ZC,ZS,ZW` watch-only |
 | `MSA_PRE_EVENT_TRIM` | `1` | Trim existing open gap exposure before Tier-A releases (EIA, WASDE, OPEC+, FOMC, and NFP for GC/SI only; NFP is Tier B, sizing-only, for other roots); required before live capital |
 | `MSA_FEAR_KAPPA` / `MSA_FEAR_FLOOR` | `0.50` / `0.35` | `M_fear` hyperbolic scale & floor; kappa 0.50 re-confirmed 2026-12-14 on the post-fix composite tail-risk + walk-forward-Sharpe criterion (`--calibrate-fear`, CVaR95 non-worsening gate; STRATEGY.md §13.2) |
+| `MSA_UNIVERSE` | unset (`core8`) | Extended universes (`commodities17`, `financials14`, `cme31`, `all35`) are strictly opt-in; plain `make` / `make live` / `make dev` launch on validated `core8` only |
 | `MSA_ACTIVE_ROOTS` | all 8 (`CL,GC,NG,SI,HG,ZC,ZS,ZW`) | Comma-separated active execution roots (`MCL` + `MGC` … when `MSA_PREFER_MICRO=true`) |
 | `MSA_FRACTIONAL` | `1` (`make`/live; `Settings()` default off) | Fractional-contract paper mode — see below. `0` = whole lots, as before |
 | `MSA_LOT_STEP` | `0.001` | Fractional quantity step (exec contracts) |

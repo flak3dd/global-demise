@@ -25,7 +25,7 @@ Per the agreed data-first sequence, this report must be reviewed **before** free
   - `BLACK_SEA`: `405,377` buckets
   - `GULF_RED_SEA`: `405,169` buckets
   - `LEVANT`: `404,536` buckets
-- **Backfill source:** BigQuery `gdelt-bq.gdeltv2.events_partitioned` queried via `bq` under project `my-oauth-app-2026` (`185,112,695,833` bytes billed across 24 windows).
+- **Backfill source:** BigQuery `gdelt-bq.gdeltv2.events_partitioned` queried via `bq` under the configured GCP billing project (`$MSA_BQ_PROJECT`; `185,112,695,833` bytes billed across 24 windows).
 - **Live incremental parity:** Verified [`https://data.gdeltproject.org/gdeltv2/lastupdate.txt`](https://data.gdeltproject.org/gdeltv2/lastupdate.txt) (`fetch_latest_gdelt_15m` in [`gdelt_archive.py`](file:///Users/adminuser/global-demise/backend/src/macrosentiment/data/gdelt_archive.py)) produces CSV exports matching BigQuery `gdeltv2.events_partitioned` columns bit-for-bit.
 
 ### 2.2 Critical Point-in-Time Traps Addressed

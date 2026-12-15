@@ -52,3 +52,29 @@ The reserved `2023-12-13 -> 2026-12-15` confirmation holdout remains **LOCKED** 
 - Positive net PnL in $\ge 2$ distinct sectors
 
 All results (passes and kills) are committed as JSON artifacts alongside `data/trial_registry.jsonl`.
+
+---
+
+## 5. Recorded Pre-Holdout Results & Verdict (2026-12-16, Audited Commit `d52023b`)
+
+Re-run cleanly after the `d52023b` forensic fixes (full 2006+ CFTC COT pagination, `prefer_micro=False` on `inst_1m_whole`, exact roll-cost reconciliation, intrabar stop gap exemption, and monotonic `M >= 20` DSR registration across all tiers — `data/option_a2_cme31_sleeves_preholdout.json`, `data/trial_registry.jsonl` through `M = 23`). **The reserved `2023-12-13 -> 2026-12-15` confirmation holdout remains STRICTLY UNTOUCHED (`holdout_untouched: true`).**
+
+| Tier | Arm | Traded | Pooled ExSh | PSR (>0) | DSR (`M`) | Pos Folds | Fills | Gross PnL | Cost | Net PnL | Worst DD | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`\$250k` Whole** (`prefer_micro=True`) | `A2_fin14_C1` | `10/14` | `+0.175` | `0.690` | `0.081` (`20`) | `2/5` | `2,704` | `+\$15,592` | `\$4,357` | `+\$11,234` | `-2.33%` | **FAIL** (fills `-38.5% < 40%`; Rates `0` lots) |
+| **`\$250k` Whole** | `A2_comm17_H6` | `9/17` | `-0.015` | `0.485` | `0.026` (`20`) | `2/5` | `1,218` | `+\$5,555` | `\$4,880` | `+\$674` | `-0.83%` | **FAIL** |
+| **`\$250k` Whole** | `A2_comm17_B1C1` | `9/17` | `+0.156` | `0.671` | `0.073` (`20`) | `2/5` | `1,223` | `+\$11,896` | `\$5,304` | `+\$6,592` | `-1.51%` | **FAIL** |
+| **`\$250k` Whole** | `A2_cme31_B1C1` | `18/31` | `+0.148` | `0.671` | `0.073` (`20`) | `2/5` | `2,316` | `+\$14,178` | `\$6,617` | `+\$7,560` | `-1.84%` | **FAIL** |
+| **`\$1M` Whole** (`prefer_micro=False`) | **`A2_fin14_C1`** | **`14/14`** | **`+0.733`** | **`0.979`** | **`0.550` (`20`)** | **`5/5`** | **`1,682`** | **`+\$162,554`** | **`\$15,531`** | **`+\$147,023`** | **`-2.78%`** | **Clears §4 Holdout Gate** *(Equities `+\$67.5k`, Rates `+\$70.4k`, FX `+\$9.1k`); fails `\$250k` fill-cut criterion & `DSR < 0.95`* |
+| **`\$1M` Whole** | `A2_comm17_H6` | `17/17` | `-0.421` | `0.086` | `0.001` (`20`) | `2/5` | `3,901` | `-\$49,926` | `\$38,873` | `-\$88,800` | `-2.44%` | **KILL** |
+| **`\$1M` Whole** | `A2_comm17_B1C1` | `17/17` | `-0.324` | `0.146` | `0.002` (`20`) | `2/5` | `3,506` | `-\$32,686` | `\$41,076` | `-\$73,762` | `-3.67%` | **KILL** |
+| **`\$1M` Whole** | `A2_cme31_B1C1` | `28/31` | `-0.130` | `0.337` | `0.010` (`20`) | `2/5` | `3,707` | `+\$18,916` | `\$41,894` | `-\$22,978` | `-3.16%` | **KILL** (loses to `A2_fin14_C1`) |
+| **`\$250k` Frac** | `A2_fin14_C1` | `14/14` | `+0.325` | `0.837` | `0.183` (`20`) | `2/5` | `11,890` | `+\$32,356` | `\$7,874` | `+\$24,482` | `-3.10%` | **FAIL** |
+| **`\$250k` Frac** | `A2_comm17_H6` | `17/17` | `-0.386` | `0.101` | `0.001` (`21`) | `1/5` | `18,891` | `-\$16,458` | `\$13,424` | `-\$29,882` | `-4.56%` | **KILL** |
+| **`\$250k` Frac** | `A2_comm17_B1C1` | `17/17` | `-0.209` | `0.245` | `0.004` (`22`) | `2/5` | `14,745` | `-\$1,633` | `\$13,469` | `-\$15,102` | `-4.50%` | **KILL** |
+| **`\$250k` Frac** | `A2_cme31_B1C1` | `31/31` | `-0.192` | `0.262` | `0.005` (`23`) | `2/5` | `23,517` | `+\$2,524` | `\$15,912` | `-\$13,388` | `-4.09%` | **KILL** |
+
+### Binding Decisions Enforced by Section 3 Kill Criteria
+1. **Permanently retire standalone commodity directional sleeves (`H5`, `H6`, `B1`, `C1`, `B1+C1`):** Both `A2_comm17_H6` and `A2_comm17_B1C1` finished negative across institutional `\$1M` whole-lot and fractional tiers even after restoring 2008–2015 CFTC COT (`grains -\$93.7k`, `livestock -\$20.2k`).
+2. **Financials (`A2_fin14_C1 @ \$1M` full-size contracts):** Removing the `prefer_micro=True` defect lifted `A2_fin14_C1` at `\$1M` to **`+0.733` ExSh (`PSR 0.979`, `5/5` positive folds, all 3 sectors positive: Equities `+\$67.5k`, Rates `+\$70.4k`, FX `+\$9.1k`, `-2.78%` worst DD)** — clearing the §4 holdout-opening gate at `\$1M`, while honest multiple-testing deflation sits at **`DSR = 0.550` (`M = 20`) < `0.95`**. Any pivot into a standalone Financials Trend programme requires an explicit thesis decision before opening the `2023-12-13 -> 2026-12-15` holdout.
+3. **Next non-consensus commodity research path:** Zero-flat-price-beta structural calendar spreads (forced passive index roll + monthly cross-sectional basis-momentum) are drafted separately in [`docs/PREREGISTRATION_E1_ROLL_BASIS_MOM.md`](PREREGISTRATION_E1_ROLL_BASIS_MOM.md).

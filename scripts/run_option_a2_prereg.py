@@ -67,6 +67,10 @@ def main() -> int:
         iv_map["ES"] = {}
 
     bundle, meta = load_contracts_from_csv_dir(csv_dir, pit_records=pits, iv_by_root=iv_map)
+    try:
+        rel_dataset_label = f"csv_dir:{csv_dir.relative_to(_REPO_ROOT).as_posix()}"
+    except ValueError:
+        rel_dataset_label = meta.source
     if news_path.is_file():
         bundle.archived_news = load_archived_news(news_path)
 
@@ -119,7 +123,7 @@ def main() -> int:
                 purge_days=5,
                 holdout_days=756,
                 min_active_roots_for_oos=4,
-                dataset_label=meta.source,
+                dataset_label=rel_dataset_label,
                 trial_registry=reg if do_register else None,
                 n_trials=m_floor,
                 register_trial=do_register,
@@ -208,7 +212,7 @@ def main() -> int:
     payload = {
         "generated_at": datetime.now(UTC).isoformat(),
         "prereg_doc": "docs/PREREGISTRATION_A2_CME31_SLEEVES.md",
-        "dataset": meta.source,
+        "dataset": rel_dataset_label,
         "date_span": f"{meta.start_date} -> {meta.end_date}",
         "trial_registry_count": reg.count(),
         "tiers": results,

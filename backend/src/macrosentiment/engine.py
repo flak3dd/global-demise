@@ -490,6 +490,11 @@ class Engine:
         self._reconcile_fee_baseline: float = 0.0  # fees booked before this session (excluded from broker fee recon)
 
         self.locks = EpisodeLocks()
+        if settings.direction_variant != "base" and (is_live_adapter or settings.feed == "live"):
+            raise EngineError(
+                f"direction_variant='{settings.direction_variant}' is research-only (killed pre-holdout) "
+                "and blocked on live feeds and broker adapters."
+            )
         self.redesign_controller: RedesignSleeveController | None = (
             RedesignSleeveController(settings.direction_variant, roots=self.universe_order)
             if settings.direction_variant != "base"
@@ -1837,16 +1842,14 @@ class Engine:
         eq = self.broker.equity()
         active_tuple = tuple(r for r in self.universe_order if r in self.active_roots)
         n_eff_map, n_eff_val = self._effective_n_map(active_tuple)
-        if self.redesign_controller is not None:
+        if self.redesign_controller is not None and reason == "daily_settlement_rebalance":
             bars_today = {
                 r: self.slots[r].last_bar
                 for r in self.universe_order
                 if self.slots[r].last_bar is not None
                 and self.slots[r].last_feats is not None
-                and (
-                    reason != "daily_settlement_rebalance"
-                    or self.slots[r].last_bar.ts.astimezone(ET).date() == _acc_day
-                )
+                and self.slots[r].last_bar.session_close
+                and self.slots[r].last_bar.ts.astimezone(ET).date() == _acc_day
             }
             feats_today = {
                 r: self.slots[r].last_feats
@@ -3726,6 +3729,11 @@ class Engine:
         if self.compiled_strategy is not None and self.compiled_strategy.manifest.research_only:
             mid = self.compiled_strategy.manifest.id
             return False, [f"Strategy manifest '{mid}' is research-only: no live capital"]
+        if self.settings.direction_variant != "base":
+            return False, [
+                f"direction_variant '{self.settings.direction_variant}' is research-only (killed pre-holdout): "
+                "no live capital"
+            ]
         if not self._oos_gate_enforced():
             return True, []
         report = self._reload_oos_gate()
@@ -3763,6 +3771,13 @@ class Engine:
             expected_code_commit=current_code_commit(),
             expected_config_hash=config_hash(self._build_config_snapshot()),
         )
+        if self.settings.direction_variant != "base":
+            allowed = False
+            reasons = [
+                f"direction_variant '{self.settings.direction_variant}' is research-only (killed pre-holdout): "
+                "no live capital",
+                *reasons,
+            ]
         return {
             "enforced": enforced,
             "paper_broker_account": self._is_paper_broker_account(),
