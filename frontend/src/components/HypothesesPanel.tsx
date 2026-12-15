@@ -1,5 +1,6 @@
 import { api } from "../api/client";
 import type { HypothesisView } from "../api/types";
+import { universeOrder } from "../lib/domain";
 import { useActions } from "../state/actions";
 import type { ConsoleView } from "../state/store";
 import { Panel, Skeleton } from "./Panel";
@@ -75,7 +76,9 @@ export function HypothesesPanel({ view }: { view: ConsoleView }) {
       stale={view.conn !== "open"}
       meta={
         <div className="hyp-panel-meta">
-          <span className="muted">Applies to all 8 markets</span>
+          <span className="muted">
+            {view.snapshot ? `Applies to all ${universeOrder(view.snapshot).length} markets` : "Applies to all markets"}
+          </span>
           {hyps ? <span className="num text-strong">{active}/{hyps.length} active</span> : null}
         </div>
       }

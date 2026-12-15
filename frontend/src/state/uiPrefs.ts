@@ -33,7 +33,7 @@ export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
     label: "Positions & Trades",
     short: "Positions",
     scope: "portfolio",
-    hint: "Open contracts, closed trade history, 8-market target sizing & rolls",
+    hint: "Open contracts, closed trade history, target sizing & rolls",
   },
   {
     id: "market",
@@ -49,7 +49,7 @@ export const WORKSPACE_TABS: readonly WorkspaceTabMeta[] = [
     label: "World Risks",
     short: "World",
     scope: "hybrid",
-    hint: "CFR Global Conflict Map & geopolitical risk impact across all 8 markets",
+    hint: "CFR Global Conflict Map & geopolitical risk impact across all markets",
   },
   {
     id: "risk",

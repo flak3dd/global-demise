@@ -143,11 +143,15 @@ def restore(eng: Engine, saved: dict[str, Any] | None) -> list[str]:
             hyp.enabled = False
             notes.append(f"hypothesis {hid} stays disabled (saved state)")
 
-    # --- active roots ------------------------------------------------------------------------------------------
-    roots = {r for r in saved.get("active_roots", []) if r in eng.slots}
-    if roots and roots != eng.active_roots:
-        notes.append(f"active roots restored: {sorted(roots)} (was {sorted(eng.active_roots)})")
-        eng.active_roots = roots
+    # --- active roots (preserve operator toggles on previously known roots; keep newly added universe roots active) ---
+    saved_slot_keys = set((saved.get("slots") or {}).keys())
+    saved_active = {r for r in saved.get("active_roots", []) if r in eng.slots}
+    if saved_active:
+        newly_added = {r for r in eng.active_roots if saved_slot_keys and r not in saved_slot_keys}
+        merged_roots = saved_active | newly_added
+        if merged_roots != eng.active_roots:
+            notes.append(f"active roots restored: {sorted(merged_roots)} (was {sorted(eng.active_roots)})")
+            eng.active_roots = merged_roots
 
     # --- per-commodity regime / panic-kind / episodes -------------------------------------------------------
     now = eng.market_time

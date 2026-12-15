@@ -487,7 +487,7 @@ function WorkspaceContent({ view }: { view: ConsoleView }) {
       <div className="ws-view ws-view-positions">
         <PageHead
           title="Positions & Trades"
-          desc="Open contracts, closed-trade history, target sizing across all 8 markets and rolls."
+          desc="Open contracts, closed-trade history, target sizing across all markets and rolls."
           ids={PAGE_SECTIONS.positions}
         />
         <Section

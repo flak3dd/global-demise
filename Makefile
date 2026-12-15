@@ -12,7 +12,7 @@ install:
 
 # Default backend CLI launches live real-world CME/CFTC/Cboe/RSS paper-testing (MSA_FEED=live)
 backend:
-	cd backend && MSA_FEED=live MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
+	cd backend && MSA_FEED=live MSA_UNIVERSE=$${MSA_UNIVERSE:-all35} MSA_DB_PATH=$${MSA_DB_PATH:-../data/macrosentiment_v32_$${MSA_UNIVERSE:-all35}.sqlite3} MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
 
 frontend:
 	cd frontend && npm run dev
@@ -20,7 +20,7 @@ frontend:
 # Live backend on :8000 and Vite dev server on :5173 (proxying /api and /ws). Ctrl+C stops both.
 dev:
 	@trap 'kill 0' INT TERM; \
-	(cd backend && MSA_FEED=live MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment) & \
+	(cd backend && MSA_FEED=live MSA_UNIVERSE=$${MSA_UNIVERSE:-all35} MSA_DB_PATH=$${MSA_DB_PATH:-../data/macrosentiment_v32_$${MSA_UNIVERSE:-all35}.sqlite3} MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment) & \
 	(cd frontend && npm run dev) & \
 	wait
 
@@ -37,7 +37,7 @@ build:
 # Build production UI and run live real-world paper-testing at http://127.0.0.1:8000
 # (fails fast if :8000 is already taken by another instance — stop that one first or set MSA_PORT)
 live: build
-	cd backend && MSA_FEED=live MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
+	cd backend && MSA_FEED=live MSA_UNIVERSE=$${MSA_UNIVERSE:-all35} MSA_DB_PATH=$${MSA_DB_PATH:-../data/macrosentiment_v32_$${MSA_UNIVERSE:-all35}.sqlite3} MSA_SIGMA_TARGET=$${MSA_SIGMA_TARGET:-0.10} MSA_BOOK_RISK_FRAC=$${MSA_BOOK_RISK_FRAC:-0.006} uv run python -m macrosentiment
 
 serve: live
 

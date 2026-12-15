@@ -9,6 +9,7 @@ import {
   REGIME_LABEL,
   SHORT_COMMODITY_NAME,
   SPEED_PRESETS,
+  universeOrder,
 } from "../lib/domain";
 import {
   fmtEtClock,
@@ -458,7 +459,7 @@ export function CommandBar({ view, live }: { view: ConsoleView; live: { state: L
                 <span className="num">{marginUtil !== null ? `${fmtPct(marginUtil, 1)} margin used` : "—"}</span>
               </div>
               <div className="small muted">
-                {engine ? `${engine.active_roots.length} of 8 markets enabled for trading` : "—"}
+                {engine ? `${engine.active_roots.length} of ${universeOrder(snap).length} markets enabled for trading` : "—"}
                 {channelOn ? " · Geopolitical risk adjustment active" : ""}
               </div>
             </div>
@@ -495,7 +496,7 @@ export function CommandBar({ view, live }: { view: ConsoleView; live: { state: L
           }}
         >
           <p>
-            Closes every open paper futures position at market across all 8 commodities. Active markets may enter new
+            Closes every open paper futures position at market across all active markets. Active markets may enter new
             positions on later bars if signals qualify.
           </p>
           <p className="dialog-fact">

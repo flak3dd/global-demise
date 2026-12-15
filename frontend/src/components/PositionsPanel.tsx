@@ -766,7 +766,9 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
         <div className="pos-kpi">
           <span className="pos-kpi-label">Active Markets</span>
           <div className="pos-kpi-main">
-            <strong className="pos-kpi-val num">{activeRoots.length} of 8 Trading</strong>
+            <strong className="pos-kpi-val num">
+              {activeRoots.length} of {universeOrder(snap).length} Trading
+            </strong>
             <span className="pos-kpi-badge num muted">
               <Flash value={marginUtil} epsilon={0.0005}>
                 {`${fmtPct(marginUtil, 1)} margin`}
@@ -775,9 +777,9 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
           </div>
           <span
             className="pos-kpi-sub mono"
-            title={activeRoots.length > 0 ? activeRoots.join(", ") : "All 8 set to Watch"}
+            title={activeRoots.length > 0 ? activeRoots.join(", ") : `All ${universeOrder(snap).length} set to Watch`}
           >
-            {activeRoots.length > 0 ? activeRoots.join(", ") : "All 8 set to Watch"}
+            {activeRoots.length > 0 ? activeRoots.join(", ") : `All ${universeOrder(snap).length} set to Watch`}
           </span>
         </div>
 

@@ -604,7 +604,7 @@ export function TradingBlotter({ view }: { view: ConsoleView }) {
                 className="pstrip-inline-link"
                 onClick={() => setMode("targets")}
               >
-                Inspect 8-market target sizes →
+                Inspect market target sizes →
               </button>
             </div>
           ) : null}
@@ -624,7 +624,7 @@ export function TradingBlotter({ view }: { view: ConsoleView }) {
               className="pstrip-inline-link"
               onClick={() => setMode("targets")}
             >
-              Inspect 8-market target sizes →
+              Inspect market target sizes →
             </button>
           </div>
           <OrderFillsTable
@@ -637,7 +637,7 @@ export function TradingBlotter({ view }: { view: ConsoleView }) {
         <>
           <div className="blotter-flat-note">
             <span>
-              No open contracts or order executions yet — live strategy signals and target sizes across all 8 markets
+              No open contracts or order executions yet — live strategy signals and target sizes across all markets
               are shown below.
             </span>
           </div>
