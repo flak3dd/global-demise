@@ -115,3 +115,27 @@ The reserved `2023-12-13 -> 2026-12-15` confirmation holdout remains **LOCKED** 
 - **Selection rule if multiple arms clear all five criteria:** Exactly **ONE** candidate arm is authorized for the single-shot holdout evaluation — **`E1a+E1b`** if it clears all five criteria and beats the stronger standalone arm; otherwise, the single standalone arm (`E1a` or `E1b`) with the higher primary `$250k` Pooled Traded ExSh.
 - **No backdoor holdout opening:** An arm that passes Stage-1 viability (`+0.40 <= ExSh < +0.50` or `0.90 <= PSR < 0.95`) without clearing all five criteria above **does NOT open the holdout**; it is recorded strictly as pre-holdout evidence. A `$1M` diagnostic result **never** opens the holdout.
 - Both passes and kills will be committed verbatim in `data/prereg_e1_roll_basis_mom.json` and `data/trial_registry.jsonl`.
+
+---
+
+## 5. Recorded Pre-Holdout Results & Hard Kill Verdict (2026-12-16, Commit `2a63b43` -> `M = 24..29`)
+
+Executed strictly under the frozen specification (`date <= 2023-12-12`, `--next-open`, native CME ICS spread costs, double-entry `max_accounting_residual_usd = $0.0000` on all 6 runs, `skipped_rolls = 0`, `missing_leg_return_days = 0`; artifacts: `data/prereg_e1_roll_basis_mom.json`, `data/trial_registry.jsonl` trials `24..29`). **The reserved `2023-12-13 -> 2026-12-15` confirmation holdout remains STRICTLY LOCKED AND UNTOUCHED (`holdout_authorized: false`).**
+
+### 5.1 Pre-Holdout Performance Ledger (`2015-06-08 -> 2023-12-12`, 5 Purged Folds)
+
+| Tier | Arm | Trial (`M`) | Traded ExSh | Cal ExSh | PSR (>0) | DSR (`M`) | Pos Folds | Trades | Gross PnL | Total Cost (Comm / Slip) | Net PnL | Worst DD | LOMO Drop-Top-1 | Ex-2022 Net | Verdict (`$250k` Primary) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|
+| **`$250k` Primary** | **`E1a`** | `24` | `-1.632` | `-0.717` | `0.016` | `0.0000` | `2/5` | `689` | `+$24,297` | `$98,535` (`$29.8k / $68.8k`) | `-$74,238` | `-11.00%` | `-RB`: `-2.263` | `-$61,279` | **KILL `E1a`** |
+| **`$250k` Primary** | **`E1b`** | `25` | `-0.257` | `-0.172` | `0.303` | `0.0049` | `2/5` | `580` | `+$64,328` | `$80,047` (`$23.5k / $56.5k`) | `-$15,719` | `-14.52%` | `-HE`: `-0.803` | `-$39,401` | **KILL `E1b`** |
+| **`$250k` Primary** | **`E1a+E1b`** | `26` | `-0.983` | `-0.706` | `0.014` | `0.0000` | `2/5` | `1,016` | `+$31,438` | `$109,365` (`$34.4k / $75.0k`) | `-$77,928` | `-14.59%` | `-RB`: `-0.887` | `-$66,365` | **KILL `E1a+E1b`** |
+| `$1M` Diagnostic | `E1a` | `27` | `-1.756` | `-0.632` | `0.030` | `0.0000` | `2/5` | `572` | `+$48,838` | `$306,296` (`$99.3k / $207.0k`) | `-$257,457` | `-10.60%` | `-LE`: `-2.105` | `-$179,662` | *(Diagnostic — fails)* |
+| `$1M` Diagnostic | `E1b` | `28` | `-0.215` | `-0.145` | `0.334` | `0.0061` | `2/5` | `633` | `+$297,537` | `$339,094` (`$99.6k / $239.5k`) | `-$41,556` | `-10.35%` | `-HE`: `-0.805` | `-$105,745` | *(Diagnostic — fails)* |
+| `$1M` Diagnostic | `E1a+E1b` | `29` | `-0.726` | `-0.539` | `0.053` | `0.0001` | `2/5` | `1,411` | `+$291,694` | `$532,778` (`$163.0k / $369.7k`) | `-$241,084` | `-10.24%` | `-GF`: `-0.936` | `-$218,029` | *(Diagnostic — fails)* |
+
+### 5.2 Sub-Period & Attribution Diagnostics (Logged Without Tuning)
+- **Cohort A (`2015–2018`) vs. Full-17 (`2019–2023`) decay (`$250k` primary):**
+  - `E1a`: `2015–2018` `+$2,539` (`Cal ExSh +0.060`) vs. `2019–2023` **`-$77,521` (`Cal ExSh -1.262`)**; `0/4` positive sectors (`energy -$17.0k`, `metals -$42.7k`, `grains -$12.5k`, `livestock -$2.0k`).
+  - `E1b`: `2015–2018` `+$39,682` (`Cal ExSh +0.775`, `PSR 0.925`; `$1M` `+$159,497` / `+0.754`) vs. `2019–2023` **`-$63,853` (`Cal ExSh -0.792`; `$1M` `-$234,477`)**; only `livestock` net positive (`+$21.2k`), dragged by `metals` (`-$26.2k`, `SI -$31.9k` at `$250k` / `-$126.7k` at `$1M`) and `HO` (`-$29.2k`).
+  - `E1a` / `E1b` daily return correlation: `+0.0789` (`$250k`), `+0.0062` (`$1M`) — genuinely orthogonal sleeves, both negative net of realistic spread friction (`124%–406%` cost-to-gross ratio).
+- **Binding Conclusion:** Per §4 kill criteria, **`E1a`, `E1b`, and `E1a+E1b` are permanently KILLED** (no sweeping `BD` entry/exit offsets, lookbacks, or root exclusions). Across **29 registered walk-forward trials** spanning flat-price carry/trend (`H5/H6/B1/C1`), tactical calendar spreads (`D1a/D1b`), index roll calendars (`E1a`), and basis-momentum spreads (`E1b`), physical commodity strategies consistently fail to clear honest next-open execution costs. Holdout stays **LOCKED**; live capital remains **BLOCKED**.
