@@ -51,6 +51,10 @@ SPREAD_MARGIN_FRAC_OF_OUTRIGHT: float = 0.25  # 75% SPAN intra-commodity offset
 SPREAD_PORTFOLIO_MARGIN_CAP: float = 0.40
 SPREAD_MAX_LOTS_PER_ROOT: int = 10
 SPREAD_ROLL_BUFFER_BDAYS: int = 5
+# Mandatory tail-gap safety invariant (prevents calm-ATR short-spread convexity blowups like Abqaiq HO / Aug-2020 SI)
+SPREAD_MAX_GAP_LOSS_FRAC: float = 0.02  # max 2.0% equity loss on an extreme single-session spread shock
+SPREAD_TAIL_ATR_MULT: float = 12.0  # floor shock = 12x calm spread ATR
+SPREAD_OUTRIGHT_GAP_FRAC: float = 0.015  # outright-anchored shock = 1.5% of front outright price
 
 
 ContractYM = tuple[int, int]
@@ -103,6 +107,42 @@ def spread_margin_per_contract(spec: ContractSpec, *, stressed: bool = False) ->
     return base * (1.5 if stressed else 1.0)
 
 
+def spread_tail_gap_cap_lots(
+    *,
+    equity: float,
+    spread_atr: float,
+    spec: ContractSpec,
+    m_cb: float = 1.0,
+    outright_price: float | None = None,
+    max_hist_shock_pts: float | None = None,
+    max_gap_loss_frac: float = SPREAD_MAX_GAP_LOSS_FRAC,
+    tail_atr_mult: float = SPREAD_TAIL_ATR_MULT,
+    outright_gap_frac: float = SPREAD_OUTRIGHT_GAP_FRAC,
+) -> int:
+    """Hard tail-gap contract ceiling anchored to extreme spread shocks and outright price, not calm ATR alone.
+
+    Prevents short-front-spread convexity blowups (e.g., Abqaiq energy spikes or precious-metal EFP squeezes)
+    where calm 14d spread ATR understates single-session gap risk by 10-25x.
+    """
+    if equity <= 0.0 or not math.isfinite(equity) or m_cb <= 0.0 or spread_atr <= 0.0 or not math.isfinite(spread_atr):
+        return 0
+    outright_shock = (
+        abs(float(outright_price)) * outright_gap_frac
+        if (outright_price is not None and math.isfinite(outright_price) and outright_price > 0.0)
+        else 0.0
+    )
+    hist_shock = (
+        abs(float(max_hist_shock_pts))
+        if (max_hist_shock_pts is not None and math.isfinite(max_hist_shock_pts) and max_hist_shock_pts > 0.0)
+        else 0.0
+    )
+    tail_gap_pts = max(tail_atr_mult * spread_atr, outright_shock, hist_shock, 4.0 * spec.tick)
+    gap_risk_per_spread = tail_gap_pts * float(spec.point_value)
+    if gap_risk_per_spread <= 0.0 or not math.isfinite(gap_risk_per_spread):
+        return 0
+    return max(0, math.floor((equity * max_gap_loss_frac * m_cb) / gap_risk_per_spread))
+
+
 def size_spread_contracts(
     *,
     equity: float,
@@ -114,8 +154,11 @@ def size_spread_contracts(
     risk_frac: float = SPREAD_RISK_FRAC,
     k_stop: float = SPREAD_STOP_ATR,
     max_lots: int = SPREAD_MAX_LOTS_PER_ROOT,
+    outright_price: float | None = None,
+    max_hist_shock_pts: float | None = None,
+    max_gap_loss_frac: float = SPREAD_MAX_GAP_LOSS_FRAC,
 ) -> tuple[int, str]:
-    """Return ``(whole_spread_lots, binding_reason)`` for a full-size CME calendar spread."""
+    """Return ``(whole_spread_lots, binding_reason)`` for a full-size CME calendar spread (stop, tail-gap & margin)."""
     if equity <= 0.0 or not math.isfinite(equity) or m_cb <= 0.0:
         return 0, "breaker_halted"
     if spread_atr <= 0.0 or not math.isfinite(spread_atr):
@@ -130,18 +173,31 @@ def size_spread_contracts(
 
     risk_budget = equity * risk_frac * m_cb
     stop_lots = math.floor(risk_budget / risk_per_spread)
+    gap_lots = spread_tail_gap_cap_lots(
+        equity=equity,
+        spread_atr=spread_atr,
+        spec=spec,
+        m_cb=m_cb,
+        outright_price=outright_price,
+        max_hist_shock_pts=max_hist_shock_pts,
+        max_gap_loss_frac=max_gap_loss_frac,
+    )
     mpc = spread_margin_per_contract(spec, stressed=stressed)
     margin_lots = math.floor(margin_available / max(mpc, 1.0))
 
-    raw_min = min(stop_lots, margin_lots, max_lots)
+    raw_min = min(stop_lots, gap_lots, margin_lots, max_lots)
     if raw_min <= 0:
         if margin_lots <= 0:
             return 0, "margin_cap"
+        if gap_lots <= 0 and stop_lots > 0:
+            return 0, "tail_gap_cap"
         return 0, "lot_rounding"
-    if raw_min == max_lots and max_lots < min(stop_lots, margin_lots):
+    if raw_min == max_lots and max_lots < min(stop_lots, gap_lots, margin_lots):
         return raw_min, "max_lots_cap"
-    if raw_min == margin_lots and margin_lots < stop_lots:
+    if raw_min == margin_lots and margin_lots < min(stop_lots, gap_lots):
         return raw_min, "margin_cap"
+    if raw_min == gap_lots and gap_lots < stop_lots:
+        return raw_min, "tail_gap_cap"
     return raw_min, "stop_risk_budget"
 
 

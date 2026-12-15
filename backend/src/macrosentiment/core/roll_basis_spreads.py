@@ -23,6 +23,7 @@ from typing import Any, Literal
 from macrosentiment.core.calendar_spreads import (
     SPREAD_COMM_PER_SIDE_USD,
     SPREAD_MARGIN_FRAC_OF_OUTRIGHT,
+    SPREAD_MAX_GAP_LOSS_FRAC,
     SPREAD_PORTFOLIO_MARGIN_CAP,
     SPREAD_ROLL_BUFFER_BDAYS,
     ContractYM,
@@ -30,6 +31,7 @@ from macrosentiment.core.calendar_spreads import (
     format_pair_leg,
     is_same_crop_year,
     spread_margin_per_contract,
+    spread_tail_gap_cap_lots,
 )
 from macrosentiment.core.commodity import (
     COMMODITY_17_ROOTS,
@@ -247,8 +249,11 @@ def size_e1_spread_lots(
     stressed: bool = False,
     vol_target_ann: float = E1_VOL_TARGET_ANN,
     risk_frac: float = E1_RISK_FRAC,
+    outright_price: float | None = None,
+    max_hist_shock_pts: float | None = None,
+    max_gap_loss_frac: float = SPREAD_MAX_GAP_LOSS_FRAC,
 ) -> tuple[int, str]:
-    """Size whole full-size CME calendar spread contracts under vol-target, stop-risk, margin, and lot caps."""
+    """Size whole full-size CME calendar spread contracts under vol-target, stop-risk, tail-gap, margin, and lot caps."""
     if equity <= 0.0 or not math.isfinite(equity) or m_cb <= 0.0:
         return 0, "breaker_halted"
     if spread_atr <= 0.0 or not math.isfinite(spread_atr) or vol_share <= 0.0:
@@ -266,20 +271,34 @@ def size_e1_spread_lots(
     risk_per_spread = stop_dist * pv
     stop_lots = math.floor((equity * risk_frac * m_cb) / max(risk_per_spread, 1e-9))
 
+    gap_lots = spread_tail_gap_cap_lots(
+        equity=equity,
+        spread_atr=spread_atr,
+        spec=spec,
+        m_cb=m_cb,
+        outright_price=outright_price,
+        max_hist_shock_pts=max_hist_shock_pts,
+        max_gap_loss_frac=max_gap_loss_frac,
+    )
+
     mpc = spread_margin_per_contract(spec, stressed=stressed)
     margin_lots = math.floor(margin_available / max(mpc, 1.0))
 
-    raw_min = min(vol_lots, stop_lots, margin_lots, max_lots)
+    raw_min = min(vol_lots, stop_lots, gap_lots, margin_lots, max_lots)
     if raw_min <= 0:
         if margin_lots <= 0:
             return 0, "margin_cap"
+        if gap_lots <= 0 and min(vol_lots, stop_lots) > 0:
+            return 0, "tail_gap_cap"
         if vol_lots <= 0:
             return 0, "vol_lot_rounding"
         return 0, "stop_lot_rounding"
-    if raw_min == max_lots and max_lots < min(vol_lots, stop_lots, margin_lots):
+    if raw_min == max_lots and max_lots < min(vol_lots, stop_lots, gap_lots, margin_lots):
         return raw_min, "max_lots_cap"
-    if raw_min == margin_lots and margin_lots < min(vol_lots, stop_lots):
+    if raw_min == margin_lots and margin_lots < min(vol_lots, stop_lots, gap_lots):
         return raw_min, "margin_cap"
+    if raw_min == gap_lots and gap_lots < min(vol_lots, stop_lots):
+        return raw_min, "tail_gap_cap"
     if raw_min == vol_lots and vol_lots <= stop_lots:
         return raw_min, "vol_target"
     return raw_min, "stop_risk_budget"

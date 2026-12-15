@@ -1,4 +1,4 @@
-.PHONY: run run-all35 dev-all35 run-pilot run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-ablate-trims backtest-calibrate-fear backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
+.PHONY: run run-all35 dev-all35 run-pilot run-active run-patient install dev dev-synthetic backend frontend build serve live synthetic backtest backtest-stitched backtest-cv backtest-signal-suite backtest-ablate-anxiety backtest-ablate-trims backtest-calibrate-fear backtest-stress backtest-baseline backtest-status backtest-stop burnin-status burnin-preflight independent-audit ibkr-smoke ics-telemetry ics-summary test lint sentinel sentinel-stop sentinel-status sentinel-once ios-build ios-test ios-sim ios-open
 
 # Plain `make` = `make run` = build the UI and start LIVE paper trading (real CME/CFTC/Cboe data + live
 # news wires, CFR conflicts feeding the capped conflict channel). `make synthetic` = offline replay.
@@ -166,6 +166,13 @@ sentinel-gate:
 
 sentinel-rollback:
 	@cd backend && uv run --no-sync python -m macrosentiment.sentinel rollback
+
+# ---- Passive CME ICS Spread Slippage Telemetry (0 orders, 0 trials) ----------------------------------
+ics-telemetry:
+	cd backend && uv run python ../scripts/collect_ics_telemetry.py --once
+
+ics-summary:
+	cd backend && uv run python ../scripts/collect_ics_telemetry.py --summary
 
 # ---- Native iOS App (SwiftUI + Swift Charts, ios/) ---------------------------------------------------
 IOS_SIM_DEVICE ?= iPhone 17 Pro
