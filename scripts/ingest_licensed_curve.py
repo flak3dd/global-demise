@@ -187,11 +187,12 @@ def normalize_csv_files(
         if not entries:
             continue
         out_path = output_dir / f"{root}_contracts.csv"
+        prec = 8 if (SPECS[root].tick < 0.0001 or SPECS[root].quote_format == "cbot_32nd") else 6
         with out_path.open("w", encoding="utf-8", newline="") as out_fh:
             w = csv.writer(out_fh)
             w.writerow(["date", "contract", "open", "high", "low", "close", "volume"])
             for (d_iso, code), (o, h, lo, c, vol) in sorted(entries.items()):
-                w.writerow([d_iso, code, f"{o:.6f}", f"{h:.6f}", f"{lo:.6f}", f"{c:.6f}", f"{vol:.0f}"])
+                w.writerow([d_iso, code, f"{o:.{prec}f}", f"{h:.{prec}f}", f"{lo:.{prec}f}", f"{c:.{prec}f}", f"{vol:.0f}"])
         written_files[root] = str(out_path)
         sha256_by_root[root] = hashlib.sha256(out_path.read_bytes()).hexdigest()
 
