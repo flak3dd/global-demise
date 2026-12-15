@@ -24,6 +24,7 @@ frontend/dist/
 !/data/step_g_baseline_licensed_250k_cme.json
 !/data/prereg_bc_comparison_250k_cme.json
 !/data/prereg_bc_comparison_250k_frac.json
+!/data/prereg_d1_spreads_250k_cme.json
 /backend/data/
 *.sqlite3
 *.sqlite3-*
