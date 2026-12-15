@@ -56,7 +56,7 @@ def main() -> int:
     registry_path = _REPO_ROOT / "data" / "trial_registry.jsonl"
     out_path = _REPO_ROOT / "data" / "option_a2_cme31_sleeves_preholdout.json"
 
-    pits = fetch_pit_cot_history(years=18)
+    pits = fetch_pit_cot_history(years=22)
     iv_map: dict[str, dict[date, float]] = {
         "CL": fetch_cboe_vol_history("OVX", 12.0),
         "GC": fetch_cboe_vol_history("GVZ", 12.0),
@@ -78,9 +78,9 @@ def main() -> int:
         ("A2_cme31_B1C1", CME_31_ROOTS, "B1+C1", tactical_off),
     ]
     tiers = [
-        ("primary_250k_whole", 250_000.0, False, True),
-        ("inst_1m_whole", 1_000_000.0, False, False),
-        ("diag_250k_frac", 250_000.0, True, False),
+        ("primary_250k_whole", 250_000.0, False, True, True),
+        ("inst_1m_whole", 1_000_000.0, False, False, True),
+        ("diag_250k_frac", 250_000.0, True, True, True),
     ]
 
     reg = TrialRegistry(registry_path)
@@ -92,16 +92,20 @@ def main() -> int:
         f"| COT PIT={len(pits)} | PIT News={len(getattr(bundle, 'archived_news', []))}"
     )
 
-    for tier_name, eq, is_frac, do_register in tiers:
-        print(f"\n=== TIER: {tier_name} (equity=${eq:,.0f}, fractional={is_frac}, register={do_register}) ===")
+    for tier_name, eq, is_frac, use_micro, do_register in tiers:
+        print(
+            f"\n=== TIER: {tier_name} (equity=${eq:,.0f}, fractional={is_frac}, "
+            f"prefer_micro={use_micro}, register={do_register}) ==="
+        )
         tier_out: dict[str, Any] = {}
-        m_floor = reg.count()
         for arm_name, roots_arm, variant, dis_hyps in arms:
+            m_floor = max(20, reg.count() + 1)
             cfg = BacktestConfig(
                 label=f"balanced [{arm_name}|{tier_name}]",
                 preset="balanced",
                 starting_equity=eq,
                 fractional=is_frac,
+                prefer_micro=use_micro,
                 active_roots=roots_arm,
                 margin_model="cme",
                 next_open_fills=True,
@@ -117,7 +121,7 @@ def main() -> int:
                 min_active_roots_for_oos=4,
                 dataset_label=meta.source,
                 trial_registry=reg if do_register else None,
-                n_trials=None if do_register else max(14, m_floor),
+                n_trials=m_floor,
                 register_trial=do_register,
             )
             if wf.holdout_window:

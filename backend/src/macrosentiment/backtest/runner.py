@@ -68,6 +68,8 @@ from macrosentiment.sentinel.challenger import replay_book
 from macrosentiment.store import Store
 
 _NORM = NormalDist()
+DEFAULT_MIN_TRIALS_FLOOR: int = 20
+_INTRABAR_STOP_TARGET_REASONS = frozenset({"disaster_stop", "stop_loss", "profit_target_2R"})
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,7 @@ class BacktestConfig:
     pre_event_trim_enabled: bool = True
     next_open_fills: bool = False  # sensitivity mode: charge close->next_open gap on non-roll fills
     direction_variant: DirectionVariant = "base"  # "base" (H5/H6) | "B1" | "C1" | "B1+C1"
+    prefer_micro: bool = True  # False => full-size CME contracts (e.g. $1M+ institutional tiers)
 
 
 @dataclass
@@ -431,6 +434,8 @@ def _walk_forward_trial_spec(
     }
     if cfg.direction_variant != "base":
         spec["direction_variant"] = cfg.direction_variant
+    if not cfg.prefer_micro:
+        spec["prefer_micro"] = False
     return spec
 
 
@@ -542,7 +547,7 @@ def _run_window(
                 feed="synthetic",
                 active_roots=cfg.active_roots,
                 starting_equity=cfg.starting_equity,
-                prefer_micro=True,
+                prefer_micro=cfg.prefer_micro,
                 fractional=cfg.fractional,
                 margin_model=cfg.margin_model,  # type: ignore[arg-type]
                 sigma_target_ann=cfg.sigma_target,
@@ -635,18 +640,14 @@ def _run_window(
                     if eng.redesign_controller is not None:
                         warmup_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = (b, feats)
 
-                ft_hist = list(slot.features.f_tilde_history)
-                fr_hist = list(slot.features.f_raw_history)
-                fv_hist = list(slot.features.f_vel_history)
-                gt_hist = list(slot.features.g_tilde_history)
-                nz = next((i for i, v in enumerate(ft_hist) if abs(v) > 1e-9), len(ft_hist))
+                ft_v, fr_v, fv_v, gt_v, n_hist = slot.features.remap_samples()
                 base_p = RegimeParams()
                 remap_core, _calib_diag = calibrate_regime_params(
-                    ft_hist[nz:],
-                    fr_hist[nz:],
-                    fv_hist[nz:],
-                    gt_hist[nz:],
-                    n_total=len(ft_hist),
+                    ft_v,
+                    fr_v,
+                    fv_v,
+                    gt_v,
+                    n_total=n_hist,
                     base=base_p,
                     guard=CalibrationGuard(min_valid=120),
                 )
@@ -800,7 +801,12 @@ def _run_window(
                 )
                 for fl in eng.broker.fills[fills_seen:]:
                     net_f = fl.realized_pnl  # already net of commission (FuturesPaperBroker)
-                    if next_day_bars is not None and fl.hypothesis != "ROLL":
+                    # Intrabar stop/target fills already execute at their stop/target trigger on day d.
+                    if (
+                        next_day_bars is not None
+                        and fl.hypothesis != "ROLL"
+                        and fl.reason not in _INTRABAR_STOP_TARGET_REASONS
+                    ):
                         cur_b = oos_by_day[d_key].get(fl.root)
                         nxt_b = next_day_bars.get(fl.root)
                         if (
@@ -915,12 +921,13 @@ def _run_window(
             for fl in eng.broker.fills:
                 pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl
                 fills_by_root[fl.root] = fills_by_root.get(fl.root, 0) + 1
-                fl_slip = (
-                    abs(fl.qty) * fl.slippage_pts * SPECS[fl.root].exec_point_value(eng.settings.prefer_micro)
-                    if fl.hypothesis != "ROLL"
-                    else 0.0
-                )
-                cost_by_root[fl.root] = cost_by_root.get(fl.root, 0.0) + fl.commission + fl_slip
+                if fl.hypothesis != "ROLL":
+                    fl_slip = (
+                        abs(fl.qty) * fl.slippage_pts * SPECS[fl.root].exec_point_value(eng.settings.prefer_micro)
+                    )
+                    cost_by_root[fl.root] = cost_by_root.get(fl.root, 0.0) + fl.commission + fl_slip
+            for rr in eng.broker.rolls:
+                cost_by_root[rr.root] = cost_by_root.get(rr.root, 0.0) + rr.roll_cost_usd
             for r_gp, gp_val in gap_pnl_by_root.items():
                 if abs(gp_val) > 1e-12:
                     pnl_by_root[r_gp] = pnl_by_root.get(r_gp, 0.0) + gp_val
@@ -961,7 +968,7 @@ def _run_window(
             # De-duplicated explicit execution costs: non-roll commissions + roll costs + non-roll fill slippage
             roll_comm = sum(fl.commission for fl in eng.broker.fills if fl.hypothesis == "ROLL")
             fill_slip_usd = sum(
-                abs(fl.qty) * fl.slippage_pts * SPECS[fl.root].exec_point_value(True)
+                abs(fl.qty) * fl.slippage_pts * SPECS[fl.root].exec_point_value(eng.settings.prefer_micro)
                 for fl in eng.broker.fills
                 if fl.hypothesis != "ROLL"
             )
@@ -1516,6 +1523,7 @@ def run_holdout_evaluation(
     holdout_lock: HoldoutLock | None = None,
     allow_reuse: bool = False,
     trial_registry: TrialRegistry | None = None,
+    n_trials: int | None = DEFAULT_MIN_TRIALS_FLOOR,
 ) -> dict[str, Any]:
     """One-shot evaluation of the reserved tail holdout fold (``data/holdout_consumed.jsonl``)."""
     holdout = int(holdout_days)
@@ -1548,6 +1556,7 @@ def run_holdout_evaluation(
             "fear_floor": cfg.fear_floor,
             "anxiety_mult": cfg.anxiety_mult,
             **({"direction_variant": cfg.direction_variant} if cfg.direction_variant != "base" else {}),
+            **({"prefer_micro": False} if not cfg.prefer_micro else {}),
         },
     )
     lock = holdout_lock or HoldoutLock()
@@ -1568,7 +1577,8 @@ def run_holdout_evaluation(
     traded_ex = [r for r, t in zip(daily_ex, flags, strict=True) if t]
     density = (252.0 * max(res.oos_days, 1) / len(traded_ex)) if traded_ex else 252.0
     traded_sr, traded_psr = _sharpe_and_psr(traded_ex, periods_per_year=density)
-    m_trials = max(1, (trial_registry.count() if trial_registry is not None else 0) + 1)
+    eff_trials = max(DEFAULT_MIN_TRIALS_FLOOR, int(n_trials)) if n_trials is not None else DEFAULT_MIN_TRIALS_FLOOR
+    m_trials = max(eff_trials, (trial_registry.count() if trial_registry is not None else 0) + 1)
     dsr = _daily_deflated_sharpe(traded_ex or daily_ex, m_trials)
 
     metrics = {
@@ -1755,7 +1765,7 @@ def _run_active_long_negative_price_drill(cfg: BacktestConfig) -> StressScenario
             feed="synthetic",
             active_roots=("CL",),
             starting_equity=cfg.starting_equity,
-            prefer_micro=True,
+            prefer_micro=cfg.prefer_micro,
             fractional=cfg.fractional,
             margin_model=cfg.margin_model,  # type: ignore[arg-type]
             sigma_target_ann=cfg.sigma_target,
@@ -2280,9 +2290,10 @@ def run_signal_validation_suite(
     holdout_days: int = 0,
     min_active_roots_for_oos: int = 1,
     trial_registry: TrialRegistry | None = None,
-    n_trials: int | None = None,
+    n_trials: int | None = DEFAULT_MIN_TRIALS_FLOOR,
 ) -> SignalValidationSuiteResult:
     """Evaluate H5-only, H6-only, and H5+H6 across >=5 purged folds + LOMO against frozen criteria."""
+    eff_trials = max(DEFAULT_MIN_TRIALS_FLOOR, int(n_trials)) if n_trials is not None else DEFAULT_MIN_TRIALS_FLOOR
     crit = criteria or ValidationCriteria()
     crit_digest = crit.digest()
 
@@ -2311,7 +2322,7 @@ def run_signal_validation_suite(
             holdout_days=holdout_days,
             min_active_roots_for_oos=min_active_roots_for_oos,
             trial_registry=trial_registry if arm_name == "H5+H6" else None,
-            n_trials=n_trials,
+            n_trials=eff_trials,
             register_trial=(arm_name == "H5+H6" and trial_registry is not None),
         )
         conc = compute_concentration_metrics(
@@ -2352,7 +2363,7 @@ def run_signal_validation_suite(
             dataset_label=dataset_label,
             holdout_days=holdout_days,
             min_active_roots_for_oos=min_active_roots_for_oos,
-            n_trials=n_trials,
+            n_trials=eff_trials,
             register_trial=False,
         )
         lomo_entries.append(
@@ -2688,7 +2699,7 @@ def run_prereg_bc_comparison(
     min_active_roots_for_oos: int = 4,
     dataset_label: str = "stitched_cme_historical",
     trial_registry: TrialRegistry | None = None,
-    n_trials: int | None = 20,
+    n_trials: int | None = DEFAULT_MIN_TRIALS_FLOOR,
     register_variants: bool = True,
 ) -> dict[str, Any]:
     """Run the frozen pre-registration 4-arm comparison (Base, B1, C1, B1+C1) + H5/H6 reference arms.
@@ -2742,6 +2753,7 @@ def run_prereg_bc_comparison(
         ),
     ]
 
+    eff_trials = max(DEFAULT_MIN_TRIALS_FLOOR, int(n_trials)) if n_trials is not None else DEFAULT_MIN_TRIALS_FLOOR
     arms_out: dict[str, dict[str, Any]] = {}
     wf_map: dict[str, WalkForwardResult] = {}
     for name, cfg_arm, reg_flag in arm_specs:
@@ -2754,7 +2766,7 @@ def run_prereg_bc_comparison(
             holdout_days=holdout_days,
             min_active_roots_for_oos=min_active_roots_for_oos,
             trial_registry=trial_registry if reg_flag else None,
-            n_trials=n_trials,
+            n_trials=eff_trials,
             register_trial=reg_flag,
         )
         wf_map[name] = wf
@@ -2857,7 +2869,7 @@ def run_multi_asset_validation(
     min_active_roots_for_oos: int = 4,
     dataset_label: str = "licensed_multi_asset_cme31",
     trial_registry: TrialRegistry | None = None,
-    n_trials: int | None = None,
+    n_trials: int | None = DEFAULT_MIN_TRIALS_FLOOR,
     register_arms: bool = False,
 ) -> dict[str, Any]:
     """Option A pre-registered multi-asset breadth evaluation under Step G machinery.
@@ -2868,6 +2880,7 @@ def run_multi_asset_validation(
       * ``Arm_B_financials14``: 14 financial futures (equities/FX/rates, trend-only)
       * ``Arm_C_cme31``: full 31-market CME Group multi-asset book
     """
+    eff_trials = max(DEFAULT_MIN_TRIALS_FLOOR, int(n_trials)) if n_trials is not None else DEFAULT_MIN_TRIALS_FLOOR
     available = {r for r, bars in bundle.bars_by_root.items() if bars and r in SPECS}
     tactical_off = ("H1", "H3", "H2b")
     base_dis = tuple(dict.fromkeys((*base_cfg.disable_hyps, *tactical_off)))
@@ -2909,7 +2922,7 @@ def run_multi_asset_validation(
             holdout_days=holdout_days,
             min_active_roots_for_oos=min(min_active_roots_for_oos, len(roots_arm)),
             trial_registry=trial_registry if register_arms else None,
-            n_trials=n_trials,
+            n_trials=eff_trials,
             register_trial=register_arms,
         )
         by_root = wf.attribution.get("by_root", {})

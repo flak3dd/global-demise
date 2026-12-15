@@ -135,7 +135,7 @@ def fetch_pit_cot_history(
     *,
     years: int = 10,
     page_size: int = 2000,
-    max_rows: int = 12_000,
+    max_rows: int | None = None,
     timeout: float = max(HTTP_TIMEOUT_S, 15.0),
 ) -> list[PITRecord]:
     """Fetch multi-year CFTC Disaggregated COT (Socrata 72hh-3qpy) gated strictly via Friday 15:30 ET."""
@@ -143,10 +143,15 @@ def fetch_pit_cot_history(
     codes_sql = ",".join(f"'{c}'" for c in sorted(code_to_root))
     cutoff = (datetime.now(UTC) - timedelta(days=int(years * 366 + 90))).date().isoformat()
     hol = holidays_for_range(max(2006, datetime.now(UTC).year - years - 2), datetime.now(UTC).year + 3)
+    eff_max_rows = (
+        int(max_rows)
+        if max_rows is not None
+        else max(50_000, len(code_to_root) * max(1, int(years) + 1) * 60)
+    )
 
     raw_rows: list[dict] = []
     offset = 0
-    while offset < max_rows:
+    while offset < eff_max_rows:
         params = {
             "$select": (
                 "cftc_contract_market_code,report_date_as_yyyy_mm_dd,"
@@ -157,7 +162,7 @@ def fetch_pit_cot_history(
                 f"AND report_date_as_yyyy_mm_dd >= '{cutoff}'"
             ),
             "$order": "report_date_as_yyyy_mm_dd DESC",
-            "$limit": str(min(page_size, max_rows - offset)),
+            "$limit": str(min(page_size, eff_max_rows - offset)),
             "$offset": str(offset),
         }
         url = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json?" + urllib.parse.urlencode(params)

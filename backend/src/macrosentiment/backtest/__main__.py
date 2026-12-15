@@ -15,6 +15,7 @@ from datetime import date
 from pathlib import Path
 
 from macrosentiment.backtest.runner import (
+    DEFAULT_MIN_TRIALS_FLOOR,
     BacktestConfig,
     calibrate_fear_layer_oos,
     run_anxiety_decoupling_ablation,
@@ -82,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--risk-frac", type=float, default=0.006, help="Per-trade stop risk fraction (default: 0.006)")
     ap.add_argument("--equity", type=float, default=10_000.0, help="Starting paper equity (default: 10000)")
     ap.add_argument("--whole-lots", action="store_true", help="Use whole contracts instead of fractional mode")
+    ap.add_argument(
+        "--no-micro",
+        action="store_true",
+        help="Use full-size contracts instead of micro contracts where available (e.g. institutional tiers)",
+    )
     ap.add_argument(
         "--margin-model",
         default="cme",
@@ -235,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         csv_dir = bc_dir
 
     if csv_dir is not None:
-        pits = fetch_pit_cot_history(years=max(args.years, 10))
+        pits = fetch_pit_cot_history(years=max(args.years, date.today().year - 2005))
         iv_map: dict[str, dict[date, float]] = {
             "CL": fetch_cboe_vol_history("OVX", 12.0),
             "GC": fetch_cboe_vol_history("GVZ", 12.0),
@@ -310,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
                 pre_event_trim_enabled=not args.no_pre_event_trim,
                 next_open_fills=args.next_open,
                 direction_variant=args.direction_variant,
+                prefer_micro=not args.no_micro,
             )
             res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
             results.append(res)
@@ -350,9 +357,15 @@ def main(argv: list[str] | None = None) -> int:
         pre_event_trim_enabled=not args.no_pre_event_trim,
         next_open_fills=args.next_open,
         direction_variant=args.direction_variant,
+        prefer_micro=not args.no_micro,
     )
 
     trial_reg = TrialRegistry(args.trial_registry) if args.trial_registry is not None else None
+    eff_n_trials = (
+        max(DEFAULT_MIN_TRIALS_FLOOR, int(args.n_trials))
+        if args.n_trials is not None
+        else DEFAULT_MIN_TRIALS_FLOOR
+    )
     prereg_bc_result = None
     if args.prereg_bc:
         prereg_bc_result = run_prereg_bc_comparison(
@@ -364,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             min_active_roots_for_oos=args.min_active_roots,
             dataset_label=meta.source,
             trial_registry=trial_reg,
-            n_trials=args.n_trials or 20,
+            n_trials=eff_n_trials,
             register_variants=trial_reg is not None,
         )
         h_win = prereg_bc_result["verdict"]["holdout_window_reserved"]
@@ -405,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             holdout_days=args.holdout_days,
             min_active_roots_for_oos=args.min_active_roots,
             trial_registry=trial_reg,
-            n_trials=args.n_trials,
+            n_trials=eff_n_trials,
         )
         print(
             f"\nPurged Walk-Forward CV ({wf_result.n_folds} folds, purge={wf_result.purge_days}d, "
@@ -452,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
             holdout_days=args.holdout_days,
             min_active_roots_for_oos=args.min_active_roots,
             trial_registry=trial_reg,
-            n_trials=args.n_trials,
+            n_trials=eff_n_trials,
         )
         print(
             f"\nSignal Decomposition & Concentration/LOMO Suite "
@@ -494,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
             holdout_lock=HoldoutLock(),
             allow_reuse=args.allow_holdout_reuse,
             trial_registry=trial_reg,
+            n_trials=eff_n_trials,
         )
         hm = holdout_result["metrics"]
         print(
@@ -679,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
             min_active_roots_for_oos=args.min_active_roots,
             dataset_label=meta.source,
             trial_registry=trial_reg,
-            n_trials=args.n_trials,
+            n_trials=eff_n_trials,
             register_arms=trial_reg is not None,
         )
         print("\nOption A Multi-Asset Breadth Suite (Pre-Holdout):")
