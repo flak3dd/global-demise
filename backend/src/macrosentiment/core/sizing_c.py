@@ -114,6 +114,7 @@ def target_contracts_detailed(
     hold_qty: float = 0,
     hold_frac: float | None = None,
     lot_step: float | None = None,
+    raw_vt_override: float | None = None,
 ) -> tuple[float, float, str]:
     """Returns ``(whole_contracts, raw_fractional_contracts, binding_constraint)``.
 
@@ -128,7 +129,11 @@ def target_contracts_detailed(
     ``hold_frac`` (strategy profile exit hysteresis, default None = off): an existing same-direction position
     ``hold_qty`` is kept while the vol-target size stays within ``hold_frac`` lots of it, capped by the stop, gap
     and margin whole-lot caps (binding ``hold_band``) — slower exits, never above a hard cap."""
-    if not math.isfinite(direction) or abs(direction) > 1.0 or direction == 0.0:
+    if raw_vt_override is not None:
+        if not math.isfinite(raw_vt_override) or abs(raw_vt_override) <= 1e-12:
+            return 0, 0.0, "flat_signal"
+        direction = 1.0 if raw_vt_override > 0.0 else -1.0
+    elif not math.isfinite(direction) or abs(direction) > 1.0 or direction == 0.0:
         return 0, 0.0, "flat_signal"
     vals = (equity, sigma_target_ann, sigma_fc_ann, price, point_value, n_eff, margin_per_contract)
     mults = (m_fear_c, m_regime, m_cb, m_corr, m_event)
@@ -142,8 +147,11 @@ def target_contracts_detailed(
         return 0, 0.0, "margin_exhausted"
 
     scale = m_fear_c * m_regime * m_cb * m_corr * m_event
-    notional = equity * abs(direction) * (sigma_target_ann / sigma_fc_ann) / n_eff * scale
-    raw_vt = notional / (price * point_value)
+    if raw_vt_override is not None:
+        raw_vt = abs(raw_vt_override)
+    else:
+        notional = equity * abs(direction) * (sigma_target_ann / sigma_fc_ann) / n_eff * scale
+        raw_vt = notional / (price * point_value)
     raw_stop = (equity * risk_frac * m_cb * m_regime * m_corr * m_event) / (k_stop * stop_atr * point_value)
     raw_gap = (equity * max_gap_loss_frac * m_cb * m_corr * m_event) / (gap_sigma * daily_atr * point_value)
     raw_margin = margin_available / margin_per_contract

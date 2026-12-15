@@ -8,7 +8,7 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from macrosentiment.core.commodity import SPECS
 
@@ -440,6 +440,8 @@ class Settings:
     oos_gate_path: Path = field(default_factory=lambda: _REPO_ROOT / "data" / "oos_gate.json")
     require_oos_gate_for_live: bool = True
     anxiety_mult: float = 0.90  # MSA_ANXIETY_MULT: REGIME_MULTIPLIER[ANXIETY] (lifted 0.65 -> 0.90)
+    # Pre-registered research direction-book variant: "base" (default H5/H6) | "B1" | "C1" | "B1+C1".
+    direction_variant: Literal["base", "B1", "C1", "B1+C1"] = "base"
 
     # Staged live pilot capital limits & operational resilience controls (enforced in live mode)
     live_pilot_stage: int = 1  # MSA_LIVE_PILOT_STAGE: 0=shadow, 1=micro pilot ($25k), 2=limited, 3=production
@@ -745,6 +747,8 @@ def effective_config(
     }
     if sizing_overrides:
         cfg["sizing_overrides"] = sizing_overrides
+    if settings.direction_variant != "base":
+        cfg["direction_variant"] = settings.direction_variant
     return cfg
 
 

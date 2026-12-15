@@ -73,6 +73,9 @@ class CommodityBar:
     iv_asof: datetime | None = None  # when the IV30 value was observed (Cboe index / ETF surface / daily close)
     options_asof: datetime | None = None  # ETF option-surface snapshot time (term ratio, RR25, flow)
     cot_asof: datetime | None = None  # CFTC COT report as-of (event) date
+    # Exact same-delivery-month +12m contract close & time-to-expiry (for pre-registered B1 carry sleeve).
+    f12m: float | None = None
+    tau12m: float | None = None
 
 
 def validate_commodity_bar(bar: CommodityBar) -> list[str]:
@@ -112,6 +115,10 @@ def validate_commodity_bar(bar: CommodityBar) -> list[str]:
             problems.append("inconsistent OHLC")
         if not (bar.tau3 > bar.tau1 >= 0.0):
             problems.append("non-increasing curve tenors")
+    if bar.f12m is not None and not math.isfinite(bar.f12m):
+        problems.append(f"f12m={bar.f12m!r}")
+    if bar.tau12m is not None and (not math.isfinite(bar.tau12m) or bar.tau12m <= bar.tau1):
+        problems.append(f"tau12m={bar.tau12m!r}")
     return problems
 
 
@@ -433,6 +440,7 @@ class CommodityFeatures:
     non_positive_price: bool
     warm: bool
     conflict_f: float = 0.0  # ΔF from the conflict channel already included in f / f_tilde (0 when off)
+    c1_trend_raw: float = 0.0  # pre-registered C1 medium-speed (42, 63, 126) trend in [-1, 1]
 
 
 class CommodityFeatureEngine:
@@ -819,6 +827,15 @@ class CommodityFeatureEngine:
         trend_comp = sum(trend_terms) / len(trend_terms) if trend_terms else 0.0
         direction = 0.0 if non_pos else max(-1.0, min(1.0, 0.5 * carry_comp + 0.5 * trend_comp))
 
+        # Pre-registered C1 medium-speed trend: equal-weight (42, 63, 126) sessions; missing legs = 0 (never reweighted)
+        c1_sum = 0.0
+        for lb in (42, 63, 126):
+            r_lb = self._cum_held_return(lb)
+            if r_lb is not None:
+                denom = max(vol_fc_ann * math.sqrt(lb / 252.0), 1e-4)
+                c1_sum += math.tanh(r_lb / denom)
+        c1_trend_raw = 0.0 if non_pos else max(-1.0, min(1.0, c1_sum / 3.0))
+
         # ---- 8. PanicKind & H1 Curve Predicates (§4.2, §6.1) ----
         if len(self._ry_sa_recent) >= 5:
             d_ry_5d = ry_sa - self._ry_sa_recent[0]
@@ -891,6 +908,7 @@ class CommodityFeatureEngine:
             non_positive_price=non_pos,
             warm=warm,
             conflict_f=conflict_f,
+            c1_trend_raw=c1_trend_raw,
         )
 
         if bar.active_session:

@@ -19,6 +19,7 @@ from macrosentiment.backtest.runner import (
     calibrate_fear_layer_oos,
     run_anxiety_decoupling_ablation,
     run_holdout_evaluation,
+    run_prereg_bc_comparison,
     run_sentinel_replay,
     run_signal_validation_suite,
     run_stitched_backtest,
@@ -42,6 +43,7 @@ from macrosentiment.config import (
 from macrosentiment.core.commodity import UNIVERSE_ORDER
 from macrosentiment.core.holdout import HoldoutLock
 from macrosentiment.core.oos_gate import current_code_commit, evaluate_oos_gate
+from macrosentiment.core.redesign_bc import DIRECTION_VARIANTS
 from macrosentiment.core.trial_registry import TrialRegistry
 from macrosentiment.data.barchart import download_barchart_universe_csvs, resolve_barchart_api_key
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
@@ -175,6 +177,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Explicitly allow re-evaluating an already-consumed holdout window (logged with reuse=true)",
     )
+    ap.add_argument(
+        "--direction-variant",
+        default="base",
+        choices=DIRECTION_VARIANTS,
+        help="Direction-book variant: 'base' (default H5/H6), 'B1', 'C1', or 'B1+C1'",
+    )
+    ap.add_argument(
+        "--prereg-bc",
+        action="store_true",
+        help=(
+            "Run frozen 4-arm pre-holdout comparison (Base, B1, C1, B1+C1 + H5/H6 refs); "
+            "skips full-window eval to protect holdout"
+        ),
+    )
     ap.add_argument("--sentinel-db", type=Path, default=_REPO_ROOT / "data" / "sentinel.sqlite3", help="Sentinel DB")
     ap.add_argument("--write-gate", action="store_true", help="Write OOS promotion gate verdict to data/oos_gate.json")
     ap.add_argument("--gate-path", type=Path, default=_REPO_ROOT / "data" / "oos_gate.json", help="OOS gate JSON path")
@@ -245,50 +261,55 @@ def main(argv: list[str] | None = None) -> int:
     active_roots = PILOT_CONCENTRATED_ROOTS if args.pilot_roots else UNIVERSE_ORDER
     anx_list = [0.65, 0.85, 0.90, 0.95, 1.00] if args.sweep_anxiety else [args.anxiety_mult]
     results = []
-    for anx in anx_list:
-        tag = (
-            f"{args.profile}"
-            + (" [CL/GC/HG]" if args.pilot_roots else "")
-            + (" [H6-only]" if args.disable_h5 else "")
-            + (" [next-open]" if args.next_open else "")
-            + (f" [anx={anx:.2f}]" if anx else "")
-        )
-        cfg = BacktestConfig(
-            label=tag,
-            preset=args.profile,
-            sigma_target=args.sigma_target,
-            book_risk_frac=args.risk_frac,
-            starting_equity=args.equity,
-            fractional=not args.whole_lots,
-            active_roots=active_roots,
-            margin_model=args.margin_model,
-            cal_days=args.cal_days,
-            anxiety_mult=anx,
-            disable_hyps=disable,
-            roll_cost_mult=args.roll_cost_mult,
-            min_trade_notional=args.min_trade_notional,
-            pre_event_trim_enabled=not args.no_pre_event_trim,
-            next_open_fills=args.next_open,
-        )
-        res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
-        results.append(res)
-        gate_txt = res.gate_label or ("APPROVED" if (res.oos_gate and res.oos_gate.approved_for_live) else "BLOCKED")
-        util_flag = " [UNDERUTIL<20%]" if res.underutilized else ""
-        print(
-            f"  {res.label:34s} | {res.oos_window} ({res.oos_days}d) "
-            f"| Ret={res.total_ret_pct:+6.2f}% "
-            f"(vsTB={res.vs_tbill_pct:+6.2f}%, FearAbl={res.fear_ablation_pct:+6.2f}%, "
-            f"TrimAbl={res.trim_ablation_pct:+6.2f}%) "
-            f"| ExSharpe={res.excess_sharpe_vs_tbill:+5.2f} (PSR={res.psr_gt_zero:.2f}) "
-            f"| MaxDD={res.max_dd_pct:+6.2f}% "
-            f"| CVaR95={res.cvar_95_pct:.3f}% (FearRed={res.fear_cvar_reduction_pct:+.1f}%) "
-            f"| VolUtil={res.vol_utilization_ratio * 100:.1f}% "
-            f"GrossUtil={res.gross_utilization_ratio * 100:.1f}%{util_flag} "
-            f"| Fills={res.fills} PreEvTrims={res.pre_event_trims} "
-            f"| H3={res.h3_trades}t ({res.h3_excess_sharpe:+.2f}sr) "
-            f"| Cost=${res.total_cost_usd:.1f} ({res.total_cost_bps:.1f}bp) "
-            f"| Dir={res.effective_direction_label} | LiveGate={gate_txt}"
-        )
+    if not args.prereg_bc:
+        for anx in anx_list:
+            tag = (
+                f"{args.profile}"
+                + (" [CL/GC/HG]" if args.pilot_roots else "")
+                + (f" [{args.direction_variant}]" if args.direction_variant != "base" else "")
+                + (" [H6-only]" if args.disable_h5 else "")
+                + (" [next-open]" if args.next_open else "")
+                + (f" [anx={anx:.2f}]" if anx else "")
+            )
+            cfg = BacktestConfig(
+                label=tag,
+                preset=args.profile,
+                sigma_target=args.sigma_target,
+                book_risk_frac=args.risk_frac,
+                starting_equity=args.equity,
+                fractional=not args.whole_lots,
+                active_roots=active_roots,
+                margin_model=args.margin_model,
+                cal_days=args.cal_days,
+                anxiety_mult=anx,
+                disable_hyps=disable,
+                roll_cost_mult=args.roll_cost_mult,
+                min_trade_notional=args.min_trade_notional,
+                pre_event_trim_enabled=not args.no_pre_event_trim,
+                next_open_fills=args.next_open,
+                direction_variant=args.direction_variant,
+            )
+            res = run_stitched_backtest(bundle, cfg, dataset_label=meta.source)
+            results.append(res)
+            gate_txt = res.gate_label or (
+                "APPROVED" if (res.oos_gate and res.oos_gate.approved_for_live) else "BLOCKED"
+            )
+            util_flag = " [UNDERUTIL<20%]" if res.underutilized else ""
+            print(
+                f"  {res.label:34s} | {res.oos_window} ({res.oos_days}d) "
+                f"| Ret={res.total_ret_pct:+6.2f}% "
+                f"(vsTB={res.vs_tbill_pct:+6.2f}%, FearAbl={res.fear_ablation_pct:+6.2f}%, "
+                f"TrimAbl={res.trim_ablation_pct:+6.2f}%) "
+                f"| ExSharpe={res.excess_sharpe_vs_tbill:+5.2f} (PSR={res.psr_gt_zero:.2f}) "
+                f"| MaxDD={res.max_dd_pct:+6.2f}% "
+                f"| CVaR95={res.cvar_95_pct:.3f}% (FearRed={res.fear_cvar_reduction_pct:+.1f}%) "
+                f"| VolUtil={res.vol_utilization_ratio * 100:.1f}% "
+                f"GrossUtil={res.gross_utilization_ratio * 100:.1f}%{util_flag} "
+                f"| Fills={res.fills} PreEvTrims={res.pre_event_trims} "
+                f"| H3={res.h3_trades}t ({res.h3_excess_sharpe:+.2f}sr) "
+                f"| Cost=${res.total_cost_usd:.1f} ({res.total_cost_bps:.1f}bp) "
+                f"| Dir={res.effective_direction_label} | LiveGate={gate_txt}"
+            )
 
     base_cfg = BacktestConfig(
         label=args.profile,
@@ -306,9 +327,51 @@ def main(argv: list[str] | None = None) -> int:
         min_trade_notional=args.min_trade_notional,
         pre_event_trim_enabled=not args.no_pre_event_trim,
         next_open_fills=args.next_open,
+        direction_variant=args.direction_variant,
     )
 
     trial_reg = TrialRegistry(args.trial_registry) if args.trial_registry is not None else None
+    prereg_bc_result = None
+    if args.prereg_bc:
+        prereg_bc_result = run_prereg_bc_comparison(
+            bundle,
+            base_cfg,
+            n_folds=args.folds,
+            purge_days=args.purge_days,
+            holdout_days=args.holdout_days or 756,
+            min_active_roots_for_oos=args.min_active_roots,
+            dataset_label=meta.source,
+            trial_registry=trial_reg,
+            n_trials=args.n_trials or 20,
+            register_variants=trial_reg is not None,
+        )
+        h_win = prereg_bc_result["verdict"]["holdout_window_reserved"]
+        print(
+            f"\nPre-Registered B1 + C1 Comparison "
+            f"({args.folds} pre-holdout folds, holdout={h_win} reserved):"
+        )
+        for aname, adata in prereg_bc_result["arms"].items():
+            wf_a = adata["walk_forward"]
+            dg_a = adata["diagnostics"]
+            print(
+                f"  {aname:8s} | TrdExSh={wf_a['pooled_excess_sharpe']:+6.3f} "
+                f"(Cal={wf_a['calendar_pooled_excess_sharpe']:+6.3f}, PSR={wf_a['pooled_psr_gt_zero']:.3f}, "
+                f"DSR={wf_a['pooled_dsr']:.4f}@M={wf_a['n_trials']}) "
+                f"| Mean={wf_a['mean_excess_sharpe']:+6.3f} Pos={wf_a['positive_folds']}/{wf_a['n_folds']} "
+                f"| Fills={wf_a['total_fills']:4d} Cost=${wf_a['total_cost_usd']:7.1f} "
+                f"| Grains=${dg_a['grain_net_pnl_usd']:+8.1f} (lossSh={dg_a['grain_loss_share_of_losers']*100:4.1f}%) "
+                f"| ZC=${dg_a['zc_net_pnl_usd']:+8.1f}/{dg_a['zc_fills']}f"
+            )
+        vd = prereg_bc_result["verdict"]
+        print(
+            f"  Verdict  | B1={'PASS' if vd['B1_pass'] else 'FAIL (KILL B)'} "
+            f"(dH5={vd['B1_delta_vs_H5_exsh']:+.3f}) "
+            f"| C1={'PASS' if vd['C1_pass'] else 'FAIL (KILL C)'} "
+            f"(dH6={vd['C1_delta_vs_H6_exsh']:+.3f}, fills={vd['C1_fills']}<={vd['H6_fills']}) "
+            f"| B1+C1={vd['B1_plus_C1_pooled_exsh']:+.3f} "
+            f"| OpenHoldout={vd['open_holdout_authorized']} | PivotOptionA={vd['pivot_to_option_a_breadth']}"
+        )
+
     wf_result = None
     if args.walk_forward:
         wf_result = run_walk_forward_backtest(
@@ -506,11 +569,15 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     primary = (
-        results[-1]
-        if not args.sweep_anxiety
-        else next((r for r in results if abs(r.anxiety_mult - 0.90) < 1e-6), results[0])
+        (
+            results[-1]
+            if not args.sweep_anxiety
+            else next((r for r in results if abs(r.anxiety_mult - 0.90) < 1e-6), results[0])
+        )
+        if results
+        else None
     )
-    if args.write_gate and primary.oos_gate is not None:
+    if args.write_gate and primary is not None and primary.oos_gate is not None:
         g0 = primary.oos_gate
         git_sha = current_code_commit()
         prof = STRATEGY_PROFILES[args.profile]
@@ -585,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
             "results": [r.as_dict() for r in results],
             "walk_forward": wf_result.as_dict() if wf_result is not None else None,
             "signal_validation_suite": signal_suite_result.as_dict() if signal_suite_result is not None else None,
+            "prereg_bc_comparison": prereg_bc_result,
             "holdout_evaluation": holdout_result,
             "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
             "trim_ablation": trim_ablation_result,

@@ -275,6 +275,9 @@ def stitch_multi_contract_series(
         o, h, lo, c, vol = contracts[c1][d]
         f2_px = contracts.get(c2, {}).get(d, (o, h, lo, c, vol))[3]
         f3_px = contracts.get(c3, {}).get(d, (o, h, lo, f2_px, vol))[3]
+        c12 = (c1[0] + 1, c1[1])
+        c12_row = contracts.get(c12, {}).get(d)
+        f12m_px = c12_row[3] if (c12_row is not None and math.isfinite(c12_row[3]) and c12_row[3] > 0.0) else None
 
         rolled = prev_h is not None and prev_h != c1
         ret_1d: float | None = None
@@ -309,6 +312,8 @@ def stitch_multi_contract_series(
                 "ohlcv": (o, h, lo, c, vol),
                 "f2": f2_px,
                 "f3": f3_px,
+                "c12": c12,
+                "f12m": f12m_px,
                 "ret_1d": ret_1d,
                 "pnl_1d": pnl_1d,
                 "rolled": rolled,
@@ -336,6 +341,16 @@ def stitch_multi_contract_series(
         cot_rec = asof(pit_records, f"cot_mm_net_{spec.root}", ts) if pit_records else None
         oi_rec = asof(pit_records, f"cot_oi_{spec.root}", ts) if pit_records else None
 
+        tau1_v = time_to_expiry_years(spec, *c1, d, hol_set)
+        f12m_v: float | None = row["f12m"]
+        tau12m_v: float | None = None
+        if f12m_v is not None:
+            t12 = time_to_expiry_years(spec, *row["c12"], d, hol_set)
+            if math.isfinite(t12) and t12 > tau1_v:
+                tau12m_v = t12
+            else:
+                f12m_v = None
+
         bars.append(
             CommodityBar(
                 ts=ts,
@@ -355,7 +370,7 @@ def stitch_multi_contract_series(
                 f1=c,
                 f2=row["f2"],
                 f3=row["f3"],
-                tau1=time_to_expiry_years(spec, *c1, d, hol_set),
+                tau1=tau1_v,
                 tau2=time_to_expiry_years(spec, *c2, d, hol_set),
                 tau3=time_to_expiry_years(spec, *c3, d, hol_set),
                 front_month=c1[1],
@@ -377,6 +392,8 @@ def stitch_multi_contract_series(
                 rolled_today=row["rolled"],
                 iv_asof=ts if iv_val is not None else None,
                 cot_asof=cot_rec.available_ts if cot_rec else None,
+                f12m=f12m_v,
+                tau12m=tau12m_v,
             )
         )
     return bars
@@ -436,6 +453,9 @@ def stitch_continuous_roll_adjusted(
         has_f3 = c3 in listed and d in listed[c3]
         f2_px = listed[c2][d][3] if has_f2 else c
         f3_px = listed[c3][d][3] if has_f3 else f2_px
+        c12 = (c1[0] + 1, c1[1])
+        c12_row = listed.get(c12, {}).get(d)
+        f12m_px = c12_row[3] if (c12_row is not None and math.isfinite(c12_row[3]) and c12_row[3] > 0.0) else None
         if has_f2:
             observed_curve_days += 1
 
@@ -473,6 +493,8 @@ def stitch_continuous_roll_adjusted(
                 "ohlcv": (o, h, lo, c, vol),
                 "f2": f2_px,
                 "f3": f3_px,
+                "c12": c12,
+                "f12m": f12m_px,
                 "ret_1d": ret_1d,
                 "pnl_1d": pnl_1d,
                 "rolled": rolled,
@@ -495,6 +517,16 @@ def stitch_continuous_roll_adjusted(
         cot_rec = asof(pit_records, f"cot_mm_net_{spec.root}", ts) if pit_records else None
         oi_rec = asof(pit_records, f"cot_oi_{spec.root}", ts) if pit_records else None
 
+        tau1_v = time_to_expiry_years(spec, *c1, d, hol_set)
+        f12m_v: float | None = row["f12m"]
+        tau12m_v: float | None = None
+        if f12m_v is not None:
+            t12 = time_to_expiry_years(spec, *row["c12"], d, hol_set)
+            if math.isfinite(t12) and t12 > tau1_v:
+                tau12m_v = t12
+            else:
+                f12m_v = None
+
         bars.append(
             CommodityBar(
                 ts=ts,
@@ -514,7 +546,7 @@ def stitch_continuous_roll_adjusted(
                 f1=c,
                 f2=row["f2"],
                 f3=row["f3"],
-                tau1=time_to_expiry_years(spec, *c1, d, hol_set),
+                tau1=tau1_v,
                 tau2=time_to_expiry_years(spec, *c2, d, hol_set),
                 tau3=time_to_expiry_years(spec, *c3, d, hol_set),
                 front_month=c1[1],
@@ -535,6 +567,8 @@ def stitch_continuous_roll_adjusted(
                 rolled_today=row["rolled"],
                 iv_asof=ts if iv_val is not None else None,
                 cot_asof=cot_rec.available_ts if cot_rec else None,
+                f12m=f12m_v,
+                tau12m=tau12m_v,
             )
         )
     stats = {

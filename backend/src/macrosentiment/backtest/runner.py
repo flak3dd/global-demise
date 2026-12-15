@@ -40,6 +40,7 @@ from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityBar, CommodityFeatureEngine, CommodityFeatureParams
 from macrosentiment.core.holdout import HoldoutAlreadyConsumed, HoldoutLock, holdout_spec_hash
 from macrosentiment.core.oos_gate import OOSGateReport, current_code_commit, evaluate_oos_gate
+from macrosentiment.core.redesign_bc import DirectionVariant
 from macrosentiment.core.regime import (
     CalibrationGuard,
     Regime,
@@ -87,6 +88,7 @@ class BacktestConfig:
     min_trade_notional: float = DEFAULT_MIN_TRADE_NOTIONAL
     pre_event_trim_enabled: bool = True
     next_open_fills: bool = False  # sensitivity mode: charge close->next_open gap on non-roll fills
+    direction_variant: DirectionVariant = "base"  # "base" (H5/H6) | "B1" | "C1" | "B1+C1"
 
 
 @dataclass
@@ -398,7 +400,7 @@ def _walk_forward_trial_spec(
     cfg: BacktestConfig, *, n_folds: int, purge_days: int, dataset_label: str, holdout_days: int
 ) -> dict[str, Any]:
     """Canonical design fingerprint for the trial registry (excludes cosmetic run labels)."""
-    return {
+    spec: dict[str, Any] = {
         "preset": cfg.preset,
         "dataset": dataset_label,
         "margin_model": cfg.margin_model,
@@ -419,6 +421,9 @@ def _walk_forward_trial_spec(
         "purge_days": int(purge_days),
         "holdout_days": int(holdout_days),
     }
+    if cfg.direction_variant != "base":
+        spec["direction_variant"] = cfg.direction_variant
+    return spec
 
 
 
@@ -530,6 +535,7 @@ def _run_window(
                 min_trade_notional=cfg.min_trade_notional,
                 pre_event_trim_enabled=cfg.pre_event_trim_enabled,
                 require_oos_gate_for_live=False,
+                direction_variant=cfg.direction_variant,
             )
             store = Store(settings.db_path)
             eng = Engine(settings, store, hub=Hub(), compiled_strategy=cfg.compiled_strategy)
@@ -563,6 +569,7 @@ def _run_window(
 
             daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days)
             oos_by_day: dict[date, dict[str, CommodityBar]] = {}
+            warmup_by_day: dict[date, dict[str, tuple[CommodityBar, Any]]] = {}
             carry_bars_active = 0
             carry_bars_total = 0
 
@@ -600,6 +607,8 @@ def _run_window(
                     slot.prev_day_close = b.close
                     if b.held_ret_1d is not None and math.isfinite(b.held_ret_1d):
                         slot.daily_rets.append(b.held_ret_1d)
+                    if eng.redesign_controller is not None:
+                        warmup_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = (b, feats)
 
                 ft_hist = list(slot.features.f_tilde_history)
                 fr_hist = list(slot.features.f_raw_history)
@@ -633,6 +642,8 @@ def _run_window(
                     slot.prev_day_close = b.close
                     if b.held_ret_1d is not None and math.isfinite(b.held_ret_1d):
                         slot.daily_rets.append(b.held_ret_1d)
+                    if eng.redesign_controller is not None:
+                        warmup_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = (b, feats)
 
                 slot.regime = RegimeMachine(remapped, start=oos_bars[0].ts, initial_state=Regime.CALM)
                 for b in oos_bars:
@@ -640,6 +651,25 @@ def _run_window(
                     if abs(b.f2 - b.f1) > 1e-6 or abs(b.f3 - b.f1) > 1e-6:
                         carry_bars_active += 1
                     oos_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b
+
+            # Advance cross-sectional B1/C1 sleeve state strictly chronologically across pre-OOS warmup/purge days
+            if eng.redesign_controller is not None and warmup_by_day:
+                first_oos_day = min(oos_by_day) if oos_by_day else None
+                for d_w in sorted(warmup_by_day):
+                    if first_oos_day is not None and d_w >= first_oos_day:
+                        break
+                    day_pairs = warmup_by_day[d_w]
+                    eng.redesign_controller.on_settlement_day(
+                        d_w,
+                        {r: pair[0] for r, pair in day_pairs.items()},
+                        {r: pair[1] for r, pair in day_pairs.items()},
+                        active_roots=cfg.active_roots,
+                        equity=cfg.starting_equity,
+                        sigma_target_ann=cfg.sigma_target,
+                        prefer_micro=eng.settings.prefer_micro,
+                        hol=eng.hol,
+                    )
+                eng.redesign_controller.reset_trade_refs()
 
             sorted_days = sorted(oos_by_day)
             archived_news = sorted(getattr(bundle, "archived_news", None) or (), key=lambda it: it.available_ts)
@@ -1489,6 +1519,7 @@ def run_holdout_evaluation(
             "fear_kappa": cfg.fear_kappa,
             "fear_floor": cfg.fear_floor,
             "anxiety_mult": cfg.anxiety_mult,
+            **({"direction_variant": cfg.direction_variant} if cfg.direction_variant != "base" else {}),
         },
     )
     lock = holdout_lock or HoldoutLock()
@@ -2616,4 +2647,173 @@ def calibrate_fear_layer_oos(
         "candidates": sorted(rows, key=lambda r: r["loss"]),
         "recommended": best,
         "any_cvar_pass": bool(passing),
+    }
+
+
+def run_prereg_bc_comparison(
+    bundle: UniverseWarmupBundle,
+    base_cfg: BacktestConfig,
+    *,
+    n_folds: int = 4,
+    purge_days: int = 5,
+    holdout_days: int = 756,
+    min_active_roots_for_oos: int = 4,
+    dataset_label: str = "stitched_cme_historical",
+    trial_registry: TrialRegistry | None = None,
+    n_trials: int | None = 20,
+    register_variants: bool = True,
+) -> dict[str, Any]:
+    """Run the frozen pre-registration 4-arm comparison (Base, B1, C1, B1+C1) + H5/H6 reference arms.
+
+    Evaluates strictly on pre-holdout walk-forward folds (``holdout_days`` reserved untouched).
+    Applies the frozen pass/kill criteria from ``docs/PREREGISTRATION_G_B1_C1.md`` verbatim:
+      * B1 passes iff pooled ExSh >= H5-only + 0.30 AND grains (ZC/ZS/ZW) are no longer the dominant loss source
+        (and ZC's per-fill net loss actually improved rather than merely trading fewer lots at the same loss/fill).
+      * C1 passes iff pooled ExSh >= H6-only + 0.30 AND total fills <= H6-only fills.
+      * B1+C1 continues to one-shot holdout iff pooled ExSh >= 0.00 on pre-holdout folds.
+    """
+    base_dis = tuple(dict.fromkeys((*base_cfg.disable_hyps, "H1", "H3", "H2b")))
+    h5_only_dis = tuple(dict.fromkeys(("H6", *base_dis)))
+    h6_only_dis = tuple(dict.fromkeys(("H5", *base_dis)))
+
+    arm_specs: list[tuple[str, BacktestConfig, bool]] = [
+        (
+            "H5-only",
+            replace(base_cfg, label=f"{base_cfg.preset} [H5-only]", disable_hyps=h5_only_dis, direction_variant="base"),
+            False,
+        ),
+        (
+            "H6-only",
+            replace(base_cfg, label=f"{base_cfg.preset} [H6-only]", disable_hyps=h6_only_dis, direction_variant="base"),
+            False,
+        ),
+        (
+            "Base",
+            replace(base_cfg, label=f"{base_cfg.preset} [Base H5+H6]", disable_hyps=base_dis, direction_variant="base"),
+            False,
+        ),
+        (
+            "B1",
+            replace(base_cfg, label=f"{base_cfg.preset} [B1 carry]", disable_hyps=base_dis, direction_variant="B1"),
+            register_variants,
+        ),
+        (
+            "C1",
+            replace(base_cfg, label=f"{base_cfg.preset} [C1 trend]", disable_hyps=base_dis, direction_variant="C1"),
+            register_variants,
+        ),
+        (
+            "B1+C1",
+            replace(
+                base_cfg,
+                label=f"{base_cfg.preset} [B1+C1 risk-parity]",
+                disable_hyps=base_dis,
+                direction_variant="B1+C1",
+            ),
+            register_variants,
+        ),
+    ]
+
+    arms_out: dict[str, dict[str, Any]] = {}
+    wf_map: dict[str, WalkForwardResult] = {}
+    for name, cfg_arm, reg_flag in arm_specs:
+        wf = run_walk_forward_backtest(
+            bundle,
+            cfg_arm,
+            n_folds=n_folds,
+            purge_days=purge_days,
+            dataset_label=dataset_label,
+            holdout_days=holdout_days,
+            min_active_roots_for_oos=min_active_roots_for_oos,
+            trial_registry=trial_registry if reg_flag else None,
+            n_trials=n_trials,
+            register_trial=reg_flag,
+        )
+        wf_map[name] = wf
+        by_root = wf.attribution.get("by_root", {})
+        grains = ("ZC", "ZS", "ZW")
+        grain_net = round(sum(float(by_root.get(r, {}).get("net_pnl_usd", 0.0)) for r in grains), 2)
+        grain_gross = round(sum(float(by_root.get(r, {}).get("gross_pnl_usd", 0.0)) for r in grains), 2)
+        grain_fills = sum(int(by_root.get(r, {}).get("fills", 0)) for r in grains)
+        total_neg = sum(min(0.0, float(v.get("net_pnl_usd", 0.0))) for v in by_root.values())
+        grain_neg = sum(min(0.0, float(by_root.get(r, {}).get("net_pnl_usd", 0.0))) for r in grains)
+        grain_loss_share = round((grain_neg / total_neg) if total_neg < -1e-9 else 0.0, 4)
+        zc_info = by_root.get("ZC", {})
+        zc_fills = int(zc_info.get("fills", 0))
+        zc_net = float(zc_info.get("net_pnl_usd", 0.0))
+        zc_pnl_per_fill = round(zc_net / zc_fills, 2) if zc_fills > 0 else 0.0
+        arms_out[name] = {
+            "walk_forward": wf.as_dict(),
+            "diagnostics": {
+                "grain_net_pnl_usd": grain_net,
+                "grain_gross_pnl_usd": grain_gross,
+                "grain_fills": grain_fills,
+                "grain_loss_share_of_losers": grain_loss_share,
+                "zc_fills": zc_fills,
+                "zc_net_pnl_usd": round(zc_net, 2),
+                "zc_net_pnl_per_fill": zc_pnl_per_fill,
+            },
+        }
+
+    wf_h5, wf_h6 = wf_map["H5-only"], wf_map["H6-only"]
+    wf_base, wf_b1, wf_c1, wf_bc = wf_map["Base"], wf_map["B1"], wf_map["C1"], wf_map["B1+C1"]
+
+    b1_exsh_delta = round(wf_b1.pooled_excess_sharpe - wf_h5.pooled_excess_sharpe, 3)
+    b1_margin_ok = b1_exsh_delta >= 0.30
+    b1_diag = arms_out["B1"]["diagnostics"]
+    h5_diag = arms_out["H5-only"]["diagnostics"]
+    b1_grains_not_dominant = (b1_diag["grain_net_pnl_usd"] >= 0.0) or (
+        b1_diag["grain_loss_share_of_losers"] < 0.50
+    )
+    b1_not_zc_volume_trick = (
+        b1_diag["zc_net_pnl_usd"] >= 0.0
+        or (b1_diag["zc_fills"] > 0 and b1_diag["zc_net_pnl_per_fill"] > h5_diag["zc_net_pnl_per_fill"] + 5.0)
+        or (b1_diag["zc_fills"] == 0 and b1_diag["grain_net_pnl_usd"] >= 0.0)
+    )
+    b1_pass = bool(b1_margin_ok and b1_grains_not_dominant and b1_not_zc_volume_trick)
+
+    c1_exsh_delta = round(wf_c1.pooled_excess_sharpe - wf_h6.pooled_excess_sharpe, 3)
+    c1_margin_ok = c1_exsh_delta >= 0.30
+    c1_turnover_ok = wf_c1.total_fills <= wf_h6.total_fills
+    c1_pass = bool(c1_margin_ok and c1_turnover_ok)
+
+    bc_pre_holdout_positive = wf_bc.pooled_excess_sharpe >= 0.0
+    open_holdout_authorized = bool(bc_pre_holdout_positive)
+
+    verdict = {
+        "B1_delta_vs_H5_exsh": b1_exsh_delta,
+        "B1_margin_ge_030": b1_margin_ok,
+        "B1_grains_not_dominant_loss": b1_grains_not_dominant,
+        "B1_not_zc_volume_trick": b1_not_zc_volume_trick,
+        "B1_pass": b1_pass,
+        "kill_B": not b1_pass,
+        "C1_delta_vs_H6_exsh": c1_exsh_delta,
+        "C1_margin_ge_030": c1_margin_ok,
+        "C1_fills": wf_c1.total_fills,
+        "H6_fills": wf_h6.total_fills,
+        "C1_turnover_le_H6": c1_turnover_ok,
+        "C1_pass": c1_pass,
+        "kill_C": not c1_pass,
+        "Base_pooled_exsh": wf_base.pooled_excess_sharpe,
+        "B1_plus_C1_pooled_exsh": wf_bc.pooled_excess_sharpe,
+        "B1_plus_C1_delta_vs_Base_exsh": round(wf_bc.pooled_excess_sharpe - wf_base.pooled_excess_sharpe, 3),
+        "B1_plus_C1_pre_holdout_ge_zero": bc_pre_holdout_positive,
+        "open_holdout_authorized": open_holdout_authorized,
+        "pivot_to_option_a_breadth": not open_holdout_authorized,
+        "holdout_window_reserved": wf_bc.holdout_window,
+    }
+    return {
+        "prereg_doc": "docs/PREREGISTRATION_G_B1_C1.md",
+        "dataset": dataset_label,
+        "preset": base_cfg.preset,
+        "margin_model": base_cfg.margin_model,
+        "starting_equity": base_cfg.starting_equity,
+        "fractional": base_cfg.fractional,
+        "next_open_fills": base_cfg.next_open_fills,
+        "n_folds": n_folds,
+        "purge_days": purge_days,
+        "holdout_days_reserved": holdout_days,
+        "min_active_roots_for_oos": min_active_roots_for_oos,
+        "arms": arms_out,
+        "verdict": verdict,
     }

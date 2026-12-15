@@ -135,6 +135,7 @@ from macrosentiment.core.ops_resilience import (
 from macrosentiment.core.outlook import OutlookInputs
 from macrosentiment.core.panic_kind import PanicKind, PanicKindTracker, classify
 from macrosentiment.core.pit import next_tier_a_event_after_close, scheduled_event_state
+from macrosentiment.core.redesign_bc import RedesignRootSignal, RedesignSleeveController
 from macrosentiment.core.regime import (
     Regime,
     RegimeMachine,
@@ -478,6 +479,11 @@ class Engine:
         self._reconcile_fee_baseline: float = 0.0  # fees booked before this session (excluded from broker fee recon)
 
         self.locks = EpisodeLocks()
+        self.redesign_controller: RedesignSleeveController | None = (
+            RedesignSleeveController(settings.direction_variant)
+            if settings.direction_variant != "base"
+            else None
+        )
         self.hypotheses: dict[str, Hypothesis] = {h.id: h for h in default_hypotheses()}
         if self.compiled_strategy is not None:
             cs = self.compiled_strategy
@@ -697,6 +703,8 @@ class Engine:
             )
 
     def _effective_direction(self, feats: CommodityFeatures) -> float:
+        if self.redesign_controller is not None:
+            return self.redesign_controller.effective_direction(feats.root)
         carry_on = self.hypotheses["H5"].enabled
         trend_on = self.hypotheses["H6"].enabled
         if carry_on and trend_on:
@@ -1431,6 +1439,7 @@ class Engine:
         adv_scale = 1.0
         manifest_filter_ok = True
         whole_lot_adv_block = False
+        rsig: RedesignRootSignal | None = None
         if self.compiled_strategy is not None:
             wr_spec = self.compiled_strategy.manifest.world_risk
             wr_ctx = self.world_risk_tracker.context_for(
@@ -1450,6 +1459,10 @@ class Engine:
                     whole_lot_adv_block = True
                 else:
                     adv_scale = adv_mult
+        elif self.redesign_controller is not None:
+            d_eff = self.redesign_controller.effective_direction(root)
+            if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
+                d_eff = 0.0
         else:
             carry_on = self.hypotheses["H5"].enabled
             trend_on = self.hypotheses["H6"].enabled
@@ -1499,6 +1512,27 @@ class Engine:
             else equity
         )
 
+        raw_vt_override: float | None = None
+        eff_n_call = n_eff_val
+        if self.redesign_controller is not None and self.compiled_strategy is None:
+            scale_r = mf * m_reg * m_cb * m_corr * eff_m_event
+            rsig = self.redesign_controller.root_signal(
+                root,
+                equity=sizing_equity,
+                price=px,
+                point_value=pv,
+                sigma_target_ann=self.settings.eff_sigma_target * adv_scale,
+                scale=scale_r,
+                non_positive_price=feats.non_positive_price,
+            )
+            d_eff = rsig.d_eff
+            if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
+                d_eff = 0.0
+                raw_vt_override = 0.0
+            else:
+                raw_vt_override = rsig.raw_vt_signed
+            eff_n_call = rsig.n_eff_used
+
         whole, frac, binding = target_contracts_detailed(
             equity=sizing_equity,
             direction=d_eff,
@@ -1506,7 +1540,7 @@ class Engine:
             sigma_fc_ann=max(feats.vol_fc_ann, 0.05),
             price=px,
             point_value=pv,
-            n_eff=n_eff_val,
+            n_eff=eff_n_call,
             stop_atr=atr,
             k_stop=self.profile.dir_k_stop,
             daily_atr=atr,
@@ -1524,6 +1558,7 @@ class Engine:
             hold_qty=hold_qty,
             hold_frac=self.profile.hold_frac,
             lot_step=self.lot_step,
+            raw_vt_override=raw_vt_override,
         )
 
         # Stage-1 infrastructure one-lot rule (live adapters only): lot rounding floored the target to 0, but one micro
@@ -1661,11 +1696,38 @@ class Engine:
                 binding = "geo_adverse_entry_gate" if whole_lot_adv_block else "manifest_custom_filter"
         if self.lot_step is not None:
             adjusted_whole = self.broker.quantize(adjusted_whole)
+        if rsig is not None and not rsig.allow_increase_today:
+            gated_b1 = self.broker.quantize(gate_increase(float(cur_pos), float(adjusted_whole), False))
+            if gated_b1 != adjusted_whole:
+                adjusted_whole = gated_b1
+                binding = "hold_band"
+        eff_band = rsig.band_width if rsig is not None else self.profile.rebalance_band
+        if (
+            rsig is not None
+            and rsig.use_continuous_band
+            and cur_pos != 0
+            and adjusted_whole != cur_pos
+            and abs(frac) > 1e-9
+            and (frac > 0) == (cur_pos > 0)
+            and not (
+                abs(adjusted_whole) < abs(cur_pos)
+                and (
+                    binding in ("stop_cap", "gap_cap", "margin_cap", "sector_or_name_cap", "cfd_mco_buffer_cap")
+                    or binding.startswith("gross_notional_")
+                )
+            )
+            and self.redesign_controller is not None
+        ):
+            q_ref = self.redesign_controller.last_trade_ref(root)
+            ref_mag = max(abs(frac), abs(q_ref))
+            if ref_mag > 1e-9 and abs(frac - q_ref) < eff_band * ref_mag:
+                adjusted_whole = cur_pos
+                binding = "hold_band"
         timed = apply_timing(
             cur_pos,
             adjusted_whole,
             fear_rising(feats, slot.regime.p),
-            band=self.profile.rebalance_band,
+            band=eff_band,
             min_change=self.lot_step or 1.0,
         )
         if timed != adjusted_whole and fear_rising(feats, slot.regime.p):
@@ -1746,6 +1808,33 @@ class Engine:
         eq = self.broker.equity()
         active_tuple = tuple(r for r in UNIVERSE_ORDER if r in self.active_roots)
         n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_tuple))
+        if self.redesign_controller is not None:
+            bars_today = {
+                r: self.slots[r].last_bar
+                for r in UNIVERSE_ORDER
+                if self.slots[r].last_bar is not None
+                and self.slots[r].last_feats is not None
+                and (
+                    reason != "daily_settlement_rebalance"
+                    or self.slots[r].last_bar.ts.astimezone(ET).date() == _acc_day
+                )
+            }
+            feats_today = {
+                r: self.slots[r].last_feats
+                for r in bars_today
+                if self.slots[r].last_feats is not None
+            }
+            if bars_today:
+                self.redesign_controller.on_settlement_day(
+                    _acc_day,
+                    bars_today,
+                    feats_today,
+                    active_roots=active_tuple,
+                    equity=eq,
+                    sigma_target_ann=self.settings.eff_sigma_target,
+                    prefer_micro=self.settings.prefer_micro,
+                    hol=self.hol,
+                )
         self._daily_gate_blocks = {}
 
         prev_closed = len(self.broker.closed_trades)
@@ -2107,6 +2196,9 @@ class Engine:
                 self._record_gate_block(ts, root, EntryGate.MIN_TRADE_NOTIONAL, f"delta={delta_qty:+.4f}")
             closed_for_prob += c_cnt
             if fill is not None:
+                if self.redesign_controller is not None:
+                    new_pos_q = self.broker.direction_position(root)
+                    self.redesign_controller.record_trade_ref(root, 0.0 if new_pos_q == 0 else frac)
                 if cid is not None:
                     sim_px = (
                         shadow_sim_px
@@ -2137,18 +2229,19 @@ class Engine:
                     self._record_fill(self.broker.fills[prev_fills_len], None, pos_qty_after=0)
                 self._record_fill(fill, sig_rep, pos_qty_after=self.broker.direction_position(root))
                 mf_now = m_fear(feats.f_tilde, kappa=self.fear_kappa, floor=self.fear_floor)
+                d_logged = dirs_map.get(root, feats.direction)
                 self._emit_event(
                     ts,
                     "direction_rebalance",
                     "trade",
                     f"{fill.exec_symbol} ({fill.contract}) {fmt_qty(fill.qty)} @ {fill.price:g} "
-                    f"[D={feats.direction:+.2f}, M_fear={mf_now:.2f}, cap={binding}]",
+                    f"[D={d_logged:+.2f}, M_fear={mf_now:.2f}, cap={binding}]",
                     {
                         "root": root,
                         "contract": fill.contract,
                         "qty": fill.qty,
                         "price": fill.price,
-                        "direction": round(feats.direction, 3),
+                        "direction": round(d_logged, 3),
                         "binding": binding,
                         "signals": sig_rep.as_dict() if sig_rep is not None else None,
                     },
