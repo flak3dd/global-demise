@@ -1,0 +1,903 @@
+{
+  "generated_at_utc": "2026-12-15T19:31:08.688810+00:00",
+  "pre_holdout_firewall_date": "2023-12-08",
+  "governance_checks": {
+    "holdout_consumed_exists_before": false,
+    "trial_registry_sha256_before": "1f0d134f835e3bf53dbf2c83adbfd09dd67e689890d2ccf77baaa163552e693a",
+    "holdout_consumed_exists_after": false,
+    "trial_registry_sha256_after": "1f0d134f835e3bf53dbf2c83adbfd09dd67e689890d2ccf77baaa163552e693a",
+    "trial_registry_unchanged": true
+  },
+  "section_1_sharpe_boundary_and_density_audit": {
+    "observed_trial_registry_M": 29,
+    "observed_cross_trial_var_sr_daily": 0.013898,
+    "theoretical_iid_null_var_sr_daily_at_T2200": 0.0004548,
+    "cross_to_null_var_ratio": 30.562,
+    "expected_max_z_at_M29": {
+      "exact_quadrature_iid": 2.02852,
+      "gumbel_approx_iid": 2.05938,
+      "equicorrelated_exact_rho_0.55": 1.36077,
+      "heuristic_Meff_13.6_gumbel": 1.72477
+    },
+    "annualized_sr0_hurdle_T2200": {
+      "iid_exact_M29": 0.6867,
+      "iid_gumbel_M29": 0.6971,
+      "equicorrelated_rho_0.55": 0.4607,
+      "heuristic_Meff_13.6": 0.5839,
+      "using_observed_cross_trial_var": 3.7963
+    },
+    "annualized_dsr_95_min_sharpe_T2200": {
+      "gaussian_correct_kurt_minus_1": 1.2444,
+      "gaussian_buggy_kurt_minus_3": 1.2435,
+      "fat_tail_skew_neg0.75_kurt12_correct": 1.2646,
+      "fat_tail_skew_neg0.75_kurt12_buggy": 1.2637
+    },
+    "lo_2002_ar1_annualization_factor_q252": {
+      "rho1_0.00": 15.8745,
+      "rho1_pos0.10": 14.3648,
+      "rho1_neg0.10": 17.5429
+    },
+    "codebase_traded_density_inversion_audit": [
+      {
+        "case": "core8_18y_H5+H6",
+        "traded_days": 2768,
+        "calendar_days": 4481,
+        "active_fraction_p": 0.6177,
+        "runner_reported_pooled_exsh_sqrt_252_over_p": -0.317,
+        "calendar_pooled_exsh_sqrt_252": -0.196,
+        "true_exposure_scaled_exsh_sqrt_252_times_p": -0.1959,
+        "inflation_factor_1_over_p": 1.6189
+      },
+      {
+        "case": "A2_fin14_C1_inst_1m_whole",
+        "traded_days": 2128,
+        "calendar_days": 2350,
+        "active_fraction_p": 0.9055,
+        "runner_reported_pooled_exsh_sqrt_252_over_p": 0.733,
+        "calendar_pooled_exsh_sqrt_252": 0.664,
+        "true_exposure_scaled_exsh_sqrt_252_times_p": 0.6632,
+        "inflation_factor_1_over_p": 1.1043
+      },
+      {
+        "case": "E1_E1a_primary_250k_whole",
+        "traded_days": 936,
+        "calendar_days": 2129,
+        "active_fraction_p": 0.4396,
+        "runner_reported_pooled_exsh_sqrt_252_over_p": -1.632,
+        "calendar_pooled_exsh_sqrt_252": -0.717,
+        "true_exposure_scaled_exsh_sqrt_252_times_p": -0.7179,
+        "inflation_factor_1_over_p": 2.2746
+      },
+      {
+        "case": "E1_E1b_primary_250k_whole",
+        "traded_days": 1423,
+        "calendar_days": 2129,
+        "active_fraction_p": 0.6684,
+        "runner_reported_pooled_exsh_sqrt_252_over_p": -0.257,
+        "calendar_pooled_exsh_sqrt_252": -0.172,
+        "true_exposure_scaled_exsh_sqrt_252_times_p": -0.1726,
+        "inflation_factor_1_over_p": 1.4961
+      }
+    ]
+  },
+  "section_2_calendar_spreads_raw_fvr": {
+    "CL": {
+      "sector": "energy",
+      "n_sessions": 1256,
+      "leg1_daily_std_usd": 1903.0,
+      "leg2_daily_std_usd": 1819.32,
+      "cross_leg_corr_rho12": 0.9965,
+      "spread_daily_std_usd": 176.75,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 17.67,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.229,
+      "effective_rt_cost_usd": 33.57,
+      "rolls_per_year": 12.04,
+      "fvr_at_6rt_per_yr_calm": 0.062,
+      "fvr_at_observed_e1b_turnover": 0.048,
+      "observed_e1b_250k": {
+        "trades": 20,
+        "gross_pnl_usd": 11290.0,
+        "cost_usd": 2771.0,
+        "net_pnl_usd": 8519.0
+      }
+    },
+    "NG": {
+      "sector": "energy",
+      "n_sessions": 1251,
+      "leg1_daily_std_usd": 1862.97,
+      "leg2_daily_std_usd": 1760.41,
+      "cross_leg_corr_rho12": 0.98836,
+      "spread_daily_std_usd": 294.73,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 29.47,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.241,
+      "effective_rt_cost_usd": 33.81,
+      "rolls_per_year": 12.09,
+      "fvr_at_6rt_per_yr_calm": 0.0372,
+      "fvr_at_observed_e1b_turnover": 0.0306,
+      "observed_e1b_250k": {
+        "trades": 21,
+        "gross_pnl_usd": 1340.0,
+        "cost_usd": 2578.5,
+        "net_pnl_usd": -1238.5
+      }
+    },
+    "RB": {
+      "sector": "energy",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 2349.39,
+      "leg2_daily_std_usd": 2199.07,
+      "cross_leg_corr_rho12": 0.99158,
+      "spread_daily_std_usd": 330.99,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 4.2,
+      "spread_std_in_ticks": 78.81,
+      "calm_rt_cost_usd": 17.4,
+      "stressed_day_frac": 0.189,
+      "effective_rt_cost_usd": 18.99,
+      "rolls_per_year": 11.91,
+      "fvr_at_6rt_per_yr_calm": 0.0199,
+      "fvr_at_observed_e1b_turnover": 0.0373,
+      "observed_e1b_250k": {
+        "trades": 52,
+        "gross_pnl_usd": 16237.2,
+        "cost_usd": 2504.1,
+        "net_pnl_usd": 13733.1
+      }
+    },
+    "HO": {
+      "sector": "energy",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 2907.64,
+      "leg2_daily_std_usd": 2579.18,
+      "cross_leg_corr_rho12": 0.98798,
+      "spread_daily_std_usd": 536.85,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 4.2,
+      "spread_std_in_ticks": 127.82,
+      "calm_rt_cost_usd": 17.4,
+      "stressed_day_frac": 0.225,
+      "effective_rt_cost_usd": 19.29,
+      "rolls_per_year": 11.91,
+      "fvr_at_6rt_per_yr_calm": 0.0123,
+      "fvr_at_observed_e1b_turnover": 0.0229,
+      "observed_e1b_250k": {
+        "trades": 51,
+        "gross_pnl_usd": -24360.0,
+        "cost_usd": 4863.3,
+        "net_pnl_usd": -29223.3
+      }
+    },
+    "GC": {
+      "sector": "metals",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 1735.18,
+      "leg2_daily_std_usd": 1737.9,
+      "cross_leg_corr_rho12": 0.99982,
+      "spread_daily_std_usd": 32.64,
+      "variance_identity_rel_err": 6e-12,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 3.26,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.121,
+      "effective_rt_cost_usd": 31.41,
+      "rolls_per_year": 5.96,
+      "fvr_at_6rt_per_yr_calm": 0.3358,
+      "fvr_at_observed_e1b_turnover": 0.2408,
+      "observed_e1b_250k": {
+        "trades": 20,
+        "gross_pnl_usd": 60.0,
+        "cost_usd": 4626.0,
+        "net_pnl_usd": -4566.0
+      }
+    },
+    "SI": {
+      "sector": "metals",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 2247.56,
+      "leg2_daily_std_usd": 2247.13,
+      "cross_leg_corr_rho12": 0.99981,
+      "spread_daily_std_usd": 43.51,
+      "variance_identity_rel_err": 3e-12,
+      "tick_usd": 25.0,
+      "spread_std_in_ticks": 1.74,
+      "calm_rt_cost_usd": 59.0,
+      "stressed_day_frac": 0.158,
+      "effective_rt_cost_usd": 66.88,
+      "rolls_per_year": 4.96,
+      "fvr_at_6rt_per_yr_calm": 0.5125,
+      "fvr_at_observed_e1b_turnover": 0.3845,
+      "observed_e1b_250k": {
+        "trades": 20,
+        "gross_pnl_usd": -26200.0,
+        "cost_usd": 5662.0,
+        "net_pnl_usd": -31862.0
+      }
+    },
+    "HG": {
+      "sector": "metals",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 1326.27,
+      "leg2_daily_std_usd": 1299.14,
+      "cross_leg_corr_rho12": 0.99859,
+      "spread_daily_std_usd": 74.73,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 5.98,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.118,
+      "effective_rt_cost_usd": 36.96,
+      "rolls_per_year": 4.96,
+      "fvr_at_6rt_per_yr_calm": 0.172,
+      "fvr_at_observed_e1b_turnover": 0.0928,
+      "observed_e1b_250k": {
+        "trades": 15,
+        "gross_pnl_usd": 1425.0,
+        "cost_usd": 1637.0,
+        "net_pnl_usd": -212.0
+      }
+    },
+    "PL": {
+      "sector": "metals",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 931.3,
+      "leg2_daily_std_usd": 922.49,
+      "cross_leg_corr_rho12": 0.99925,
+      "spread_daily_std_usd": 36.86,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 5.0,
+      "spread_std_in_ticks": 7.37,
+      "calm_rt_cost_usd": 19.0,
+      "stressed_day_frac": 0.161,
+      "effective_rt_cost_usd": 20.61,
+      "rolls_per_year": 3.97,
+      "fvr_at_6rt_per_yr_calm": 0.1948,
+      "fvr_at_observed_e1b_turnover": 0.3007,
+      "observed_e1b_250k": {
+        "trades": 43,
+        "gross_pnl_usd": 16900.0,
+        "cost_usd": 6434.0,
+        "net_pnl_usd": 10466.0
+      }
+    },
+    "ZC": {
+      "sector": "grains",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 438.59,
+      "leg2_daily_std_usd": 429.15,
+      "cross_leg_corr_rho12": 0.96848,
+      "spread_daily_std_usd": 109.34,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 8.75,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.274,
+      "effective_rt_cost_usd": 40.86,
+      "rolls_per_year": 4.96,
+      "fvr_at_6rt_per_yr_calm": 0.1175,
+      "fvr_at_observed_e1b_turnover": 0.0748,
+      "observed_e1b_250k": {
+        "trades": 16,
+        "gross_pnl_usd": -4487.5,
+        "cost_usd": 2928.5,
+        "net_pnl_usd": -7416.0
+      }
+    },
+    "ZS": {
+      "sector": "grains",
+      "n_sessions": 1249,
+      "leg1_daily_std_usd": 853.59,
+      "leg2_daily_std_usd": 810.71,
+      "cross_leg_corr_rho12": 0.9801,
+      "spread_daily_std_usd": 171.41,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 13.71,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.271,
+      "effective_rt_cost_usd": 40.79,
+      "rolls_per_year": 5.04,
+      "fvr_at_6rt_per_yr_calm": 0.075,
+      "fvr_at_observed_e1b_turnover": 0.0333,
+      "observed_e1b_250k": {
+        "trades": 11,
+        "gross_pnl_usd": -2437.5,
+        "cost_usd": 1767.5,
+        "net_pnl_usd": -4205.0
+      }
+    },
+    "ZW": {
+      "sector": "grains",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 797.21,
+      "leg2_daily_std_usd": 763.27,
+      "cross_leg_corr_rho12": 0.98943,
+      "spread_daily_std_usd": 118.38,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 9.47,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.117,
+      "effective_rt_cost_usd": 36.92,
+      "rolls_per_year": 4.96,
+      "fvr_at_6rt_per_yr_calm": 0.1086,
+      "fvr_at_observed_e1b_turnover": 0.078,
+      "observed_e1b_250k": {
+        "trades": 20,
+        "gross_pnl_usd": 2487.5,
+        "cost_usd": 5263.5,
+        "net_pnl_usd": -2776.0
+      }
+    },
+    "ZM": {
+      "sector": "grains",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 584.05,
+      "leg2_daily_std_usd": 551.86,
+      "cross_leg_corr_rho12": 0.98491,
+      "spread_daily_std_usd": 103.75,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 10.37,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.203,
+      "effective_rt_cost_usd": 33.05,
+      "rolls_per_year": 7.94,
+      "fvr_at_6rt_per_yr_calm": 0.1056,
+      "fvr_at_observed_e1b_turnover": 0.2152,
+      "observed_e1b_250k": {
+        "trades": 54,
+        "gross_pnl_usd": 23950.0,
+        "cost_usd": 11397.0,
+        "net_pnl_usd": 12553.0
+      }
+    },
+    "ZL": {
+      "sector": "grains",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 621.1,
+      "leg2_daily_std_usd": 588.65,
+      "cross_leg_corr_rho12": 0.98875,
+      "spread_daily_std_usd": 96.31,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 6.0,
+      "spread_std_in_ticks": 16.05,
+      "calm_rt_cost_usd": 21.0,
+      "stressed_day_frac": 0.167,
+      "effective_rt_cost_usd": 23.0,
+      "rolls_per_year": 7.94,
+      "fvr_at_6rt_per_yr_calm": 0.0824,
+      "fvr_at_observed_e1b_turnover": 0.1374,
+      "observed_e1b_250k": {
+        "trades": 46,
+        "gross_pnl_usd": 7818.0,
+        "cost_usd": 7680.0,
+        "net_pnl_usd": 138.0
+      }
+    },
+    "KE": {
+      "sector": "grains",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 788.31,
+      "leg2_daily_std_usd": 769.7,
+      "cross_leg_corr_rho12": 0.99644,
+      "spread_daily_std_usd": 68.3,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 5.46,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.119,
+      "effective_rt_cost_usd": 36.97,
+      "rolls_per_year": 4.96,
+      "fvr_at_6rt_per_yr_calm": 0.1882,
+      "fvr_at_observed_e1b_turnover": 0.2438,
+      "observed_e1b_250k": {
+        "trades": 36,
+        "gross_pnl_usd": 8550.0,
+        "cost_usd": 9371.0,
+        "net_pnl_usd": -821.0
+      }
+    },
+    "LE": {
+      "sector": "livestock",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 492.0,
+      "leg2_daily_std_usd": 468.42,
+      "cross_leg_corr_rho12": 0.95042,
+      "spread_daily_std_usd": 153.0,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 15.3,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.11,
+      "effective_rt_cost_usd": 31.21,
+      "rolls_per_year": 6.16,
+      "fvr_at_6rt_per_yr_calm": 0.0716,
+      "fvr_at_observed_e1b_turnover": 0.1327,
+      "observed_e1b_250k": {
+        "trades": 52,
+        "gross_pnl_usd": -6540.0,
+        "cost_usd": 4401.0,
+        "net_pnl_usd": -10941.0
+      }
+    },
+    "GF": {
+      "sector": "livestock",
+      "n_sessions": 1266,
+      "leg1_daily_std_usd": 854.81,
+      "leg2_daily_std_usd": 906.7,
+      "cross_leg_corr_rho12": 0.95114,
+      "spread_daily_std_usd": 280.06,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 12.5,
+      "spread_std_in_ticks": 22.41,
+      "calm_rt_cost_usd": 34.0,
+      "stressed_day_frac": 0.13,
+      "effective_rt_cost_usd": 37.26,
+      "rolls_per_year": 7.96,
+      "fvr_at_6rt_per_yr_calm": 0.0459,
+      "fvr_at_observed_e1b_turnover": 0.0867,
+      "observed_e1b_250k": {
+        "trades": 52,
+        "gross_pnl_usd": 16875.0,
+        "cost_usd": 3674.0,
+        "net_pnl_usd": 13201.0
+      }
+    },
+    "HE": {
+      "sector": "livestock",
+      "n_sessions": 1269,
+      "leg1_daily_std_usd": 622.28,
+      "leg2_daily_std_usd": 649.97,
+      "cross_leg_corr_rho12": 0.84577,
+      "spread_daily_std_usd": 354.29,
+      "variance_identity_rel_err": 0.0,
+      "tick_usd": 10.0,
+      "spread_std_in_ticks": 35.43,
+      "calm_rt_cost_usd": 29.0,
+      "stressed_day_frac": 0.056,
+      "effective_rt_cost_usd": 30.12,
+      "rolls_per_year": 8.14,
+      "fvr_at_6rt_per_yr_calm": 0.0309,
+      "fvr_at_observed_e1b_turnover": 0.0542,
+      "observed_e1b_250k": {
+        "trades": 51,
+        "gross_pnl_usd": 21420.0,
+        "cost_usd": 2488.5,
+        "net_pnl_usd": 18931.5
+      }
+    }
+  },
+  "section_3_transformation_spreads_raw_fvr": {
+    "crack_321_exact": {
+      "legs": [
+        {
+          "root": "RB",
+          "qty": 2,
+          "cycle_idx": 0
+        },
+        {
+          "root": "HO",
+          "qty": 1,
+          "cycle_idx": 0
+        },
+        {
+          "root": "CL",
+          "qty": -3,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 6,
+      "n_sessions": 1256,
+      "median_bundle_gross_leg_notional_usd": 466560.3,
+      "median_margin_value_usd": 62631.6,
+      "output_side_daily_std_usd": 7109.19,
+      "input_side_daily_std_usd": 5709.01,
+      "input_output_corr_rho": 0.8595,
+      "margin_daily_std_usd": 3655.88,
+      "round_turn_cost_legged_usd": 112.2,
+      "round_turn_cost_native_ics_usd": 69.6,
+      "bundle_seams_per_year": 24.08,
+      "fvr_4rt_yr_legged": 0.0077,
+      "fvr_6rt_yr_legged": 0.0116,
+      "fvr_6rt_yr_native_ics": 0.0072
+    },
+    "soy_crush_board_10_11_9": {
+      "legs": [
+        {
+          "root": "ZM",
+          "qty": 11,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZL",
+          "qty": 9,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZS",
+          "qty": -10,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 30,
+      "n_sessions": 1249,
+      "median_bundle_gross_leg_notional_usd": 1377327.0,
+      "median_margin_value_usd": 50255.0,
+      "output_side_daily_std_usd": 8979.4,
+      "input_side_daily_std_usd": 8535.94,
+      "input_output_corr_rho": 0.9186,
+      "margin_daily_std_usd": 3560.37,
+      "round_turn_cost_legged_usd": 713.0,
+      "round_turn_cost_native_ics_usd": 424.0,
+      "bundle_seams_per_year": 9.08,
+      "fvr_4rt_yr_legged": 0.0505,
+      "fvr_6rt_yr_legged": 0.0757,
+      "fvr_6rt_yr_native_ics": 0.045
+    },
+    "soy_crush_mini_1_1_1": {
+      "legs": [
+        {
+          "root": "ZM",
+          "qty": 1,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZL",
+          "qty": 1,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZS",
+          "qty": -1,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 3,
+      "n_sessions": 1249,
+      "median_bundle_gross_leg_notional_usd": 137129.5,
+      "median_margin_value_usd": 3906.0,
+      "output_side_daily_std_usd": 899.3,
+      "input_side_daily_std_usd": 853.59,
+      "input_output_corr_rho": 0.9127,
+      "margin_daily_std_usd": 369.01,
+      "round_turn_cost_legged_usd": 70.5,
+      "round_turn_cost_native_ics_usd": 42.0,
+      "bundle_seams_per_year": 9.08,
+      "fvr_4rt_yr_legged": 0.0481,
+      "fvr_6rt_yr_legged": 0.0722,
+      "fvr_6rt_yr_native_ics": 0.043
+    },
+    "wheat_protein_KE_minus_ZW": {
+      "legs": [
+        {
+          "root": "KE",
+          "qty": 1,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZW",
+          "qty": -1,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 2,
+      "n_sessions": 1269,
+      "median_bundle_gross_leg_notional_usd": 63600.0,
+      "median_margin_value_usd": -812.5,
+      "output_side_daily_std_usd": 788.31,
+      "input_side_daily_std_usd": 797.21,
+      "input_output_corr_rho": 0.9336,
+      "margin_daily_std_usd": 289.08,
+      "round_turn_cost_legged_usd": 59.0,
+      "round_turn_cost_native_ics_usd": 34.0,
+      "bundle_seams_per_year": 4.96,
+      "fvr_4rt_yr_legged": 0.0514,
+      "fvr_6rt_yr_legged": 0.0771,
+      "fvr_6rt_yr_native_ics": 0.0445
+    },
+    "cattle_crush_2_1_1_deferred_LE": {
+      "legs": [
+        {
+          "root": "LE",
+          "qty": 2,
+          "cycle_idx": 2
+        },
+        {
+          "root": "GF",
+          "qty": -1,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZC",
+          "qty": -1,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 4,
+      "n_sessions": 1266,
+      "median_bundle_gross_leg_notional_usd": 208980.0,
+      "median_margin_value_usd": 532.5,
+      "output_side_daily_std_usd": 853.66,
+      "input_side_daily_std_usd": 856.48,
+      "input_output_corr_rho": 0.8267,
+      "margin_daily_std_usd": 503.4,
+      "round_turn_cost_legged_usd": 108.0,
+      "round_turn_cost_native_ics_usd": 63.0,
+      "bundle_seams_per_year": 18.51,
+      "fvr_4rt_yr_legged": 0.0541,
+      "fvr_6rt_yr_legged": 0.0811,
+      "fvr_6rt_yr_native_ics": 0.0473
+    },
+    "cattle_crush_4_2_1_deferred_LE": {
+      "legs": [
+        {
+          "root": "LE",
+          "qty": 4,
+          "cycle_idx": 2
+        },
+        {
+          "root": "GF",
+          "qty": -2,
+          "cycle_idx": 0
+        },
+        {
+          "root": "ZC",
+          "qty": -1,
+          "cycle_idx": 0
+        }
+      ],
+      "total_leg_contracts": 7,
+      "n_sessions": 1266,
+      "median_bundle_gross_leg_notional_usd": 387837.5,
+      "median_margin_value_usd": 25991.25,
+      "output_side_daily_std_usd": 1707.32,
+      "input_side_daily_std_usd": 1654.0,
+      "input_output_corr_rho": 0.8343,
+      "margin_daily_std_usd": 968.98,
+      "round_turn_cost_legged_usd": 186.5,
+      "round_turn_cost_native_ics_usd": 109.0,
+      "bundle_seams_per_year": 18.51,
+      "fvr_4rt_yr_legged": 0.0485,
+      "fvr_6rt_yr_legged": 0.0727,
+      "fvr_6rt_yr_native_ics": 0.0425
+    }
+  },
+  "section_4_zscore_variance_and_hysteresis": {
+    "analytical": {
+      "n_horizons_k": 3.0,
+      "mean_pairwise_corr_rho_bar": 0.800212,
+      "sum_variance_k2_rho_bar": 7.201907,
+      "correct_denominator_k_sqrt_rho_bar": 2.683637,
+      "buggy_denominator_sqrt_k_rho_bar": 1.549399,
+      "variance_under_buggy_denominator": 3.0,
+      "exact_dz_daily_increment_var": 0.025557,
+      "ewma_10d_alpha": 0.066967
+    },
+    "monte_carlo_validation_60k": {
+      "mc_var_Z_expected_1.0": 0.96545,
+      "mc_var_dZ_expected_0.025708": 0.025612
+    },
+    "parameter_free_theta_in_norm_q75": 0.67449,
+    "mapped_tanh_theta_in": 0.587925,
+    "preholdout_financials_empirical": {
+      "ES": {
+        "n_obs": 2390,
+        "empirical_var_Z": 0.7299,
+        "empirical_var_dZ": 0.02835,
+        "full_contract_daily_std_usd": 1726.64,
+        "full_contract_rt_cost_usd": 29.5,
+        "optimal_weight_halfwidth_delta_w": 0.1764
+      },
+      "NQ": {
+        "n_obs": 2385,
+        "empirical_var_Z": 0.744,
+        "empirical_var_dZ": 0.02821,
+        "full_contract_daily_std_usd": 2689.03,
+        "full_contract_rt_cost_usd": 14.5,
+        "optimal_weight_halfwidth_delta_w": 0.1199
+      },
+      "RTY": {
+        "n_obs": 1697,
+        "empirical_var_Z": 0.7434,
+        "empirical_var_dZ": 0.02575,
+        "full_contract_daily_std_usd": 1238.24,
+        "full_contract_rt_cost_usd": 14.5,
+        "optimal_weight_halfwidth_delta_w": 0.1506
+      },
+      "YM": {
+        "n_obs": 2323,
+        "empirical_var_Z": 0.8932,
+        "empirical_var_dZ": 0.02864,
+        "full_contract_daily_std_usd": 1389.34,
+        "full_contract_rt_cost_usd": 14.5,
+        "optimal_weight_halfwidth_delta_w": 0.1502
+      },
+      "6E": {
+        "n_obs": 2478,
+        "empirical_var_Z": 1.0056,
+        "empirical_var_dZ": 0.02483,
+        "full_contract_daily_std_usd": 703.05,
+        "full_contract_rt_cost_usd": 17.0,
+        "optimal_weight_halfwidth_delta_w": 0.1895
+      },
+      "6J": {
+        "n_obs": 2478,
+        "empirical_var_Z": 0.9732,
+        "empirical_var_dZ": 0.0259,
+        "full_contract_daily_std_usd": 610.54,
+        "full_contract_rt_cost_usd": 17.0,
+        "optimal_weight_halfwidth_delta_w": 0.2014
+      },
+      "6B": {
+        "n_obs": 2478,
+        "empirical_var_Z": 0.8824,
+        "empirical_var_dZ": 0.02554,
+        "full_contract_daily_std_usd": 493.47,
+        "full_contract_rt_cost_usd": 17.0,
+        "optimal_weight_halfwidth_delta_w": 0.2152
+      },
+      "6A": {
+        "n_obs": 2478,
+        "empirical_var_Z": 0.7786,
+        "empirical_var_dZ": 0.02508,
+        "full_contract_daily_std_usd": 472.43,
+        "full_contract_rt_cost_usd": 14.5,
+        "optimal_weight_halfwidth_delta_w": 0.2058
+      },
+      "6C": {
+        "n_obs": 2478,
+        "empirical_var_Z": 0.75,
+        "empirical_var_dZ": 0.02506,
+        "full_contract_daily_std_usd": 361.56,
+        "full_contract_rt_cost_usd": 14.5,
+        "optimal_weight_halfwidth_delta_w": 0.225
+      },
+      "6S": {
+        "n_obs": 2478,
+        "empirical_var_Z": 0.613,
+        "empirical_var_dZ": 0.02781,
+        "full_contract_daily_std_usd": 781.81,
+        "full_contract_rt_cost_usd": 17.0,
+        "optimal_weight_halfwidth_delta_w": 0.1899
+      },
+      "ZT": {
+        "n_obs": 2379,
+        "empirical_var_Z": 1.1904,
+        "empirical_var_dZ": 0.02678,
+        "full_contract_daily_std_usd": 189.39,
+        "full_contract_rt_cost_usd": 35.75,
+        "optimal_weight_halfwidth_delta_w": 0.3855
+      },
+      "ZF": {
+        "n_obs": 2379,
+        "empirical_var_Z": 1.038,
+        "empirical_var_dZ": 0.02561,
+        "full_contract_daily_std_usd": 257.44,
+        "full_contract_rt_cost_usd": 20.12,
+        "optimal_weight_halfwidth_delta_w": 0.283
+      },
+      "ZN": {
+        "n_obs": 2386,
+        "empirical_var_Z": 0.9855,
+        "empirical_var_dZ": 0.02519,
+        "full_contract_daily_std_usd": 413.45,
+        "full_contract_rt_cost_usd": 35.75,
+        "optimal_weight_halfwidth_delta_w": 0.2911
+      },
+      "ZB": {
+        "n_obs": 2262,
+        "empirical_var_Z": 1.035,
+        "empirical_var_dZ": 0.02486,
+        "full_contract_daily_std_usd": 1003.82,
+        "full_contract_rt_cost_usd": 67.0,
+        "optimal_weight_halfwidth_delta_w": 0.2659
+      }
+    }
+  },
+  "section_5_prop5_identification_and_gdelt_cost_audit": {
+    "identification_rank_analysis": {
+      "n_structural_shocks": 3,
+      "n_front_observables": 2,
+      "matrix_rank": 2,
+      "loading_matrix_kappa_pi_Q_0": [
+        [
+          1.0,
+          0.8825,
+          1.0
+        ],
+        [
+          0.0,
+          0.1037,
+          0.0
+        ]
+      ],
+      "loading_matrix_kappa_pi_Q_40": [
+        [
+          1.0,
+          0.8825,
+          0.03567
+        ],
+        [
+          0.0,
+          0.1037,
+          0.0344
+        ]
+      ],
+      "unidentified_residual_under_Q0": "d_xi_t0 + d_pi_t0 (requires conditioning instrument E_t0)"
+    },
+    "cl_same_pair_curve_regression_2018_2023": {
+      "n_sessions": 1256,
+      "ols_beta_dlnF1_on_dB12": 2.3322,
+      "r_squared_dB12_share_of_F1_var": 0.4649,
+      "unexplained_xi_plus_pi_var_share_1_minus_R2": 0.5351
+    },
+    "gdelt_cl_cost_inclusive_audit": {
+      "cost_assumptions_per_cl_contract": {
+        "anxious_entry_exit_rt_usd": 34.5,
+        "roll_seam_rt_usd": 24.5
+      },
+      "esc_ge_3.0_worsen_reproduction": {
+        "n_all": 51,
+        "n_2018_2023": 41,
+        "gross_5d_mean_atr_all": -0.1821,
+        "gross_5d_mean_atr_2018_2023": -0.1846,
+        "net_long_5d_mean_atr_2018_2023": -0.2036,
+        "net_short_unconditional_fade_5d_mean_atr_2018_2023": 0.1657,
+        "net_short_unconditional_fade_total_usd_1lot_2018_2023": 17150.5
+      },
+      "prop5_conditioned_sample_power_check_2018_2023": {
+        "n_unconfirmed_day0_2sigma_shocks": 1,
+        "n_confirmed_physical_vetoed": 0,
+        "unconfirmed_fade_net_mean_atr": 1.2152
+      }
+    }
+  },
+  "section_6_preserved_artifact_reproduction": {
+    "A2_fin14_C1_tiers": {
+      "primary_250k_whole": {
+        "equity_usd": 250000.0,
+        "gross_pct_eq": 6.24,
+        "cost_pct_eq": 1.74,
+        "net_pct_eq": 4.49,
+        "fills": 2704,
+        "reported_pooled_exsh": 0.175,
+        "calendar_pooled_exsh": 0.163,
+        "sum_fold_raw_fear_ablation_pct": -0.8
+      },
+      "diag_250k_frac": {
+        "equity_usd": 250000.0,
+        "gross_pct_eq": 12.94,
+        "cost_pct_eq": 3.15,
+        "net_pct_eq": 9.79,
+        "fills": 11890,
+        "reported_pooled_exsh": 0.325,
+        "calendar_pooled_exsh": 0.325,
+        "sum_fold_raw_fear_ablation_pct": -5.53
+      },
+      "inst_1m_whole": {
+        "equity_usd": 1000000.0,
+        "gross_pct_eq": 16.26,
+        "cost_pct_eq": 1.55,
+        "net_pct_eq": 14.7,
+        "fills": 1682,
+        "reported_pooled_exsh": 0.733,
+        "calendar_pooled_exsh": 0.664,
+        "sum_fold_raw_fear_ablation_pct": 2.01
+      }
+    },
+    "A2_comm17_H6_frac_fold_fear_ablation_pct": [
+      -2.0,
+      -1.5,
+      4.23,
+      -10.67,
+      -0.4
+    ],
+    "A2_comm17_H6_frac_fear_ablation_sum_pct": -10.34
+  }
+}

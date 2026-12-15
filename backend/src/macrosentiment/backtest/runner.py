@@ -720,6 +720,8 @@ def _run_window(
                     news_idx += 1
             daily_eq: list[tuple[datetime, float]] = []
             daily_traded: list[bool] = []
+            daily_trading_pnl_by_date: list[tuple[str, float]] = []
+            prev_trading_pnl = 0.0
             no_fear_eq_vals: list[float] = [cfg.starting_equity]
             h56_daily_ex: list[float] = []
             h3_daily_ex: list[float] = []
@@ -872,6 +874,13 @@ def _run_window(
                     if daily_eq and math.isfinite(eq):
                         daily_eq[-1] = (daily_eq[-1][0], eq)
 
+                cur_trading_pnl = (eng.broker.equity() - cfg.starting_equity) - eng.broker.cumulative_tbill_interest
+                if math.isfinite(cur_trading_pnl):
+                    daily_trading_pnl_by_date.append((d_key.isoformat(), cur_trading_pnl - prev_trading_pnl))
+                    prev_trading_pnl = cur_trading_pnl
+                else:
+                    daily_trading_pnl_by_date.append((d_key.isoformat(), 0.0))
+
                 unrl_h56 = sum(
                     p.unrealized_pnl
                     for p in eng.broker.positions.values()
@@ -1002,6 +1011,11 @@ def _run_window(
                 (eq_vals[i] / eq_vals[i - 1] - 1.0)
                 for i in range(1, len(eq_vals))
                 if eq_vals[i - 1] > 0
+            ]
+            daily_ex_dates = [
+                daily_eq[i][0].astimezone(ET).date().isoformat()
+                for i in range(1, len(daily_eq))
+                if daily_eq[i - 1][1] > 0
             ]
             daily_ex_rets = [r - rf_daily for r in daily_raw_rets]
             nf_raw_rets = [
@@ -1153,6 +1167,8 @@ def _run_window(
                 "all_outputs_finite": all_outputs_finite,
                 "roll_count": roll_count,
                 "daily_traded": daily_traded,
+                "daily_ex_dates": daily_ex_dates,
+                "daily_trading_pnl_by_date": daily_trading_pnl_by_date,
             }
             return res, daily_ex_rets, trace
     finally:
@@ -1322,7 +1338,11 @@ def run_walk_forward_backtest(
     fold_len = len(oos_dates) // n_folds
     folds: list[FoldResult] = []
     pooled_ex: list[float] = []
+    pooled_ex_dates: list[str] = []
     pooled_ex_traded: list[float] = []
+    pnl_by_year_raw: dict[str, float] = {}
+    sessions_by_year: dict[str, int] = {}
+    ex_by_year: dict[str, list[float]] = {}
     carry_pcts: list[float] = []
     folds_below: list[int] = []
 
@@ -1351,6 +1371,15 @@ def run_walk_forward_backtest(
         traded_sr, traded_psr = _sharpe_and_psr(fold_traded, periods_per_year=fold_density)
         carry_pcts.append(res.h5_carry_active_pct)
         pooled_ex.extend(daily_ex)
+        fold_ex_dates = list(trace.get("daily_ex_dates") or [])
+        if len(fold_ex_dates) == len(daily_ex):
+            pooled_ex_dates.extend(fold_ex_dates)
+            for dt_s, ex_r in zip(fold_ex_dates, daily_ex, strict=True):
+                ex_by_year.setdefault(dt_s[:4], []).append(ex_r)
+        for dt_s, dpnl in trace.get("daily_trading_pnl_by_date") or []:
+            yr = dt_s[:4]
+            pnl_by_year_raw[yr] = pnl_by_year_raw.get(yr, 0.0) + float(dpnl)
+            sessions_by_year[yr] = sessions_by_year.get(yr, 0) + 1
         pooled_ex_traded.extend(fold_traded)
         if len(fold_traded) < max(1, int(min_traded_days_per_fold)):
             folds_below.append(k + 1)
@@ -1430,9 +1459,30 @@ def run_walk_forward_backtest(
                 "gate_blocks": dict(f.entry_gate_blocks),
             }
         )
+    attr_by_year: dict[str, dict[str, Any]] = {}
+    for yr in sorted(set(pnl_by_year_raw) | set(ex_by_year)):
+        yr_ex = ex_by_year.get(yr, [])
+        yr_sr, yr_psr = _sharpe_and_psr(yr_ex) if len(yr_ex) >= 2 else (0.0, 0.5)
+        attr_by_year[yr] = {
+            "sessions": int(sessions_by_year.get(yr, len(yr_ex))),
+            "net_trading_pnl_usd": round(pnl_by_year_raw.get(yr, 0.0), 2),
+            "calendar_excess_sharpe": round(yr_sr, 3),
+            "calendar_psr_gt_zero": round(yr_psr, 3),
+        }
+    ex_2022_rets = [r for dt_s, r in zip(pooled_ex_dates, pooled_ex, strict=False) if dt_s[:4] != "2022"]
+    ex_2022_sr, ex_2022_psr = _sharpe_and_psr(ex_2022_rets) if len(ex_2022_rets) >= 2 else (0.0, 0.5)
+    ex_2022_payload = {
+        "net_trading_pnl_usd": round(sum(v for yr, v in pnl_by_year_raw.items() if yr != "2022"), 2),
+        "year_2022_net_trading_pnl_usd": round(pnl_by_year_raw.get("2022", 0.0), 2),
+        "calendar_excess_sharpe": round(ex_2022_sr, 3),
+        "calendar_psr_gt_zero": round(ex_2022_psr, 3),
+        "ex_2022_sessions": len(ex_2022_rets),
+    }
     attribution_payload = {
         "by_root": attr_by_root,
         "by_fold": attr_by_fold,
+        "by_year": attr_by_year,
+        "ex_2022": ex_2022_payload,
         "gate_blocks_total": dict(sorted(attr_gate_blocks.items(), key=lambda kv: -kv[1])),
     }
 
