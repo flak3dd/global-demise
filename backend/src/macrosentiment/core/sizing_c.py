@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from macrosentiment.config import DEFAULT_FEAR_FLOOR, DEFAULT_FEAR_KAPPA
@@ -244,6 +245,73 @@ def effective_n(avg_pairwise_corr: float, n_markets: int) -> float:
         return 1.0
     rho = max(0.0, min(0.95, avg_pairwise_corr if math.isfinite(avg_pairwise_corr) else 0.25))
     return max(1.0, min(float(n_markets), n_markets / (1.0 + (n_markets - 1) * rho)))
+
+
+def causal_shrunk_effective_n(
+    daily_rets_by_root: Mapping[str, Sequence[float]],
+    active_roots: Sequence[str],
+    *,
+    window: int = 63,
+    shrinkage: float = 0.25,
+    min_obs: int = 20,
+    prior_corr: float = 0.25,
+) -> tuple[dict[str, float], float]:
+    """Cross-asset per-root vol-target divisor ``n_eff(i)`` and portfolio independent-bet count.
+
+    Uses a strictly causal trailing ``window``-session correlation matrix shrunk toward identity
+    ``R_hat = (1 - shrinkage) * R_emp + shrinkage * I`` (clamped to ``[0, 0.95]`` off-diagonal so
+    negative correlations never inflate leverage). Each market gets an inverse-cluster-crowding
+    weight ``u_i = 1 / sum_j R_hat_pos[i, j]`` normalized by ``sqrt(u^T R_hat_pos u)``, yielding
+    per-root vol-target divisor ``n_eff(i) = sqrt(u^T R_hat_pos u) / u_i``.
+
+    Correlated clusters (e.g. ``ES/NQ/RTY/YM``, ``CL/RB/HO``, ``ZT/ZF/ZN/ZB``) share one risk slot
+    rather than being double-counted, while orthogonal sectors receive full independent allocation.
+    """
+    roots = tuple(dict.fromkeys(active_roots))
+    m = len(roots)
+    if m == 0:
+        return {}, 1.0
+    if m == 1:
+        return {roots[0]: 1.0}, 1.0
+
+    shrink = max(0.0, min(1.0, float(shrinkage)))
+    w = max(min_obs, int(window))
+    tails: dict[str, list[float]] = {r: list(daily_rets_by_root.get(r, ()))[-w:] for r in roots}
+
+    # Build symmetric shrunk non-negative correlation matrix R_pos
+    r_mat: list[list[float]] = [[1.0 if i == j else 0.0 for j in range(m)] for i in range(m)]
+    for i in range(m):
+        ai = tails[roots[i]]
+        for j in range(i + 1, m):
+            bj = tails[roots[j]]
+            n = min(len(ai), len(bj))
+            rho = prior_corr
+            if n >= min_obs:
+                xa, xb = ai[-n:], bj[-n:]
+                ma = math.fsum(xa) / n
+                mb = math.fsum(xb) / n
+                va = math.fsum((v - ma) ** 2 for v in xa)
+                vb = math.fsum((v - mb) ** 2 for v in xb)
+                if va > 1e-12 and vb > 1e-12:
+                    cov = math.fsum((u - ma) * (v - mb) for u, v in zip(xa, xb, strict=True))
+                    rho = cov / math.sqrt(va * vb)
+            shrunk_pos = max(0.0, min(0.95, (1.0 - shrink) * max(0.0, rho)))
+            r_mat[i][j] = shrunk_pos
+            r_mat[j][i] = shrunk_pos
+
+    u_vec = [1.0 / max(1.0, math.fsum(r_mat[i])) for i in range(m)]
+    quad = 0.0
+    for i in range(m):
+        row_dot = math.fsum(r_mat[i][j] * u_vec[j] for j in range(m))
+        quad += u_vec[i] * row_dot
+    port_norm = math.sqrt(max(quad, 1e-12))
+
+    divisors = {
+        roots[i]: max(1.0, min(float(m), port_norm / max(u_vec[i], 1e-9)))
+        for i in range(m)
+    }
+    portfolio_n_eff = max(1.0, min(float(m), math.fsum(u_vec)))
+    return divisors, portfolio_n_eff
 
 
 def sector_corr_multiplier(sector_regimes: list[Regime], self_regime: Regime) -> float:

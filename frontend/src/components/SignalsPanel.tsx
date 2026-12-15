@@ -1,5 +1,5 @@
 import type { CommoditySnapshot, SignalCheckView } from "../api/types";
-import { UNIVERSE_ORDER } from "../lib/domain";
+import { universeOrder } from "../lib/domain";
 import { humanLabel } from "../lib/metrics";
 import type { ConsoleView } from "../state/store";
 
@@ -133,7 +133,7 @@ function SignalTable({ c }: { c: CommoditySnapshot }) {
 export function SignalsPanel({ view, roots }: { view: ConsoleView; roots?: readonly string[] }) {
   const snap = view.snapshot;
   if (!snap) return <p className="muted panel-pad">Waiting for the first engine snapshot…</p>;
-  const list = (roots ?? UNIVERSE_ORDER.filter((r) => snap.commodities[r]?.active_trading))
+  const list = (roots ?? universeOrder(snap).filter((r) => snap.commodities[r]?.active_trading))
     .map((r) => snap.commodities[r])
     .filter((c): c is CommoditySnapshot => Boolean(c));
   if (!list.length) return <p className="muted panel-pad">No active markets.</p>;

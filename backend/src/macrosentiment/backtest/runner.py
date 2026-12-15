@@ -36,7 +36,15 @@ from macrosentiment.config import (
     config_hash,
     max_gross_leverage,
 )
-from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
+from macrosentiment.core.commodity import (
+    CME_31_ROOTS,
+    COMMODITY_17_ROOTS,
+    CORE_8_ROOTS,
+    ET,
+    FINANCIAL_14_ROOTS,
+    SPECS,
+    UNIVERSE_ORDER,
+)
 from macrosentiment.core.features import CommodityBar, CommodityFeatureEngine, CommodityFeatureParams
 from macrosentiment.core.holdout import HoldoutAlreadyConsumed, HoldoutLock, holdout_spec_hash
 from macrosentiment.core.oos_gate import OOSGateReport, current_code_commit, evaluate_oos_gate
@@ -480,9 +488,25 @@ def _equity_metrics(daily_eq: list[tuple[datetime, float]], start_eq: float, tbi
     }
 
 
-def _daily_bars_by_root(bundle: UniverseWarmupBundle, min_settle_check: int = 60) -> dict[str, list[CommodityBar]]:
+def _universe_for_config(cfg: BacktestConfig) -> tuple[str, ...]:
+    """Match ``Engine.universe_order`` for a ``BacktestConfig`` (8-root watch-deck for core8/pilot, else active)."""
+    if cfg.active_roots and all(r in CORE_8_ROOTS for r in cfg.active_roots):
+        return CORE_8_ROOTS
+    return tuple(dict.fromkeys(r for r in cfg.active_roots if r in SPECS)) or CORE_8_ROOTS
+
+
+def _daily_bars_by_root(
+    bundle: UniverseWarmupBundle,
+    min_settle_check: int = 60,
+    roots: Sequence[str] | None = None,
+) -> dict[str, list[CommodityBar]]:
     out: dict[str, list[CommodityBar]] = {}
-    for root in UNIVERSE_ORDER:
+    root_seq = (
+        tuple(roots)
+        if roots is not None
+        else tuple(dict.fromkeys(r for r in (*UNIVERSE_ORDER, *bundle.bars_by_root) if r in SPECS))
+    )
+    for root in root_seq:
         bars = bundle.bars_by_root.get(root, [])
         daily = [b for b in bars if b.session_close]
         settle_only = [b for b in daily if b.bar_of_day == 77]
@@ -567,13 +591,14 @@ def _run_window(
             if cfg.weights:
                 eng.set_profile_weights(cfg.weights, rebalance=False)
 
-            daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days)
+            universe = eng.universe_order
+            daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days, roots=universe)
             oos_by_day: dict[date, dict[str, CommodityBar]] = {}
             warmup_by_day: dict[date, dict[str, tuple[CommodityBar, Any]]] = {}
             carry_bars_active = 0
             carry_bars_total = 0
 
-            for root in UNIVERSE_ORDER:
+            for root in universe:
                 slot = eng.slots[root]
                 daily = daily_map.get(root, [])
                 if not daily:
@@ -646,10 +671,12 @@ def _run_window(
                         warmup_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = (b, feats)
 
                 slot.regime = RegimeMachine(remapped, start=oos_bars[0].ts, initial_state=Regime.CALM)
+                is_carry_root = SPECS[root].signal_mode == "carry_trend"
                 for b in oos_bars:
-                    carry_bars_total += 1
-                    if abs(b.f2 - b.f1) > 1e-6 or abs(b.f3 - b.f1) > 1e-6:
-                        carry_bars_active += 1
+                    if is_carry_root:
+                        carry_bars_total += 1
+                        if abs(b.f2 - b.f1) > 1e-6 or abs(b.f3 - b.f1) > 1e-6:
+                            carry_bars_active += 1
                     oos_by_day.setdefault(b.ts.astimezone(ET).date(), {})[root] = b
 
             # Advance cross-sectional B1/C1 sleeve state strictly chronologically across pre-OOS warmup/purge days
@@ -699,7 +726,7 @@ def _run_window(
             )
             twin_fills_seen: dict[str, int] = {b.name: len(b.recent_fills) for b in twin_books}
             cum_realized_by_sleeve: dict[str, float] = {"H5+H6": 0.0, "H3": 0.0, "other": 0.0}
-            gap_pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+            gap_pnl_by_root: dict[str, float] = {r: 0.0 for r in universe}
             eligible_roots_seen: set[str] = set()
 
             max_margin_util = 0.0
@@ -728,7 +755,7 @@ def _run_window(
                     min_bar_ts = min(b.ts for bl in day_slice.values() for b in bl)
                     panama_px = {
                         r: eng.slots[r].last_bar.panama_close
-                        for r in UNIVERSE_ORDER
+                        for r in universe
                         if eng.slots[r].last_bar is not None
                     }
                     while news_idx < len(archived_news) and archived_news[news_idx].available_ts <= min_bar_ts:
@@ -882,9 +909,9 @@ def _run_window(
                     halt_wait = 0
                 prev_brk = eng.breaker.state.value
 
-            pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
-            cost_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
-            fills_by_root: dict[str, int] = {r: 0 for r in UNIVERSE_ORDER}
+            pnl_by_root: dict[str, float] = {r: 0.0 for r in universe}
+            cost_by_root: dict[str, float] = {r: 0.0 for r in universe}
+            fills_by_root: dict[str, int] = {r: 0 for r in universe}
             for fl in eng.broker.fills:
                 pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl
                 fills_by_root[fl.root] = fills_by_root.get(fl.root, 0) + 1
@@ -901,14 +928,14 @@ def _run_window(
                 pnl_by_root[pos.root] = pnl_by_root.get(pos.root, 0.0) + pos.unrealized_pnl
             gross_pnl_by_root = {
                 r: round(pnl_by_root.get(r, 0.0) + cost_by_root.get(r, 0.0), 2)
-                for r in UNIVERSE_ORDER
+                for r in universe
             }
-            cost_by_root = {r: round(cost_by_root.get(r, 0.0), 2) for r in UNIVERSE_ORDER}
+            cost_by_root = {r: round(cost_by_root.get(r, 0.0), 2) for r in universe}
             pnl_by_root = {r: round(v, 2) for r, v in sorted(pnl_by_root.items(), key=lambda kv: -kv[1])}
-            eligible_roots_list = [r for r in UNIVERSE_ORDER if r in eligible_roots_seen]
+            eligible_roots_list = [r for r in universe if r in eligible_roots_seen]
             active_roots_list = [
                 r
-                for r in UNIVERSE_ORDER
+                for r in universe
                 if fills_by_root.get(r, 0) > 0 or abs(pnl_by_root.get(r, 0.0)) > 1e-6
             ]
 
@@ -1238,7 +1265,8 @@ def run_walk_forward_backtest(
         raise ValueError("n_folds must be >= 2")
     purge = max(0, int(purge_days))
     holdout = max(0, int(holdout_days))
-    daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days)
+    universe = _universe_for_config(cfg)
+    daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days, roots=universe)
     all_dates = sorted({b.ts.astimezone(ET).date() for bars in daily_map.values() for b in bars})
     min_train = max(60, cfg.cal_days)
     oos_start_idx = min_train + purge
@@ -1351,7 +1379,7 @@ def run_walk_forward_backtest(
 
     # Standard per-root and per-fold attribution summary (Step G default artifact).
     attr_by_root: dict[str, dict[str, Any]] = {}
-    for r in UNIVERSE_ORDER:
+    for r in universe:
         r_net = round(sum(float(f.pnl_by_root.get(r, 0.0)) for f in folds), 2)
         r_gross = round(sum(float(f.gross_pnl_by_root.get(r, 0.0)) for f in folds), 2)
         r_cost = round(sum(float(f.cost_by_root.get(r, 0.0)) for f in folds), 2)
@@ -2816,4 +2844,117 @@ def run_prereg_bc_comparison(
         "min_active_roots_for_oos": min_active_roots_for_oos,
         "arms": arms_out,
         "verdict": verdict,
+    }
+
+
+def run_multi_asset_validation(
+    bundle: UniverseWarmupBundle,
+    base_cfg: BacktestConfig,
+    *,
+    n_folds: int = 5,
+    purge_days: int = 5,
+    holdout_days: int = 756,
+    min_active_roots_for_oos: int = 4,
+    dataset_label: str = "licensed_multi_asset_cme31",
+    trial_registry: TrialRegistry | None = None,
+    n_trials: int | None = None,
+    register_arms: bool = False,
+) -> dict[str, Any]:
+    """Option A pre-registered multi-asset breadth evaluation under Step G machinery.
+
+    Evaluates three nested arms strictly on pre-holdout folds (leaving the tail ``holdout_days``
+    unopened unless pre-holdout gates clear):
+      * ``Arm_A_commodities17``: 17 physical commodities (carry + trend)
+      * ``Arm_B_financials14``: 14 financial futures (equities/FX/rates, trend-only)
+      * ``Arm_C_cme31``: full 31-market CME Group multi-asset book
+    """
+    available = {r for r, bars in bundle.bars_by_root.items() if bars and r in SPECS}
+    tactical_off = ("H1", "H3", "H2b")
+    base_dis = tuple(dict.fromkeys((*base_cfg.disable_hyps, *tactical_off)))
+    arm_defs: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
+        (
+            "Arm_A_commodities17",
+            tuple(r for r in COMMODITY_17_ROOTS if r in available),
+            base_dis,
+        ),
+        (
+            "Arm_B_financials14",
+            tuple(r for r in FINANCIAL_14_ROOTS if r in available),
+            tuple(dict.fromkeys((*base_dis, "H5"))),
+        ),
+        (
+            "Arm_C_cme31",
+            tuple(r for r in CME_31_ROOTS if r in available),
+            base_dis,
+        ),
+    ]
+
+    arms_out: dict[str, dict[str, Any]] = {}
+    for arm_name, roots_arm, dis_hyps in arm_defs:
+        if not roots_arm:
+            arms_out[arm_name] = {"skipped": True, "reason": "no_bars_in_bundle", "roots": []}
+            continue
+        cfg_arm = replace(
+            base_cfg,
+            label=f"{base_cfg.preset} [{arm_name}]",
+            active_roots=roots_arm,
+            disable_hyps=dis_hyps,
+        )
+        wf = run_walk_forward_backtest(
+            bundle,
+            cfg_arm,
+            n_folds=n_folds,
+            purge_days=purge_days,
+            dataset_label=dataset_label,
+            holdout_days=holdout_days,
+            min_active_roots_for_oos=min(min_active_roots_for_oos, len(roots_arm)),
+            trial_registry=trial_registry if register_arms else None,
+            n_trials=n_trials,
+            register_trial=register_arms,
+        )
+        by_root = wf.attribution.get("by_root", {})
+        by_sector: dict[str, dict[str, Any]] = {}
+        for r in roots_arm:
+            sec = SPECS[r].sector
+            entry = by_sector.setdefault(sec, {"gross_pnl_usd": 0.0, "net_pnl_usd": 0.0, "cost_usd": 0.0, "fills": 0})
+            ri = by_root.get(r, {})
+            entry["gross_pnl_usd"] = round(entry["gross_pnl_usd"] + float(ri.get("gross_pnl_usd", 0.0)), 2)
+            entry["net_pnl_usd"] = round(entry["net_pnl_usd"] + float(ri.get("net_pnl_usd", 0.0)), 2)
+            entry["cost_usd"] = round(entry["cost_usd"] + float(ri.get("cost_usd", 0.0)), 2)
+            entry["fills"] += int(ri.get("fills", 0))
+        active_traded = [
+            r for r in roots_arm if int(by_root.get(r, {}).get("fills", 0)) > 0
+        ]
+        arms_out[arm_name] = {
+            "skipped": False,
+            "roots": list(roots_arm),
+            "n_roots": len(roots_arm),
+            "n_active_traded": len(active_traded),
+            "by_sector": by_sector,
+            "walk_forward": wf.as_dict(),
+        }
+
+    arm_c = arms_out.get("Arm_C_cme31", {})
+    arm_c_wf = arm_c.get("walk_forward") or {}
+    c_exsh = float(arm_c_wf.get("pooled_excess_sharpe", 0.0)) if not arm_c.get("skipped") else None
+    c_psr = float(arm_c_wf.get("pooled_psr_gt_zero", 0.0)) if not arm_c.get("skipped") else None
+    return {
+        "option": "A_multi_asset_breadth",
+        "dataset": dataset_label,
+        "preset": base_cfg.preset,
+        "margin_model": base_cfg.margin_model,
+        "starting_equity": base_cfg.starting_equity,
+        "fractional": base_cfg.fractional,
+        "next_open_fills": base_cfg.next_open_fills,
+        "direction_variant": base_cfg.direction_variant,
+        "n_folds": n_folds,
+        "purge_days": purge_days,
+        "holdout_days_reserved": holdout_days,
+        "arms": arms_out,
+        "verdict": {
+            "Arm_C_cme31_pooled_exsh": c_exsh,
+            "Arm_C_cme31_pooled_psr": c_psr,
+            "pre_holdout_positive": (c_exsh is not None and c_exsh >= 0.0),
+            "holdout_window_reserved": arm_c_wf.get("holdout_window", ""),
+        },
     }

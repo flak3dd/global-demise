@@ -16,13 +16,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from macrosentiment.core.commodity import SPECS
 from macrosentiment.core.features import CommodityBar, CommodityFeatures
 
 SignalStatus = Literal["ok", "stale", "missing", "n/a", "degraded"]
 
-# Roots whose fear channel has a real implied-vol source (OVX / GVZ / ETF option surfaces).
-# Others (HG, ZC, ZS, ZW) run the documented RV stand-in, so IV / surface inputs are not applicable there.
-IV_ROOTS: frozenset[str] = frozenset({"CL", "GC", "SI", "NG"})
+# Roots whose fear channel has a real implied-vol source (OVX / GVZ / VIX / ETF option surfaces).
+# Others run the documented RV stand-in, so IV / surface inputs are not applicable there.
+IV_ROOTS: frozenset[str] = frozenset({"CL", "GC", "SI", "NG", "ES"})
 
 
 @dataclass(frozen=True)
@@ -201,8 +202,13 @@ def evaluate_sentiment(
     )
 
     # 5-6. Greed.
+    spec = SPECS.get(root)
     cot_ok = bar.cot_mm_net_pct_oi is not None and _finite(bar.cot_mm_net_pct_oi)
-    fresh("greed_cot", cot_ok, round(float(bar.cot_mm_net_pct_oi), 4) if cot_ok else None, bar.cot_asof)
+    if historical_archive and not cot_ok and spec is not None and spec.asset_class != "commodity":
+        # Financial futures use CFTC TFF rather than Disaggregated COT; do not freeze archive replay when absent.
+        put("greed_cot", "n/a", "archive_tff", None)
+    else:
+        fresh("greed_cot", cot_ok, round(float(bar.cot_mm_net_pct_oi), 4) if cot_ok else None, bar.cot_asof)
     put(
         "greed_composite",
         "ok" if _finite(feats.g_tilde) else "missing",

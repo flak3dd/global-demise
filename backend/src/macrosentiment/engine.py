@@ -96,8 +96,8 @@ from macrosentiment.core.burnin import (
 )
 from macrosentiment.core.capital_tier import CapitalTierPlan, RootCandidate, optimize_capital_tiers
 from macrosentiment.core.commodity import (
+    CORE_8_ROOTS,
     SPECS,
-    UNIVERSE_ORDER,
     ContractSpec,
     exec_contract_code,
     globex_session_active,
@@ -107,6 +107,7 @@ from macrosentiment.core.commodity import (
     roll_date,
     round_to_tick,
 )
+from macrosentiment.core.commodity import UNIVERSE_ORDER as UNIVERSE_ORDER
 from macrosentiment.core.edge_cost import (
     EdgeCostEstimate,
     estimate_direction_edge_cost,
@@ -144,12 +145,12 @@ from macrosentiment.core.regime import (
     quantile_remap_params,
 )
 from macrosentiment.core.risk import (
-    NAME_CAP_FRAC,
     REGIME_MULTIPLIER,
     BreakerState,
     CircuitBreaker,
     book_risk_budget_roots,
     concentration_cap,
+    concentration_cap_fracs,
     position_size,
 )
 from macrosentiment.core.sentiment_gate import GateReport, evaluate_sentiment
@@ -169,6 +170,7 @@ from macrosentiment.core.signals import (
 )
 from macrosentiment.core.sizing_c import (
     apply_timing,
+    causal_shrunk_effective_n,
     check_min_account,
     effective_n,
     grain_gap_sigma,
@@ -340,8 +342,17 @@ class Engine:
         self.hol = holidays_for_range(2020, 2032)
 
         self.status: EngineStatus = "warming"
-        self.selected_root: str = settings.selected_root if settings.selected_root in SPECS else "CL"
-        self.active_roots: set[str] = set(settings.active_roots)
+        # Preserve the full 8-root watch-only deck for core8 / 3-root pilot; expand dynamically for broader universes.
+        if settings.active_roots and all(r in CORE_8_ROOTS for r in settings.active_roots):
+            self.universe_order: tuple[str, ...] = CORE_8_ROOTS
+        else:
+            self.universe_order = (
+                tuple(dict.fromkeys(r for r in settings.active_roots if r in SPECS)) or CORE_8_ROOTS
+            )
+        self.selected_root: str = (
+            settings.selected_root if settings.selected_root in self.universe_order else self.universe_order[0]
+        )
+        self.active_roots: set[str] = {r for r in settings.active_roots if r in self.universe_order}
         self.bar_interval_s: float = settings.bar_interval_s
         self.bars_processed: int = 0
         self.market_time: datetime | None = None
@@ -360,7 +371,7 @@ class Engine:
                 history=deque(maxlen=settings.history_len),
                 ticks=deque(maxlen=settings.tick_history_len),
             )
-            for root in UNIVERSE_ORDER
+            for root in self.universe_order
         }
 
         # Strategy profile layering: ``base_profile`` holds the technical values (preset + value
@@ -480,7 +491,7 @@ class Engine:
 
         self.locks = EpisodeLocks()
         self.redesign_controller: RedesignSleeveController | None = (
-            RedesignSleeveController(settings.direction_variant)
+            RedesignSleeveController(settings.direction_variant, roots=self.universe_order)
             if settings.direction_variant != "base"
             else None
         )
@@ -528,11 +539,16 @@ class Engine:
                 barchart_api_key=settings.barchart_api_key,
                 barchart_base_url=settings.barchart_base_url,
                 barchart_options_enabled=settings.barchart_options_enabled,
+                roots=self.universe_order,
             )
             self._syn_feed: SyntheticCommodityFeed | None = None
         else:
             self._live_feed = None
-            self._syn_feed = SyntheticCommodityFeed(seed=settings.seed, tbill_rate=settings.tbill_rate)
+            self._syn_feed = SyntheticCommodityFeed(
+                seed=settings.seed,
+                tbill_rate=settings.tbill_rate,
+                roots=self.universe_order,
+            )
             self.news_tracker = self._syn_feed.news_tracker
 
         # GROK World: CFR conflicts, the conflict trading channel (capped PIT ΔF on fear) and the outlook log.
@@ -542,6 +558,7 @@ class Engine:
             feed=settings.feed,
             conflict_trading=settings.conflict_trading_enabled,
             conflict_weight=settings.conflict_weight,
+            roots=self.universe_order,
         )
         self.alerts = AlertDispatcher.from_env(store=store, source="engine")
         self._world_task: asyncio.Task[None] | None = None
@@ -963,7 +980,7 @@ class Engine:
     # ---- Cross-Commodity Portfolio Correlation & Breadth -----------------------------------
 
     def _avg_pairwise_corr(self) -> float:
-        active = [r for r in UNIVERSE_ORDER if r in self.active_roots and len(self.slots[r].daily_rets) >= 20]
+        active = [r for r in self.universe_order if r in self.active_roots and len(self.slots[r].daily_rets) >= 20]
         if len(active) < 2:
             return 0.25
         corrs: list[float] = []
@@ -983,8 +1000,20 @@ class Engine:
                     corrs.append(cov / math.sqrt(va * vb))
         return sum(corrs) / len(corrs) if corrs else 0.25
 
+    def _effective_n_map(self, active_tuple: tuple[str, ...]) -> tuple[dict[str, float], float]:
+        """Return ``(per_root_divisor_map, portfolio_n_eff)``.
+
+        Preserves the scalar ``effective_n`` formula for ``<= 10`` markets (exact ``core8`` / pilot
+        compatibility) and switches to the shrunk cross-asset correlation matrix for broad portfolios.
+        """
+        if len(active_tuple) <= 10:
+            ne = effective_n(self._avg_pairwise_corr(), len(active_tuple))
+            return {r: ne for r in active_tuple}, ne
+        rets_by_root = {r: self.slots[r].daily_rets for r in active_tuple if r in self.slots}
+        return causal_shrunk_effective_n(rets_by_root, active_tuple)
+
     def _regimes_map(self) -> dict[str, Regime]:
-        return {r: self.slots[r].regime.state for r in UNIVERSE_ORDER}
+        return {r: self.slots[r].regime.state for r in self.universe_order}
 
     def _stress_breadth(self) -> float:
         stressed = sum(1 for s in self.slots.values() if s.regime.state in (Regime.ANXIETY, Regime.PANIC))
@@ -1005,7 +1034,7 @@ class Engine:
 
                 now = datetime.now(UTC)
                 per_root = {}
-                for r in UNIVERSE_ORDER:
+                for r in self.universe_order:
                     cc = ch.contribution(r, now)
                     self.world_risk_tracker.record_pressure(r, now, cc.pressure)
                     per_root[r] = {"pressure": cc.pressure, "worsening": cc.worsening, "delta_f": cc.delta_f,
@@ -1166,7 +1195,7 @@ class Engine:
         seed_daily_by_day: dict[date, dict[str, CommodityBar]] = {}
         intra_by_root: dict[str, list[CommodityBar]] = {}
 
-        for root in UNIVERSE_ORDER:
+        for root in self.universe_order:
             slot = self.slots[root]
             bars = bundle.bars_by_root.get(root, [])
             if not bars:
@@ -1260,7 +1289,7 @@ class Engine:
                 self.market_time,
                 "warmup_complete",
                 "info",
-                f"v3.2 universe warm ({len(UNIVERSE_ORDER)} markets; active pilot: {active_str})",
+                f"v3.2 universe warm ({len(self.universe_order)} markets; active pilot: {active_str})",
                 {"feed": self.settings.feed, "equity": round(self.broker.equity(), 2)},
             )
             self.store.commit()
@@ -1423,7 +1452,7 @@ class Engine:
         # Inactive / watch-only roots hold no risk and must not penalise active peers through M_corr.
         sector_peers = [
             regimes[r]
-            for r in UNIVERSE_ORDER
+            for r in self.universe_order
             if SPECS[r].sector == spec.sector and (r in self.active_roots or r == root)
         ]
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
@@ -1635,7 +1664,11 @@ class Engine:
                 # Book risk budget = equity x per-trade risk x max(active roots, 1 / name_cap). The previous
                 # ``max(n_eff, 1)`` anchor made the 20% single-name cap < 1.0x of one trade's stop-risk budget
                 # whenever n_eff < 5 (e.g. 0.4x on the 3-root CL/GC/HG pilot), starving entries.
-                name_cap_live = self.pilot_limits.name_cap_frac if self.execution_adapter.is_live else NAME_CAP_FRAC
+                base_name_cap, base_sector_cap = concentration_cap_fracs(len(self.active_roots))
+                name_cap_live = self.pilot_limits.name_cap_frac if self.execution_adapter.is_live else base_name_cap
+                sector_cap_live = (
+                    self.pilot_limits.sector_cap_frac if self.execution_adapter.is_live else base_sector_cap
+                )
                 n_budget = book_risk_budget_roots(len(self.active_roots), name_cap_frac=name_cap_live)
                 allowed_risk = concentration_cap(
                     proposed_risk,
@@ -1643,12 +1676,8 @@ class Engine:
                     sector_of={r: s.sector for r, s in SPECS.items()},
                     root_risk=held_risk,
                     risk_budget=sizing_equity * self.settings.eff_book_risk_frac * n_budget,
-                    sector_cap_frac=(
-                        self.pilot_limits.sector_cap_frac if self.execution_adapter.is_live else 0.40
-                    ),
-                    name_cap_frac=(
-                        self.pilot_limits.name_cap_frac if self.execution_adapter.is_live else 0.20
-                    ),
+                    sector_cap_frac=sector_cap_live,
+                    name_cap_frac=name_cap_live,
                 )
                 if allowed_risk < proposed_risk:
                     cap_n = self.broker.quantize(allowed_risk / stop_risk_per_contract)
@@ -1806,12 +1835,12 @@ class Engine:
             self.broker.accrue_daily_tbill(regimes)
             self.broker.accrue_daily_cfd_financing()
         eq = self.broker.equity()
-        active_tuple = tuple(r for r in UNIVERSE_ORDER if r in self.active_roots)
-        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_tuple))
+        active_tuple = tuple(r for r in self.universe_order if r in self.active_roots)
+        n_eff_map, n_eff_val = self._effective_n_map(active_tuple)
         if self.redesign_controller is not None:
             bars_today = {
                 r: self.slots[r].last_bar
-                for r in UNIVERSE_ORDER
+                for r in self.universe_order
                 if self.slots[r].last_bar is not None
                 and self.slots[r].last_feats is not None
                 and (
@@ -1855,7 +1884,7 @@ class Engine:
         features_map: dict[str, CommodityFeatures] = {}
         wr_map: dict[str, Any] = {}
 
-        for root in UNIVERSE_ORDER:
+        for root in self.universe_order:
             slot = self.slots[root]
             if slot.last_bar is None or slot.last_feats is None:
                 continue
@@ -1867,7 +1896,9 @@ class Engine:
                 if slot.pending_settle_day != d_settle or slot.last_rebalance_day == d_settle:
                     continue
                 slot.last_rebalance_day = d_settle
-            timed, frac, binding, m_corr, m_ev = self._compute_root_target(root, eq, n_eff_val, regimes)
+            timed, frac, binding, m_corr, m_ev = self._compute_root_target(
+                root, eq, n_eff_map.get(root, n_eff_val), regimes
+            )
             slot.target_contracts = timed
             slot.fractional_target = round(frac, 3)
             slot.binding_cap = binding
@@ -2427,7 +2458,7 @@ class Engine:
         latest_ts = self.market_time
         self._check_feed_health(datetime.now(UTC))
 
-        for root in UNIVERSE_ORDER:
+        for root in self.universe_order:
             slot = self.slots[root]
             for bar in bars_by_root.get(root, []):
                 faults = validate_commodity_bar(bar)
@@ -2653,7 +2684,7 @@ class Engine:
                 prev_mc = len(self.broker.closed_trades)
                 mc_fills = self.broker.enforce_margin_call(
                     bar.ts,
-                    {r: (self.slots[r].last_bar.close if self.slots[r].last_bar else 0.0) for r in UNIVERSE_ORDER},
+                    {r: (self.slots[r].last_bar.close if self.slots[r].last_bar else 0.0) for r in self.universe_order},
                     self._regimes_map(),
                     live_exit=self._live_exit_cb(bar.ts, "margin_call"),
                 )
@@ -2731,7 +2762,7 @@ class Engine:
             if settlement_triggered:
                 new_trades.extend(self._rebalance_universe(latest_ts))
                 # Post-rebalance overnight pre-event trim for any root facing a Tier-A release next business day
-                for r_ev in UNIVERSE_ORDER:
+                for r_ev in self.universe_order:
                     sl_ev = self.slots[r_ev]
                     if (
                         r_ev in self.active_roots
@@ -2745,12 +2776,10 @@ class Engine:
                 # Refresh live target diagnostics between settlements
                 eq = self.broker.equity()
                 regs = self._regimes_map()
-                ne = effective_n(
-                    self._avg_pairwise_corr(),
-                    len([r for r in UNIVERSE_ORDER if r in self.active_roots]),
-                )
-                for r in UNIVERSE_ORDER:
-                    t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq, ne, regs)
+                active_t = tuple(r for r in self.universe_order if r in self.active_roots)
+                ne_map, ne = self._effective_n_map(active_t)
+                for r in self.universe_order:
+                    t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq, ne_map.get(r, ne), regs)
                     self.slots[r].target_contracts = t_u
                     self.slots[r].fractional_target = round(f_u, 3)
                     self.slots[r].binding_cap = b_cap
@@ -2812,7 +2841,7 @@ class Engine:
         valid_ticks: dict[str, RawPriceTick] = {}
         latest_ts = self.market_time
 
-        for root in UNIVERSE_ORDER:
+        for root in self.universe_order:
             rt = raw_ticks.get(root)
             if rt is None or not math.isfinite(rt.price) or rt.price <= -1000.0 or abs(rt.price) >= 900_000.0:
                 continue
@@ -2911,12 +2940,10 @@ class Engine:
         eq_raw = self.broker.equity()
         eq_now = round(eq_raw, 2)
         regs = self._regimes_map()
-        ne = effective_n(
-            self._avg_pairwise_corr(),
-            len([r for r in UNIVERSE_ORDER if r in self.active_roots]),
-        )
-        for r in UNIVERSE_ORDER:
-            t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq_raw, ne, regs)
+        active_t = tuple(r for r in self.universe_order if r in self.active_roots)
+        ne_map, ne = self._effective_n_map(active_t)
+        for r in self.universe_order:
+            t_u, f_u, b_cap, _, _ = self._compute_root_target(r, eq_raw, ne_map.get(r, ne), regs)
             self.slots[r].target_contracts = t_u
             self.slots[r].fractional_target = round(f_u, 3)
             self.slots[r].binding_cap = b_cap
@@ -3455,7 +3482,7 @@ class Engine:
             return
         try:
             inputs: dict[str, OutlookInputs] = {}
-            for root in UNIVERSE_ORDER:
+            for root in self.universe_order:
                 slot = self.slots[root]
                 b, f = slot.last_bar, slot.last_feats
                 if b is None or f is None or b.close <= 0:
@@ -3544,7 +3571,7 @@ class Engine:
                         last_bar_poll = now_mono
                         panama_px = {
                             r: (self.slots[r].last_bar.panama_close if self.slots[r].last_bar else 0.0)
-                            for r in UNIVERSE_ORDER
+                            for r in self.universe_order
                         }
                         new_bars, new_news, _ = await asyncio.to_thread(self._live_feed.poll_live_step, panama_px)
                         self.provider_health = dict(self._live_feed.provider_health)
@@ -3782,7 +3809,7 @@ class Engine:
         only closed locally once the broker confirmed the fill (so local never claims flat while the broker is not).
         """
         ts = self.market_time or datetime.now(UTC)
-        prices = {r: self._mark_price_for(r) for r in UNIVERSE_ORDER}
+        prices = {r: self._mark_price_for(r) for r in self.universe_order}
         regs = self._regimes_map()
         live = self.execution_adapter.is_live
         exclude: set[str] = set()
@@ -4078,8 +4105,8 @@ class Engine:
         """Compute exact integer-lot capital-tier allocations across active roots."""
         eq = self.broker.equity()
         regimes = self._regimes_map()
-        active_list = [r for r in UNIVERSE_ORDER if r in self.active_roots]
-        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_list))
+        active_list = [r for r in self.universe_order if r in self.active_roots]
+        n_eff_map, n_eff_val = self._effective_n_map(tuple(active_list))
         cands: list[RootCandidate] = []
         for root in active_list:
             slot = self.slots[root]
@@ -4104,7 +4131,7 @@ class Engine:
                     point_value=spec.exec_point_value(self.settings.prefer_micro),
                     sigma_target_ann=self.settings.eff_sigma_target,
                     sigma_fc_ann=max(f.vol_fc_ann, 0.05),
-                    n_eff=n_eff_val,
+                    n_eff=n_eff_map.get(root, n_eff_val),
                     stop_atr=atr,
                     k_stop=self.profile.dir_k_stop,
                     daily_atr=atr,
@@ -4422,7 +4449,7 @@ class Engine:
 
     def set_commodity_active(self, root: str, active: bool) -> None:
         code = root.upper()
-        if code not in SPECS:
+        if code not in self.slots:
             raise KeyError(code)
         if self.live_config_locked:
             raise EngineError("Live run config is locked; the active-commodity universe cannot be changed mid-run.")
@@ -4480,7 +4507,7 @@ class Engine:
 
     def select_commodity(self, root: str) -> None:
         code = root.upper()
-        if code not in SPECS:
+        if code not in self.slots:
             raise KeyError(code)
         self.selected_root = code
         self._broadcast_status()
@@ -5126,8 +5153,8 @@ class Engine:
         d_et = now.astimezone(ET).date()
         eq = self.broker.equity()
         regimes = self._regimes_map()
-        active_list = [r for r in UNIVERSE_ORDER if r in self.active_roots]
-        n_eff_val = effective_n(self._avg_pairwise_corr(), len(active_list))
+        active_list = [r for r in self.universe_order if r in self.active_roots]
+        _, n_eff_val = self._effective_n_map(tuple(active_list))
         if self.live_since is not None:  # refresh gate status so the API shows "would an entry pass right now"
             for s_ in self.slots.values():
                 with contextlib.suppress(Exception):
@@ -5139,7 +5166,7 @@ class Engine:
         declustered_cnt = len(decluster(all_panic_eps, now))
 
         comm_snaps: dict[str, CommoditySnapshot] = {}
-        for root in UNIVERSE_ORDER:
+        for root in self.universe_order:
             slot = self.slots[root]
             spec = slot.spec
             b = slot.last_bar
@@ -5148,7 +5175,7 @@ class Engine:
             r_dt = roll_date(spec, hy, hm, hol=self.hol)
             days_to_roll = max(0, (r_dt - d_et).days)
             ev_state = scheduled_event_state(root, now, self.hol)
-            peers = [regimes[r] for r in UNIVERSE_ORDER if SPECS[r].sector == spec.sector]
+            peers = [regimes[r] for r in self.universe_order if SPECS[r].sector == spec.sector]
             m_corr = sector_corr_multiplier(peers, slot.regime.state)
             pv = spec.exec_point_value(self.settings.prefer_micro)
             live_px = self._mark_price_for(root)
@@ -5190,6 +5217,8 @@ class Engine:
                 root=root,
                 name=spec.name,
                 sector=spec.sector,  # type: ignore[arg-type]
+                asset_class=spec.asset_class,
+                signal_mode=spec.signal_mode,
                 exec_symbol=spec.exec_symbol(self.settings.prefer_micro),
                 active_trading=(root in self.active_roots),
                 session_open=globex_session_active(spec, now, self.hol),
@@ -5382,6 +5411,7 @@ class Engine:
                 mode="live" if self._is_live_execution() else "paper",
                 selected_root=self.selected_root,
                 active_roots=active_list,
+                universe_order=list(self.universe_order),
                 prefer_micro=self.settings.prefer_micro,
                 bar_interval_s=self.bar_interval_s,
                 bars_processed=self.bars_processed,

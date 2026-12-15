@@ -6,7 +6,15 @@ export type RegimeName = "calm" | "anxiety" | "panic" | "euphoria";
 export type PanicKindName = "supply_shock" | "demand_collapse" | "macro_liquidation" | "unclassified";
 export type BreakerName = "normal" | "risk_halved" | "halted" | "probation" | "locked";
 export type EventLevel = "info" | "warn" | "error" | "trade";
-export type SectorName = "energy" | "metals" | "grains";
+export type SectorName =
+  | "energy"
+  | "metals"
+  | "grains"
+  | "livestock"
+  | "softs"
+  | "equities"
+  | "fx"
+  | "rates";
 
 export interface EngineView {
   status: EngineStatus;
@@ -14,6 +22,7 @@ export interface EngineView {
   spec_version: string;
   selected_root: string;
   active_roots: string[];
+  universe_order?: string[];
   prefer_micro: boolean;
   bar_interval_s: number;
   bars_processed: number;
@@ -120,6 +129,8 @@ export interface CommoditySnapshot {
   root: string;
   name: string;
   sector: SectorName;
+  asset_class?: string;
+  signal_mode?: string;
   exec_symbol: string;
   active_trading: boolean;
   session_open: boolean;

@@ -46,16 +46,7 @@ from macrosentiment.log_hygiene import install_token_redaction, redact
 
 DEFAULT_BARCHART_BASE_URL = "https://ondemand.websol.barchart.com"
 
-BARCHART_EXCHANGE: dict[str, str] = {
-    "CL": "NYMEX",
-    "NG": "NYMEX",
-    "GC": "COMEX",
-    "SI": "COMEX",
-    "HG": "COMEX",
-    "ZC": "CBOT",
-    "ZS": "CBOT",
-    "ZW": "CBOT",
-}
+BARCHART_EXCHANGE: dict[str, str] = {r: sp.exchange for r, sp in SPECS.items()}
 
 # CNBC-style macro key -> ordered Barchart symbol candidates (primary first, then fallbacks).
 BARCHART_MACRO_SYMBOLS: dict[str, tuple[str, ...]] = {
@@ -78,16 +69,42 @@ class BarchartAPIError(RuntimeError):
 
 
 def barchart_continuous_symbol(root: str) -> str:
-    """Front-month continuous symbol, e.g. ``CL*1`` / ``ZC*1``."""
-    return f"{root.upper()}*1"
+    """Front-month continuous symbol, e.g. ``CL*1``, ``ZC*1``, ``E6*1`` (for 6E), ``QR*1`` (for RTY)."""
+    r_up = root.upper()
+    sp = SPECS.get(r_up)
+    prefix = (sp.barchart_root or sp.root) if sp is not None else r_up
+    return f"{prefix}*1"
 
 
 def barchart_contract_code(spec: ContractSpec, y: int, m: int) -> str:
-    """Listed contract symbol. Unlike CNBC, Barchart keeps the Z prefix on CBOT grains (``ZCH27``)."""
+    """Listed contract symbol. Keeps Z prefix on CBOT grains and maps FX/RTY aliases (e.g. ``E6H27``)."""
+    if spec.barchart_root:
+        return f"{spec.barchart_root}{MONTH_CODES[m - 1]}{y % 100:02d}"
     return contract_code(spec, y, m)
 
 
 _GRAIN_FRACTION_RE = re.compile(r"^(\d+)['\-]([0-7])$")
+_TREASURY_32ND_RE = re.compile(r"^(\d+)['\-](\d{2})(?:\.(\d+)|([0257])|(\+))?$")
+_SUB32_MAP: dict[str, float] = {"0": 0.0, "2": 0.25, "5": 0.5, "7": 0.75}
+
+
+def parse_cbot_32nd(raw: str) -> float | None:
+    """Parse CBOT Treasury 32nds (``110-16``, ``110'165``, ``110-162``, ``110-167``, ``110-16.5``, ``110-16+``)."""
+    m = _TREASURY_32ND_RE.match(raw.strip())
+    if not m:
+        return None
+    whole = float(m.group(1))
+    t32 = int(m.group(2))
+    if not (0 <= t32 <= 31):
+        return None
+    sub = 0.0
+    if m.group(3) is not None:
+        sub = float(f"0.{m.group(3)}")
+    elif m.group(4) is not None:
+        sub = _SUB32_MAP[m.group(4)]
+    elif m.group(5) is not None:
+        sub = 0.5
+    return whole + (t32 + sub) / 32.0
 
 
 def resolve_barchart_api_key(explicit: str | None = None) -> str | None:
@@ -141,16 +158,25 @@ def resolve_barchart_base_url(explicit: str | None = None) -> str:
     return validate_barchart_base_url(raw or DEFAULT_BARCHART_BASE_URL)
 
 
-def parse_barchart_price(raw: object) -> float | None:
-    """Parse decimal prices, negative WTI (``-37.63``), and CBOT 1/8th fractions (``446-6`` -> ``446.75``)."""
+def parse_barchart_price(raw: object, *, quote_format: str = "decimal") -> float | None:
+    """Parse decimal prices, negative WTI (``-37.63``), CBOT 1/8th fractions, and CBOT Treasury 32nds."""
     if raw is None:
         return None
     s = str(raw).strip().replace(",", "").replace("%", "")
     if not s or s.upper() in {"UNCH", "N/A", "NA", "--", "NULL"}:
         return None
-    frac_m = _GRAIN_FRACTION_RE.match(s)
-    if frac_m:
-        return float(frac_m.group(1)) + float(frac_m.group(2)) / 8.0
+    if quote_format == "cbot_32nd":
+        val32 = parse_cbot_32nd(s)
+        if val32 is not None:
+            return val32
+    else:
+        frac_m = _GRAIN_FRACTION_RE.match(s)
+        if frac_m:
+            return float(frac_m.group(1)) + float(frac_m.group(2)) / 8.0
+        # Also detect explicit 2-digit 32nds quotes (e.g. "110'165" / "110-16") when quote_format wasn't supplied
+        val32 = parse_cbot_32nd(s)
+        if val32 is not None:
+            return val32
     try:
         val = float(s)
     except ValueError:

@@ -1,4 +1,4 @@
-import { UNIVERSE_ORDER } from "../lib/domain";
+import { universeOrder } from "../lib/domain";
 import {
   fmtInt,
   fmtNum,
@@ -18,7 +18,7 @@ export function EngineStats({ view }: { view: ConsoleView }) {
   const p = snap?.portfolio;
 
   const active = snap
-    ? UNIVERSE_ORDER.filter((r) => snap.commodities[r]?.active_trading).map(
+    ? universeOrder(snap).filter((r) => snap.commodities[r]?.active_trading).map(
         (r) => snap.commodities[r]?.exec_symbol ?? r,
       )
     : [];

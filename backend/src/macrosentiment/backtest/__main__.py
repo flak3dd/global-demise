@@ -19,6 +19,7 @@ from macrosentiment.backtest.runner import (
     calibrate_fear_layer_oos,
     run_anxiety_decoupling_ablation,
     run_holdout_evaluation,
+    run_multi_asset_validation,
     run_prereg_bc_comparison,
     run_sentinel_replay,
     run_signal_validation_suite,
@@ -40,7 +41,7 @@ from macrosentiment.config import (
     config_hash,
     effective_config,
 )
-from macrosentiment.core.commodity import UNIVERSE_ORDER
+from macrosentiment.core.commodity import UNIVERSE_GROUPS, UNIVERSE_ORDER
 from macrosentiment.core.holdout import HoldoutLock
 from macrosentiment.core.oos_gate import current_code_commit, evaluate_oos_gate
 from macrosentiment.core.redesign_bc import DIRECTION_VARIANTS
@@ -114,6 +115,17 @@ def main(argv: list[str] | None = None) -> int:
         "--pilot-roots",
         action="store_true",
         help="Concentrate active execution on CL, GC, HG (whole-lot pilot); other 5 roots watch-only",
+    )
+    ap.add_argument(
+        "--universe",
+        default=None,
+        choices=sorted(UNIVERSE_GROUPS),
+        help="Named futures universe preset (core8, commodities17, financials14, cme31, all35)",
+    )
+    ap.add_argument(
+        "--multi-asset-suite",
+        action="store_true",
+        help="Run Option A 3-arm breadth validation (Arm A commodities17, Arm B financials14, Arm C cme31)",
     )
     ap.add_argument(
         "--ablate-trims",
@@ -197,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-out", type=Path, default=None, help="Optional JSON output file")
     args = ap.parse_args(argv)
 
+    if args.universe is not None:
+        active_roots = UNIVERSE_GROUPS[args.universe]
+    else:
+        active_roots = PILOT_CONCENTRATED_ROOTS if args.pilot_roots else UNIVERSE_ORDER
+
     csv_dir = args.csv_dir
     if args.barchart:
         bc_key = resolve_barchart_api_key(args.barchart_key)
@@ -213,15 +230,21 @@ def main(argv: list[str] | None = None) -> int:
                 start=start_iso,
                 end=today.isoformat(),
                 output_dir=bc_dir,
+                roots=active_roots,
             )
         csv_dir = bc_dir
 
     if csv_dir is not None:
         pits = fetch_pit_cot_history(years=max(args.years, 10))
-        iv_map = {
+        iv_map: dict[str, dict[date, float]] = {
             "CL": fetch_cboe_vol_history("OVX", 12.0),
             "GC": fetch_cboe_vol_history("GVZ", 12.0),
         }
+        if "ES" in active_roots or args.multi_asset_suite:
+            try:
+                iv_map["ES"] = fetch_cboe_vol_history("VIX", 12.0)
+            except Exception:
+                iv_map["ES"] = {}
         bundle, meta = load_contracts_from_csv_dir(csv_dir, pit_records=pits, iv_by_root=iv_map)
         meta.cot_records = len(pits)
         meta.ovx_days = len(iv_map["CL"])
@@ -258,10 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.disable_h6:
         disable_list.append("H6")
     disable = tuple(disable_list)
-    active_roots = PILOT_CONCENTRATED_ROOTS if args.pilot_roots else UNIVERSE_ORDER
     anx_list = [0.65, 0.85, 0.90, 0.95, 1.00] if args.sweep_anxiety else [args.anxiety_mult]
     results = []
-    if not args.prereg_bc:
+    if not args.prereg_bc and not args.multi_asset_suite:
         for anx in anx_list:
             tag = (
                 f"{args.profile}"
@@ -646,6 +668,33 @@ def main(argv: list[str] | None = None) -> int:
         for b in gate_out.blockers:
             print(f"  BLOCKER: {b}")
 
+    multi_asset_result = None
+    if args.multi_asset_suite:
+        multi_asset_result = run_multi_asset_validation(
+            bundle,
+            base_cfg,
+            n_folds=args.folds,
+            purge_days=args.purge_days,
+            holdout_days=args.holdout_days or 756,
+            min_active_roots_for_oos=args.min_active_roots,
+            dataset_label=meta.source,
+            trial_registry=trial_reg,
+            n_trials=args.n_trials,
+            register_arms=trial_reg is not None,
+        )
+        print("\nOption A Multi-Asset Breadth Suite (Pre-Holdout):")
+        for arm_name, arm_info in multi_asset_result["arms"].items():
+            if arm_info.get("skipped"):
+                print(f"  {arm_name:24s} | SKIPPED ({arm_info.get('reason')})")
+                continue
+            wf_a = arm_info["walk_forward"]
+            print(
+                f"  {arm_name:24s} | roots={arm_info['n_active_traded']:2d}/{arm_info['n_roots']:2d} "
+                f"| PooledExSh={wf_a['pooled_excess_sharpe']:+6.3f} (PSR={wf_a['pooled_psr_gt_zero']:.3f}, "
+                f"DSR={wf_a['pooled_dsr']:.3f}) | PosFolds={wf_a['positive_folds']}/{wf_a['n_folds']} "
+                f"| Fills={wf_a['total_fills']} | WorstDD={wf_a['worst_max_dd_pct']:+.2f}%"
+            )
+
     if args.json_out is not None:
         payload = {
             "metadata": meta.__dict__,
@@ -653,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
             "walk_forward": wf_result.as_dict() if wf_result is not None else None,
             "signal_validation_suite": signal_suite_result.as_dict() if signal_suite_result is not None else None,
             "prereg_bc_comparison": prereg_bc_result,
+            "multi_asset_suite": multi_asset_result,
             "holdout_evaluation": holdout_result,
             "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
             "trim_ablation": trim_ablation_result,

@@ -3,7 +3,8 @@ import { api } from "../api/client";
 import type { CommoditySnapshot, PositionView, RollView, TradeView } from "../api/types";
 import {
   SHORT_COMMODITY_NAME,
-  UNIVERSE_ORDER,
+  universeOrder,
+  universeOrderFromMap,
   humanizeBindingCap,
   humanizeExitReason,
   humanizeSleeve,
@@ -301,7 +302,7 @@ function TargetVsHeldTable({
   // Signed NET held contracts per market (all legs summed) — the single number compared with target.
   const netByRoot = netQtyByRoot(positions);
 
-  const rows = UNIVERSE_ORDER.map((r) => commodities[r])
+  const rows = universeOrderFromMap(commodities).map((r) => commodities[r])
     .filter((c): c is CommoditySnapshot => Boolean(c))
     .filter((c) => {
       const held = netByRoot[c.root] ?? 0;
@@ -816,7 +817,7 @@ export function PositionsPanel({ view }: { view: ConsoleView }) {
               In Position ({openRoots.size})
             </button>
           ) : null}
-          {UNIVERSE_ORDER.map((r) => {
+          {universeOrder(snap).map((r) => {
             // NET held across legs (same number as the rail chips and the sizing table).
             const held = netByRoot[r] ?? 0;
             return (

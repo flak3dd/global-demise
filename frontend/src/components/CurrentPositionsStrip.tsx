@@ -1,5 +1,5 @@
 import type { CommoditySnapshot, PositionView } from "../api/types";
-import { SHORT_COMMODITY_NAME, UNIVERSE_ORDER } from "../lib/domain";
+import { SHORT_COMMODITY_NAME, universeOrder } from "../lib/domain";
 import { fmtPrice, fmtQty, fmtSigned, fmtSignedUsd } from "../lib/format";
 import { consoleStore, type ConsoleView } from "../state/store";
 import { uiPrefs } from "../state/uiPrefs";
@@ -84,7 +84,7 @@ export function CurrentPositionsStrip({ view }: { view: ConsoleView }) {
 
   if (positions.length === 0) {
     // Find the closest fractional signal among active markets so flat state still shows live intent
-    const closest = UNIVERSE_ORDER.map((r) => snap.commodities[r])
+    const closest = universeOrder(snap).map((r) => snap.commodities[r])
       .filter((c): c is CommoditySnapshot => Boolean(c && c.active_trading && Math.abs(c.fractional_target) >= 0.02))
       .sort((a, b) => Math.abs(b.fractional_target) - Math.abs(a.fractional_target))[0];
 

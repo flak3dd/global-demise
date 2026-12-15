@@ -18,6 +18,8 @@ from typing import Any, Literal
 
 import httpx
 
+from macrosentiment.core.commodity import SPECS
+
 OrderSide = Literal["BUY", "SELL"]
 OrderType = Literal["MARKET", "LIMIT", "STOP", "STOP_LIMIT"]
 OrderStatus = Literal[
@@ -475,7 +477,23 @@ _CME_MONTH_TO_NUM: dict[str, str] = {
     "F": "01", "G": "02", "H": "03", "J": "04", "K": "05", "M": "06",
     "N": "07", "Q": "08", "U": "09", "V": "10", "X": "11", "Z": "12",
 }
-_CONTRACT_CODE_RE = re.compile(r"^([A-Z]{1,4})([FGHJKMNQUVXZ])(\d{2}|\d{4})$")
+_CONTRACT_CODE_RE = re.compile(r"^([A-Z0-9]{1,4})([FGHJKMNQUVXZ])(\d{2}|\d{4})$")
+_IBKR_EXCHANGE_ALIASES: dict[str, frozenset[str]] = {
+    "NYMEX": frozenset({"NYMEX", "GLOBEX", "QBALGO"}),
+    "COMEX": frozenset({"COMEX", "GLOBEX"}),
+    "CBOT": frozenset({"CBOT", "ECBOT", "GLOBEX"}),
+    "CME": frozenset({"CME", "GLOBEX"}),
+    "NYBOT": frozenset({"NYBOT", "ICEUS", "ICEEUSOFT"}),
+}
+
+
+def _expected_ibkr_exchanges(symbol: str) -> frozenset[str]:
+    """Return valid IBKR exchange names for a canonical root or micro symbol (empty if unknown)."""
+    sym = symbol.strip().upper()
+    for root, spec in SPECS.items():
+        if sym == root or (spec.micro is not None and sym == spec.micro.upper()):
+            return _IBKR_EXCHANGE_ALIASES.get(spec.exchange.upper(), frozenset({spec.exchange.upper()}))
+    return frozenset()
 _IBKR_STATUS_MAP: dict[str, OrderStatus] = {
     "PRESUBMITTED": "WORKING",
     "SUBMITTED": "WORKING",
@@ -609,25 +627,53 @@ class IBKRClientPortalTransport:
             return {}
         return resp.json()
 
-    def resolve_conid(self, symbol: str, contract: str = "") -> int | None:
+    def resolve_conid(self, symbol: str, contract: str = "", exchange: str | None = None) -> int | None:
         sym = symbol.strip().upper()
-        key = (sym, contract.strip().upper())
+        ex_override = exchange.strip().upper() if exchange else ""
+        key = (sym, f"{contract.strip().upper()}@{ex_override}" if ex_override else contract.strip().upper())
         if key in self._conid_cache:
             return self._conid_cache[key]
         data = self._request_json("GET", "/trsrv/futures", {"symbols": sym})
         rows = data.get(sym, []) if isinstance(data, dict) else []
         if not isinstance(rows, list) or not rows:
             return None
+        # Filter by expected exchange when exchange metadata is present to prevent cross-venue symbol collisions
+        # (e.g. SI on COMEX vs foreign exchanges, PL/HE/ZC/ES disambiguation).
+        want_ex = (
+            _IBKR_EXCHANGE_ALIASES.get(ex_override, frozenset({ex_override}))
+            if ex_override
+            else _expected_ibkr_exchanges(sym)
+        )
+        candidates = rows
+        if want_ex:
+            rows_with_ex = [
+                r
+                for r in rows
+                if isinstance(r, dict)
+                and str(r.get("exchange") or r.get("listingExchange") or r.get("primaryExchange") or "").strip()
+            ]
+            if rows_with_ex:
+                matched_ex = [
+                    r
+                    for r in rows_with_ex
+                    if str(r.get("exchange") or r.get("listingExchange") or r.get("primaryExchange") or "")
+                    .strip()
+                    .upper()
+                    in want_ex
+                ]
+                if not matched_ex:
+                    return None
+                candidates = matched_ex
         want_ym = _contract_yyyymm(contract) if contract else None
         chosen = None
         if want_ym:
-            for row in rows:
+            for row in candidates:
                 exp = str(row.get("expirationDate", ""))
                 if exp.startswith(want_ym):
                     chosen = row
                     break
         if chosen is None:
-            chosen = sorted(rows, key=lambda r: str(r.get("expirationDate", "99999999")))[0]
+            chosen = sorted(candidates, key=lambda r: str(r.get("expirationDate", "99999999")))[0]
         conid = chosen.get("conid")
         if conid is None:
             return None

@@ -30,7 +30,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from macrosentiment.config import DEFAULT_FEAR_KAPPA, RESEARCH_ONLY_PROFILES, STRATEGY_PROFILES, StrategyProfile
-from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
+from macrosentiment.core.commodity import ALL_35_ROOTS, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityFeatures
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.signals import (
@@ -95,8 +95,11 @@ IMMUTABLE_ENGINE_GUARDS: tuple[str, ...] = (
 
 # Publicly documented read-only Feature Dictionary available inside ``when`` / ``custom_filter`` predicates.
 FEATURE_DICTIONARY: dict[str, dict[str, str]] = {
-    "root": {"type": "str", "description": "Commodity root code (CL, NG, GC, SI, HG, ZC, ZS, ZW)."},
-    "sector": {"type": "str", "description": "Commodity sector (energy, metals, grains)."},
+    "root": {"type": "str", "description": "Futures root code (e.g. CL, NG, GC, ES, 6E, ZN across ALL_35_ROOTS)."},
+    "sector": {
+        "type": "str",
+        "description": "Market sector (energy, metals, grains, livestock, softs, equities, fx, rates).",
+    },
     "regime": {"type": "str", "description": "Current regime state: calm, anxiety, euphoria, or panic."},
     "direction": {"type": "float", "description": "Manifest-weighted direction score D_c in [-1, 1]."},
     "carry": {"type": "float", "description": "H5 seasonally adjusted roll-yield component in [-1, 1]."},
@@ -640,7 +643,7 @@ class StrategyManifest(_StrictModel):
             raise ValueError("universe must include at least one valid commodity root")
         unknown = [r for r in cleaned if r not in SPECS]
         if unknown:
-            raise ValueError(f"Unknown commodity root(s): {unknown}; valid: {list(UNIVERSE_ORDER)}")
+            raise ValueError(f"Unknown futures root(s): {unknown}; valid: {list(ALL_35_ROOTS)}")
         return cleaned
 
     @field_validator("tactical_rules")
@@ -1209,6 +1212,6 @@ def strategy_schema_bundle() -> dict[str, Any]:
         "feature_dictionary": FEATURE_DICTIONARY,
         "hard_bounds": {k: list(v) for k, v in HARD_BOUNDS.items()},
         "allowed_functions": sorted(_ALLOWED_FUNCS),
-        "allowed_universe": list(UNIVERSE_ORDER),
+        "allowed_universe": list(ALL_35_ROOTS),
         "immutable_engine_guards": list(IMMUTABLE_ENGINE_GUARDS),
     }

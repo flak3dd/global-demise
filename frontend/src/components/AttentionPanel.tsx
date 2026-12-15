@@ -3,7 +3,7 @@ import {
   BREAKER_PLAIN,
   PANIC_KIND_META,
   REGIME_COLOR,
-  UNIVERSE_ORDER,
+  universeOrder,
   marketFlag,
 } from "../lib/domain";
 import { consoleStore, type ConsoleView } from "../state/store";
@@ -25,7 +25,7 @@ const RANK: Record<Level, number> = { bad: 0, warn: 1, info: 2 };
 export function buildAlerts(snap: StateSnapshot): Alert[] {
   const out: Alert[] = [];
   const { engine, breaker } = snap;
-  const list = UNIVERSE_ORDER.map((r) => snap.commodities[r]).filter(
+  const list = universeOrder(snap).map((r) => snap.commodities[r]).filter(
     (c): c is CommoditySnapshot => Boolean(c),
   );
 

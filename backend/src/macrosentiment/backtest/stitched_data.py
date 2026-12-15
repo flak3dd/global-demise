@@ -28,6 +28,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from macrosentiment.core.commodity import (
+    ALL_35_ROOTS,
+    CORE_8_ROOTS,
     ET,
     MONTH_CODES,
     SPECS,
@@ -63,19 +65,10 @@ from macrosentiment.data.sentiment_live import (
 
 OHLCV = tuple[float, float, float, float, float]
 
-# CNBC continuous front-month symbols for each of the 8 CME/COMEX/NYMEX/CBOT roots.
-CONTINUOUS_CNBC_SYMBOL: dict[str, str] = {
-    "CL": "@CL.1",
-    "GC": "@GC.1",
-    "NG": "@NG.1",
-    "SI": "@SI.1",
-    "HG": "@HG.1",
-    "ZC": "@C.1",
-    "ZS": "@S.1",
-    "ZW": "@W.1",
-}
+# CNBC continuous front-month symbols derived dynamically for all registered CME/CBOT/NYMEX/COMEX/ICE roots.
+CONTINUOUS_CNBC_SYMBOL: dict[str, str] = {r: sp.provider_symbol for r, sp in SPECS.items()}
 
-_CONTRACT_RE = re.compile(r"^([A-Z]{1,3})([FGHJKMNQUVXZ])(\d{2}|\d{4})$")
+_CONTRACT_RE = re.compile(r"^([A-Z0-9]{1,4})([FGHJKMNQUVXZ])(\d{2}|\d{4})$")
 
 
 @dataclass
@@ -108,7 +101,7 @@ def _prior_close(series: dict[date, float] | None, d: date, max_back_days: int =
 
 
 def parse_contract_symbol(symbol: str) -> tuple[str, int, int] | None:
-    """Parse ``CLZ24``, ``@CLZ24``, ``MCLF2027``, ``CH26`` -> ``(root, year, month)`` (maps micro/CNBC roots)."""
+    """Parse ``CLZ24``, ``@CLZ24``, ``MCLF2027``, ``CH26``, ``6EH26``, ``E6H26`` -> ``(root, year, month)``."""
     raw = symbol.strip().upper().lstrip("@").split(".")[0]
     m = _CONTRACT_RE.match(raw)
     if not m:
@@ -117,12 +110,16 @@ def parse_contract_symbol(symbol: str) -> tuple[str, int, int] | None:
     month = MONTH_CODES.index(mcode) + 1
     year = int(yr_s) if len(yr_s) == 4 else (2000 + int(yr_s))
 
-    # Map standard, micro, and CNBC-grain prefixes back to canonical root.
+    # Map standard, micro, CNBC, and Barchart-alias prefixes back to canonical root.
     if prefix in SPECS:
         root = prefix
     else:
         root_match = next(
-            (r for r, sp in SPECS.items() if sp.micro == prefix or sp.cnbc_root == prefix),
+            (
+                r
+                for r, sp in SPECS.items()
+                if sp.micro == prefix or sp.cnbc_root == prefix or (sp.barchart_root and sp.barchart_root == prefix)
+            ),
             None,
         )
         if root_match is None:
@@ -845,7 +842,8 @@ def load_contracts_from_csv_dir(
     pits = list(pit_records or ())
     starts: list[date] = []
     ends: list[date] = []
-    for root in UNIVERSE_ORDER:
+    load_order = tuple(r for r in ALL_35_ROOTS if (r in by_root or r in CORE_8_ROOTS))
+    for root in load_order:
         contracts = by_root.get(root)
         if not contracts:
             bars_by_root[root] = []
@@ -883,5 +881,5 @@ def load_contracts_from_csv_dir(
         bars_by_root=bars_by_root,
         pit_records=pits,
         news_items=[],
-        provider_health={r: f"csv ({len(bars_by_root[r])}d)" for r in UNIVERSE_ORDER if bars_by_root[r]},
+        provider_health={r: f"csv ({len(bars_by_root[r])}d)" for r in load_order if bars_by_root.get(r)},
     ), meta

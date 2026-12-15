@@ -39,7 +39,13 @@ if str(_BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(_BACKEND_SRC))
 
 from macrosentiment.backtest.stitched_data import load_contracts_from_csv_dir  # noqa: E402
-from macrosentiment.core.commodity import MONTH_CODES, SPECS, UNIVERSE_ORDER  # noqa: E402
+from macrosentiment.core.commodity import (  # noqa: E402
+    ALL_35_ROOTS,
+    MONTH_CODES,
+    SPECS,
+    UNIVERSE_GROUPS,
+    UNIVERSE_ORDER,
+)
 from macrosentiment.data.barchart import (  # noqa: E402
     DEFAULT_BARCHART_BASE_URL,
     download_barchart_universe_csvs,
@@ -49,8 +55,8 @@ from macrosentiment.data.barchart import (  # noqa: E402
 )
 
 _DATABENTO_HIST_URL = "https://hist.databento.com/v0/timeseries.get_range"
-_SYM_1_2_4_RE = re.compile(r"^([A-Z]{1,3})([FGHJKMNQUVXZ])(\d{1,2}|\d{4})$")
-_DATABENTO_PARENT_MAP: dict[str, str] = {r: f"{r}.FUT" for r in UNIVERSE_ORDER}
+_SYM_1_2_4_RE = re.compile(r"^([A-Z0-9]{1,4})([FGHJKMNQUVXZ])(\d{1,2}|\d{4})$")
+_DATABENTO_PARENT_MAP: dict[str, str] = {r: f"{r}.FUT" for r in ALL_35_ROOTS}
 
 
 def _parse_iso_date(raw: str) -> date | None:
@@ -91,7 +97,14 @@ def resolve_contract_symbol(symbol: str, bar_date: date) -> tuple[str, str] | No
     if prefix in SPECS:
         root = prefix
     else:
-        match_root = next((r for r, sp in SPECS.items() if sp.micro == prefix or sp.cnbc_root == prefix), None)
+        match_root = next(
+            (
+                r
+                for r, sp in SPECS.items()
+                if sp.micro == prefix or sp.cnbc_root == prefix or (sp.barchart_root and sp.barchart_root == prefix)
+            ),
+            None,
+        )
         if match_root is None:
             return None
         root = match_root
@@ -151,16 +164,17 @@ def normalize_csv_files(
                     rows_skipped += 1
                     continue
                 root, canonical_code = resolved
-                o_p = parse_barchart_price(norm.get("open"))
-                h_p = parse_barchart_price(norm.get("high"))
-                lo_p = parse_barchart_price(norm.get("low"))
-                c_p = parse_barchart_price(norm.get("close") or norm.get("latest") or norm.get("last"))
+                qfmt = SPECS[root].quote_format
+                o_p = parse_barchart_price(norm.get("open"), quote_format=qfmt)
+                h_p = parse_barchart_price(norm.get("high"), quote_format=qfmt)
+                lo_p = parse_barchart_price(norm.get("low"), quote_format=qfmt)
+                c_p = parse_barchart_price(norm.get("close") or norm.get("latest") or norm.get("last"), quote_format=qfmt)
                 if o_p is None or h_p is None or lo_p is None or c_p is None:
                     rows_skipped += 1
                     continue
                 o, h, lo, c = o_p, h_p, lo_p, c_p
                 vol = parse_barchart_volume(norm.get("volume"))
-                if csi_grain_cents and root in ("ZC", "ZS", "ZW") and abs(c) < 50.0:
+                if csi_grain_cents and root in ("ZC", "ZS", "ZW", "KE") and abs(c) < 50.0:
                     # Convert dollars/bushel -> cents/bushel to match SPECS[root] (CBOT quotes in cents)
                     o, h, lo, c = o * 100.0, h * 100.0, lo * 100.0, c * 100.0
                 dedup[root][(d.isoformat(), canonical_code)] = (o, h, lo, c, vol)
@@ -168,7 +182,7 @@ def normalize_csv_files(
 
     written_files: dict[str, str] = {}
     sha256_by_root: dict[str, str] = {}
-    for root in UNIVERSE_ORDER:
+    for root in ALL_35_ROOTS:
         entries = dedup.get(root)
         if not entries:
             continue
@@ -215,7 +229,7 @@ def fetch_databento_glbx(
             resp = client.post(
                 _DATABENTO_HIST_URL,
                 data={
-                    "dataset": "GLBX.MDP3",
+                    "dataset": SPECS[root].databento_dataset,
                     "symbols": parent_sym,
                     "stype_in": "parent",
                     "schema": "ohlcv-1d",
@@ -234,20 +248,31 @@ def fetch_databento_glbx(
     return normalize_csv_files(downloaded, output_dir)
 
 
-def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, Any]:
-    """Audit stitched F1/F2/F3 carry coverage, contract depth, and roll seams on ``directory``."""
+def audit_csv_dir(
+    directory: Path,
+    *,
+    min_carry_pct: float = 80.0,
+    roots: tuple[str, ...] = UNIVERSE_ORDER,
+) -> dict[str, Any]:
+    """Audit stitched F1/F2/F3 carry coverage, contract depth, and roll seams on ``directory``.
+
+    Enforces ``>= min_carry_pct`` carry coverage on roots with ``signal_mode == 'carry_trend'``;
+    ``trend_only`` financial roots require >= 1,000 bars and F1/F2 roll continuity without penalising flat carry.
+    """
     bundle, meta = load_contracts_from_csv_dir(directory)
     root_reports: dict[str, Any] = {}
     total_bars = 0
-    carry_bars = 0
+    carry_req_bars = 0
+    carry_active_bars = 0
     missing_roots: list[str] = []
 
-    for root in UNIVERSE_ORDER:
+    for root in roots:
         bars = bundle.bars_by_root.get(root, [])
         if not bars:
             missing_roots.append(root)
             root_reports[root] = {"status": "MISSING", "bars": 0, "carry_active_pct": 0.0}
             continue
+        spec = SPECS[root]
         active_c = sum(
             1
             for b in bars
@@ -255,19 +280,26 @@ def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, 
         )
         pct = round(active_c / len(bars) * 100.0, 2)
         total_bars += len(bars)
-        carry_bars += active_c
         rmeta = meta.roots.get(root, {})
+        rolls = int(rmeta.get("roll_events", 0) or 0)
+        if spec.signal_mode == "carry_trend":
+            carry_req_bars += len(bars)
+            carry_active_bars += active_c
+            status = "PASS" if pct >= min_carry_pct else "FAIL_LOW_CARRY"
+        else:
+            status = "PASS" if (len(bars) >= 1000 and rolls >= 8) else "FAIL_LOW_HISTORY"
         root_reports[root] = {
-            "status": "PASS" if pct >= min_carry_pct else "FAIL_LOW_CARRY",
+            "status": status,
+            "signal_mode": spec.signal_mode,
             "bars": len(bars),
             "contracts": rmeta.get("contracts", 0),
-            "roll_events": rmeta.get("roll_events", 0),
+            "roll_events": rolls,
             "start": rmeta.get("start"),
             "end": rmeta.get("end"),
             "carry_active_pct": pct,
         }
 
-    overall_carry_pct = round(carry_bars / total_bars * 100.0, 2) if total_bars > 0 else 0.0
+    overall_carry_pct = round(carry_active_bars / carry_req_bars * 100.0, 2) if carry_req_bars > 0 else 100.0
     all_roots_pass = (not missing_roots) and all(r.get("status") == "PASS" for r in root_reports.values())
     span_days = 0
     if meta.start_date and meta.end_date:
@@ -279,10 +311,11 @@ def audit_csv_dir(directory: Path, *, min_carry_pct: float = 80.0) -> dict[str, 
         all_roots_pass
         and overall_carry_pct >= min_carry_pct
         and span_days >= 3650
-        and total_bars >= 8 * 1000
+        and total_bars >= len(roots) * 1000
     )
     return {
         "directory": str(directory),
+        "roots_expected": list(roots),
         "start_date": meta.start_date,
         "end_date": meta.end_date,
         "overall_carry_active_pct": overall_carry_pct,
@@ -311,21 +344,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_bc.add_argument("--max-workers", type=int, default=6, help="Parallel HTTP workers, clamped 1..8 (default: 6)")
     p_bc.add_argument("--roots", default=None, help="Optional comma-separated roots subset (e.g. CL,GC,HG)")
+    p_bc.add_argument("--universe", default="core8", choices=sorted(UNIVERSE_GROUPS), help="Pre-registered universe")
 
     p_fetch = sub.add_parser("fetch-databento", help="Fetch GLBX.MDP3 ohlcv-1d via DATABENTO_API_KEY")
     p_fetch.add_argument("--start", default="2014-01-01", help="ISO start date (default: 2014-01-01)")
     p_fetch.add_argument("--end", default=date.today().isoformat(), help="ISO end date (default: today)")
     p_fetch.add_argument("--output-dir", type=Path, required=True, help="Output directory for normalized CSVs")
     p_fetch.add_argument("--api-key", default=None, help="Databento API key (default: $DATABENTO_API_KEY)")
+    p_fetch.add_argument("--roots", default=None, help="Optional comma-separated roots subset")
+    p_fetch.add_argument("--universe", default="core8", choices=sorted(UNIVERSE_GROUPS), help="Pre-registered universe")
 
     p_norm = sub.add_parser("normalize", help="Normalize local Databento/CSI/FirstRate CSVs")
     p_norm.add_argument("--input-dir", type=Path, required=True, help="Directory of raw vendor CSV/CSV.GZ files")
     p_norm.add_argument("--output-dir", type=Path, required=True, help="Output directory for --csv-dir")
     p_norm.add_argument("--csi-grain-cents", action="store_true", help="Scale dollar grain quotes x100 to CBOT cents")
+    p_norm.add_argument("--universe", default="core8", choices=sorted(UNIVERSE_GROUPS), help="Audit universe group")
 
     p_audit = sub.add_parser("audit", help="Audit F1/F2/F3 carry coverage & roll seams on a --csv-dir")
     p_audit.add_argument("--csv-dir", type=Path, required=True, help="Directory of normalized per-contract CSVs")
     p_audit.add_argument("--min-carry-pct", type=float, default=80.0)
+    p_audit.add_argument("--universe", default="core8", choices=sorted(UNIVERSE_GROUPS), help="Pre-registered universe")
     p_audit.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
@@ -338,21 +376,22 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        default_roots = UNIVERSE_GROUPS[args.universe]
         roots = (
             tuple(r.strip().upper() for r in args.roots.split(",") if r.strip().upper() in SPECS)
             if args.roots
-            else UNIVERSE_ORDER
+            else default_roots
         )
         summary = download_barchart_universe_csvs(
             api_key=key,
             start=args.start,
             end=args.end,
             output_dir=args.output_dir,
-            roots=roots or UNIVERSE_ORDER,
+            roots=roots or default_roots,
             base_url=args.base_url,
             max_workers=max(1, min(int(args.max_workers), 8)),
         )
-        audit = audit_csv_dir(args.output_dir)
+        audit = audit_csv_dir(args.output_dir, roots=roots or default_roots)
         print(json.dumps({"ingest": summary, "audit": audit}, indent=2))
         return 0 if audit["licensed_f1_f2_f3_ready"] else 1
 
@@ -365,8 +404,16 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        summary = fetch_databento_glbx(api_key=key, start=args.start, end=args.end, output_dir=args.output_dir)
-        audit = audit_csv_dir(args.output_dir)
+        default_roots = UNIVERSE_GROUPS[args.universe]
+        roots = (
+            tuple(r.strip().upper() for r in args.roots.split(",") if r.strip().upper() in SPECS)
+            if args.roots
+            else default_roots
+        )
+        summary = fetch_databento_glbx(
+            api_key=key, start=args.start, end=args.end, output_dir=args.output_dir, roots=roots or default_roots
+        )
+        audit = audit_csv_dir(args.output_dir, roots=roots or default_roots)
         print(json.dumps({"ingest": summary, "audit": audit}, indent=2))
         return 0 if audit["licensed_f1_f2_f3_ready"] else 1
 
@@ -376,12 +423,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No .csv or .csv.gz files found in {args.input_dir}", file=sys.stderr)
             return 2
         summary = normalize_csv_files(files, args.output_dir, csi_grain_cents=args.csi_grain_cents)
-        audit = audit_csv_dir(args.output_dir)
+        audit = audit_csv_dir(args.output_dir, roots=UNIVERSE_GROUPS[args.universe])
         print(json.dumps({"normalize": summary, "audit": audit}, indent=2))
         return 0 if audit["licensed_f1_f2_f3_ready"] else 1
 
     if args.cmd == "audit":
-        rep = audit_csv_dir(args.csv_dir, min_carry_pct=args.min_carry_pct)
+        rep = audit_csv_dir(args.csv_dir, min_carry_pct=args.min_carry_pct, roots=UNIVERSE_GROUPS[args.universe])
         if args.json:
             print(json.dumps(rep, indent=2))
         else:

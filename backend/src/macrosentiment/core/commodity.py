@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 MONTH_CODES = "FGHJKMNQUVXZ"  # Jan..Dec
@@ -15,7 +16,7 @@ ET = ZoneInfo("America/New_York")
 @dataclass(frozen=True)
 class ContractSpec:
     root: str
-    sector: str  # energy | metals | grains
+    sector: str  # energy | metals | grains | livestock | softs | equities | fx | rates
     point_value: float  # USD per 1.0 move in the quoted price
     tick: float
     cycle: str  # traded/rolled months, as month codes
@@ -26,19 +27,25 @@ class ContractSpec:
     name: str = ""
     cnbc_root: str = ""
     cftc_code: str = ""
-    iv_index: str | None = None  # OVX / GVZ where listed
+    iv_index: str | None = None  # OVX / GVZ / VIX where listed
     etf_proxy: str | None = None  # liquid ETF option-skew & flow proxy
     skew_sign: int = 1  # s_c in §3.3 (+1 supply/haven fear, -1 growth fear)
     impulse_up: float = 1.0  # w_up in §3.1
     impulse_dn: float = 0.5  # w_dn in §3.1
     seasonal_iv: bool = False  # §3.1: NG and grains adjust log(IV30) by PIT month norm
-    initial_margin: float = 5_000.0  # USD per full contract (illustrative CME schedule)
+    initial_margin: float = 5_000.0  # USD per full contract (illustrative CME/ICE schedule)
     micro_margin: float | None = None
     cfd_margin_rate: float = 0.10  # CFD initial margin fraction (0.05 = 20:1 Gold; 0.10 = 10:1 others)
     cfd_spread_bps_calm: float = 8.0  # Full OTC bid-ask spread in bps during Calm regime
     cfd_financing_markup_ann: float = 0.030  # Annualised dealer overnight funding markup (3.0% p.a. undated CFDs)
     cfd_min_lot: float = 0.001  # Minimum fractional CFD step (exec-contract units)
-    daily_limit: float | None = None  # CBOT daily price limit in quote units (grains)
+    daily_limit: float | None = None  # Exchange daily price limit in quote units (grains/livestock)
+    asset_class: Literal["commodity", "equities", "fx", "rates"] = "commodity"
+    signal_mode: Literal["carry_trend", "trend_only"] = "carry_trend"
+    exchange: str = "CME"  # NYMEX | COMEX | CBOT | CME | NYBOT
+    quote_format: Literal["decimal", "cbot_8th", "cbot_32nd"] = "decimal"
+    databento_dataset: str = "GLBX.MDP3"
+    barchart_root: str = ""  # override when Barchart differs from CME root (e.g. 6E -> E6, RTY -> QR)
 
     @property
     def tick_value(self) -> float:
@@ -109,6 +116,7 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=6_600.0,
         micro_margin=660.0,
         cfd_spread_bps_calm=4.5,
+        exchange="NYMEX",
     ),
     "NG": ContractSpec(
         "NG",
@@ -131,6 +139,46 @@ SPECS: dict[str, ContractSpec] = {
         seasonal_iv=True,
         initial_margin=4_500.0,
         cfd_spread_bps_calm=18.0,
+        exchange="NYMEX",
+    ),
+    "RB": ContractSpec(
+        "RB",
+        "energy",
+        42_000,
+        0.0001,
+        "FGHJKMNQUVXZ",
+        "rb_ho",
+        None,
+        name="NYMEX RBOB Gasoline",
+        cnbc_root="RB",
+        cftc_code="111659",
+        etf_proxy="UGA",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=6_800.0,
+        cfd_spread_bps_calm=7.0,
+        exchange="NYMEX",
+    ),
+    "HO": ContractSpec(
+        "HO",
+        "energy",
+        42_000,
+        0.0001,
+        "FGHJKMNQUVXZ",
+        "rb_ho",
+        None,
+        name="NYMEX ULSD Heating Oil",
+        cnbc_root="HO",
+        cftc_code="022651",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=7_200.0,
+        cfd_spread_bps_calm=7.0,
+        exchange="NYMEX",
     ),
     "GC": ContractSpec(
         "GC",
@@ -155,6 +203,7 @@ SPECS: dict[str, ContractSpec] = {
         micro_margin=1_150.0,
         cfd_margin_rate=0.05,  # Gold (CFDs): 20:1 (20x) -> 5% margin
         cfd_spread_bps_calm=2.0,
+        exchange="COMEX",
     ),
     "SI": ContractSpec(
         "SI",
@@ -178,6 +227,7 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=14_500.0,
         micro_margin=2_900.0,
         cfd_spread_bps_calm=8.0,
+        exchange="COMEX",
     ),
     "HG": ContractSpec(
         "HG",
@@ -201,6 +251,26 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=7_500.0,
         micro_margin=750.0,
         cfd_spread_bps_calm=7.5,
+        exchange="COMEX",
+    ),
+    "PL": ContractSpec(
+        "PL",
+        "metals",
+        50,
+        0.10,
+        "FJNV",
+        "metal",
+        "prior_month_last",
+        name="NYMEX Platinum",
+        cnbc_root="PL",
+        cftc_code="076651",
+        etf_proxy="PPLT",
+        skew_sign=-1,
+        impulse_up=0.8,
+        impulse_dn=1.0,
+        initial_margin=3_600.0,
+        cfd_spread_bps_calm=10.0,
+        exchange="NYMEX",
     ),
     "ZC": ContractSpec(
         "ZC",
@@ -224,6 +294,8 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=1_650.0,
         cfd_spread_bps_calm=15.0,
         daily_limit=35.0,
+        exchange="CBOT",
+        quote_format="cbot_8th",
     ),
     "ZS": ContractSpec(
         "ZS",
@@ -247,6 +319,8 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=2_850.0,
         cfd_spread_bps_calm=14.0,
         daily_limit=85.0,
+        exchange="CBOT",
+        quote_format="cbot_8th",
     ),
     "ZW": ContractSpec(
         "ZW",
@@ -270,10 +344,595 @@ SPECS: dict[str, ContractSpec] = {
         initial_margin=2_250.0,
         cfd_spread_bps_calm=16.0,
         daily_limit=45.0,
+        exchange="CBOT",
+        quote_format="cbot_8th",
+    ),
+    "ZM": ContractSpec(
+        "ZM",
+        "grains",
+        100,
+        0.10,
+        "FHKNQUVZ",
+        "grain",
+        "prior_month_last",
+        name="CBOT Soybean Meal",
+        cnbc_root="SM",
+        cftc_code="026603",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=2_200.0,
+        cfd_spread_bps_calm=15.0,
+        daily_limit=30.0,
+        exchange="CBOT",
+        quote_format="decimal",
+    ),
+    "ZL": ContractSpec(
+        "ZL",
+        "grains",
+        600,
+        0.01,
+        "FHKNQUVZ",
+        "grain",
+        "prior_month_last",
+        name="CBOT Soybean Oil",
+        cnbc_root="BO",
+        cftc_code="007601",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=2_100.0,
+        cfd_spread_bps_calm=14.0,
+        daily_limit=4.0,
+        exchange="CBOT",
+        quote_format="decimal",
+    ),
+    "KE": ContractSpec(
+        "KE",
+        "grains",
+        50,
+        0.25,
+        "HKNUZ",
+        "grain",
+        "prior_month_last",
+        name="CBOT KC HRW Wheat",
+        cnbc_root="KW",
+        cftc_code="001612",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=2_400.0,
+        cfd_spread_bps_calm=16.0,
+        daily_limit=45.0,
+        exchange="CBOT",
+        quote_format="cbot_8th",
+    ),
+    # ---- Livestock (CME) ----
+    "LE": ContractSpec(
+        "LE",
+        "livestock",
+        400,
+        0.025,
+        "GJMQVZ",
+        "livestock_le",
+        "first_monday_month",
+        name="CME Live Cattle",
+        cnbc_root="LE",
+        cftc_code="057642",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.8,
+        seasonal_iv=True,
+        initial_margin=2_300.0,
+        cfd_spread_bps_calm=12.0,
+        daily_limit=6.75,
+        exchange="CME",
+    ),
+    "GF": ContractSpec(
+        "GF",
+        "livestock",
+        500,
+        0.025,
+        "FHJKQUVX",
+        "livestock_gf",
+        None,
+        name="CME Feeder Cattle",
+        cnbc_root="GF",
+        cftc_code="061641",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.8,
+        seasonal_iv=True,
+        initial_margin=3_800.0,
+        cfd_spread_bps_calm=14.0,
+        daily_limit=8.25,
+        exchange="CME",
+    ),
+    "HE": ContractSpec(
+        "HE",
+        "livestock",
+        400,
+        0.025,
+        "GJKMNQVZ",
+        "livestock_he",
+        None,
+        name="CME Lean Hogs",
+        cnbc_root="HE",
+        cftc_code="054642",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.8,
+        seasonal_iv=True,
+        initial_margin=1_850.0,
+        cfd_spread_bps_calm=14.0,
+        daily_limit=3.75,
+        exchange="CME",
+    ),
+    # ---- Equity Indices (CME / CBOT — trend_only, liquid Micros) ----
+    "ES": ContractSpec(
+        "ES",
+        "equities",
+        50,
+        0.25,
+        "HMUZ",
+        "eq_index",
+        None,
+        "MES",
+        5,
+        name="E-mini S&P 500",
+        cnbc_root="ES",
+        cftc_code="13874A",
+        iv_index="VIX",
+        etf_proxy="SPY",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=15_500.0,
+        micro_margin=1_550.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=1.5,
+        asset_class="equities",
+        signal_mode="trend_only",
+        exchange="CME",
+    ),
+    "NQ": ContractSpec(
+        "NQ",
+        "equities",
+        20,
+        0.25,
+        "HMUZ",
+        "eq_index",
+        None,
+        "MNQ",
+        2,
+        name="E-mini Nasdaq 100",
+        cnbc_root="NQ",
+        cftc_code="209742",
+        etf_proxy="QQQ",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=21_000.0,
+        micro_margin=2_100.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.0,
+        asset_class="equities",
+        signal_mode="trend_only",
+        exchange="CME",
+    ),
+    "RTY": ContractSpec(
+        "RTY",
+        "equities",
+        50,
+        0.10,
+        "HMUZ",
+        "eq_index",
+        None,
+        "M2K",
+        5,
+        name="E-mini Russell 2000",
+        cnbc_root="RTY",
+        cftc_code="239742",
+        etf_proxy="IWM",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=7_500.0,
+        micro_margin=750.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=3.0,
+        asset_class="equities",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="QR",
+    ),
+    "YM": ContractSpec(
+        "YM",
+        "equities",
+        5,
+        1.0,
+        "HMUZ",
+        "eq_index",
+        None,
+        "MYM",
+        0.5,
+        name="E-mini Dow Jones",
+        cnbc_root="YM",
+        cftc_code="124603",
+        etf_proxy="DIA",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=11_000.0,
+        micro_margin=1_100.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.0,
+        asset_class="equities",
+        signal_mode="trend_only",
+        exchange="CBOT",
+    ),
+    # ---- FX Futures (CME — trend_only, liquid Micros) ----
+    "6E": ContractSpec(
+        "6E",
+        "fx",
+        125_000,
+        0.00005,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6E",
+        12_500,
+        name="CME Euro FX",
+        cnbc_root="EC",
+        cftc_code="099741",
+        etf_proxy="FXE",
+        skew_sign=-1,
+        impulse_up=0.8,
+        impulse_dn=0.8,
+        initial_margin=2_600.0,
+        micro_margin=260.0,
+        cfd_margin_rate=0.033,
+        cfd_spread_bps_calm=1.2,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="E6",
+    ),
+    "6J": ContractSpec(
+        "6J",
+        "fx",
+        12_500_000,
+        0.0000005,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6J",
+        1_250_000,
+        name="CME Japanese Yen",
+        cnbc_root="JY",
+        cftc_code="097741",
+        etf_proxy="FXY",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.8,
+        initial_margin=3_200.0,
+        micro_margin=320.0,
+        cfd_margin_rate=0.033,
+        cfd_spread_bps_calm=1.5,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="J6",
+    ),
+    "6B": ContractSpec(
+        "6B",
+        "fx",
+        62_500,
+        0.0001,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6B",
+        6_250,
+        name="CME British Pound",
+        cnbc_root="BP",
+        cftc_code="096742",
+        etf_proxy="FXB",
+        skew_sign=-1,
+        impulse_up=0.8,
+        impulse_dn=1.0,
+        initial_margin=2_400.0,
+        micro_margin=240.0,
+        cfd_margin_rate=0.033,
+        cfd_spread_bps_calm=1.8,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="B6",
+    ),
+    "6A": ContractSpec(
+        "6A",
+        "fx",
+        100_000,
+        0.00005,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6A",
+        10_000,
+        name="CME Australian Dollar",
+        cnbc_root="AD",
+        cftc_code="232741",
+        etf_proxy="FXA",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=1_900.0,
+        micro_margin=190.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.0,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="A6",
+    ),
+    "6C": ContractSpec(
+        "6C",
+        "fx",
+        100_000,
+        0.00005,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6C",
+        10_000,
+        name="CME Canadian Dollar",
+        cnbc_root="CD",
+        cftc_code="090741",
+        etf_proxy="FXC",
+        skew_sign=-1,
+        impulse_up=0.5,
+        impulse_dn=1.0,
+        initial_margin=1_400.0,
+        micro_margin=140.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.0,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="D6",
+    ),
+    "6S": ContractSpec(
+        "6S",
+        "fx",
+        125_000,
+        0.00005,
+        "HMUZ",
+        "imm_fx",
+        None,
+        "M6S",
+        12_500,
+        name="CME Swiss Franc",
+        cnbc_root="SF",
+        cftc_code="092741",
+        etf_proxy="FXF",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.8,
+        initial_margin=4_200.0,
+        micro_margin=420.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.0,
+        asset_class="fx",
+        signal_mode="trend_only",
+        exchange="CME",
+        barchart_root="S6",
+    ),
+    # ---- US Treasury Rates (CBOT — trend_only, 32nds quoting) ----
+    "ZT": ContractSpec(
+        "ZT",
+        "rates",
+        2_000,
+        1.0 / 128.0,
+        "HMUZ",
+        "ust_short",
+        "prior_month_last",
+        name="CBOT 2-Year US T-Note",
+        cnbc_root="TU",
+        cftc_code="042601",
+        etf_proxy="SHY",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=1.0,
+        initial_margin=1_350.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=1.5,
+        asset_class="rates",
+        signal_mode="trend_only",
+        exchange="CBOT",
+        quote_format="cbot_32nd",
+    ),
+    "ZF": ContractSpec(
+        "ZF",
+        "rates",
+        1_000,
+        1.0 / 128.0,
+        "HMUZ",
+        "ust_short",
+        "prior_month_last",
+        name="CBOT 5-Year US T-Note",
+        cnbc_root="FV",
+        cftc_code="044601",
+        etf_proxy="IEI",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=1.0,
+        initial_margin=1_450.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=1.5,
+        asset_class="rates",
+        signal_mode="trend_only",
+        exchange="CBOT",
+        quote_format="cbot_32nd",
+    ),
+    "ZN": ContractSpec(
+        "ZN",
+        "rates",
+        1_000,
+        1.0 / 64.0,
+        "HMUZ",
+        "ust_long",
+        "prior_month_last",
+        name="CBOT 10-Year US T-Note",
+        cnbc_root="TY",
+        cftc_code="043602",
+        etf_proxy="IEF",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=1.0,
+        initial_margin=2_150.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=1.8,
+        asset_class="rates",
+        signal_mode="trend_only",
+        exchange="CBOT",
+        quote_format="cbot_32nd",
+    ),
+    "ZB": ContractSpec(
+        "ZB",
+        "rates",
+        1_000,
+        1.0 / 32.0,
+        "HMUZ",
+        "ust_long",
+        "prior_month_last",
+        name="CBOT 30-Year US T-Bond",
+        cnbc_root="US",
+        cftc_code="020601",
+        etf_proxy="TLT",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=1.0,
+        initial_margin=4_100.0,
+        cfd_margin_rate=0.05,
+        cfd_spread_bps_calm=2.5,
+        asset_class="rates",
+        signal_mode="trend_only",
+        exchange="CBOT",
+        quote_format="cbot_32nd",
+    ),
+    # ---- Tier-2 ICE US Softs (IFUS.IMPACT / NYBOT) ----
+    "SB": ContractSpec(
+        "SB",
+        "softs",
+        1_120,
+        0.01,
+        "HKNV",
+        "soft_sb",
+        None,
+        name="ICE Sugar No. 11",
+        cnbc_root="SB",
+        cftc_code="080732",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=1_800.0,
+        cfd_spread_bps_calm=15.0,
+        exchange="NYBOT",
+        databento_dataset="IFUS.IMPACT",
+    ),
+    "KC": ContractSpec(
+        "KC",
+        "softs",
+        375,
+        0.05,
+        "HKNUZ",
+        "soft_kc_cc_ct",
+        "prior_month_7bd",
+        name="ICE Coffee C",
+        cnbc_root="KC",
+        cftc_code="083731",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=6_200.0,
+        cfd_spread_bps_calm=16.0,
+        exchange="NYBOT",
+        databento_dataset="IFUS.IMPACT",
+    ),
+    "CC": ContractSpec(
+        "CC",
+        "softs",
+        10,
+        1.0,
+        "HKNUZ",
+        "soft_kc_cc_ct",
+        "prior_month_7bd",
+        name="ICE Cocoa",
+        cnbc_root="CC",
+        cftc_code="073732",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=9_500.0,
+        cfd_spread_bps_calm=18.0,
+        exchange="NYBOT",
+        databento_dataset="IFUS.IMPACT",
+    ),
+    "CT": ContractSpec(
+        "CT",
+        "softs",
+        500,
+        0.01,
+        "HKNVZ",
+        "soft_kc_cc_ct",
+        "prior_month_7bd",
+        name="ICE Cotton No. 2",
+        cnbc_root="CT",
+        cftc_code="033661",
+        skew_sign=1,
+        impulse_up=1.0,
+        impulse_dn=0.5,
+        seasonal_iv=True,
+        initial_margin=2_600.0,
+        cfd_spread_bps_calm=14.0,
+        exchange="NYBOT",
+        databento_dataset="IFUS.IMPACT",
     ),
 }
 
-UNIVERSE_ORDER: tuple[str, ...] = ("CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW")
+CORE_8_ROOTS: tuple[str, ...] = ("CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW")
+COMMODITY_17_ROOTS: tuple[str, ...] = (
+    "CL", "NG", "RB", "HO",
+    "GC", "SI", "HG", "PL",
+    "ZC", "ZS", "ZW", "ZM", "ZL", "KE",
+    "LE", "GF", "HE",
+)
+FINANCIAL_14_ROOTS: tuple[str, ...] = (
+    "ES", "NQ", "RTY", "YM",
+    "6E", "6J", "6B", "6A", "6C", "6S",
+    "ZT", "ZF", "ZN", "ZB",
+)
+CME_31_ROOTS: tuple[str, ...] = (*COMMODITY_17_ROOTS, *FINANCIAL_14_ROOTS)
+ICE_SOFTS_4_ROOTS: tuple[str, ...] = ("SB", "KC", "CC", "CT")
+ALL_35_ROOTS: tuple[str, ...] = (*CME_31_ROOTS, *ICE_SOFTS_4_ROOTS)
+
+UNIVERSE_GROUPS: dict[str, tuple[str, ...]] = {
+    "core8": CORE_8_ROOTS,
+    "commodities17": COMMODITY_17_ROOTS,
+    "financials14": FINANCIAL_14_ROOTS,
+    "cme31": CME_31_ROOTS,
+    "all35": ALL_35_ROOTS,
+}
+
+# Backwards-compatible default 8-root commodity universe (extended universes opt in via MSA_UNIVERSE / --universe).
+UNIVERSE_ORDER: tuple[str, ...] = CORE_8_ROOTS
 
 
 # ---- US exchange holiday & session helpers ------------------------------------------------
@@ -348,7 +1007,9 @@ def globex_session_active(spec: ContractSpec, ts_utc: datetime, hol: frozenset[d
     mins = et.hour * 60 + et.minute
     if wd == 5:  # Saturday: always closed
         return False
-    if wd == 6:  # Sunday: opens 18:00 ET (energy/metals) or 20:00 ET (grains)
+    if wd == 6:  # Sunday: opens 18:00 ET (energy/metals/equities/fx/rates) or 20:00 ET (grains); livestock/softs Mon
+        if spec.sector in ("livestock", "softs"):
+            return False
         open_min = 20 * 60 if spec.sector == "grains" else 18 * 60
         next_day = et.date() + timedelta(days=1)
         return mins >= open_min and next_day not in hol
@@ -361,7 +1022,13 @@ def globex_session_active(spec: ContractSpec, ts_utc: datetime, hol: frozenset[d
     if spec.sector == "grains":
         # CBOT grains: 20:00-08:45 ET overnight + 09:30-14:20 ET day session
         return mins >= 20 * 60 or mins <= (8 * 60 + 45) or (9 * 60 + 30 <= mins <= 14 * 60 + 20)
-    # NYMEX / COMEX Globex: 18:00-17:00 ET (daily maintenance halt 17:00-18:00 ET)
+    if spec.sector == "livestock":
+        # CME livestock electronic day session: 09:30-14:05 ET Mon-Fri
+        return 9 * 60 + 30 <= mins <= 14 * 60 + 5
+    if spec.sector == "softs":
+        # ICE US softs electronic session: 03:30-14:20 ET Mon-Fri
+        return 3 * 60 + 30 <= mins <= 14 * 60 + 20
+    # NYMEX / COMEX / CME Equities / FX / CBOT Rates Globex: 18:00-17:00 ET (daily maintenance halt 17:00-18:00 ET)
     return not (17 * 60 < mins < 18 * 60)
 
 
@@ -406,10 +1073,30 @@ def last_trade_date(spec: ContractSpec, y: int, m: int, hol: frozenset[date] = f
         return add_bdays(prev_or_same_bday(date(py, pm, 25), hol), -3, hol)
     if spec.ltd_rule == "ng":
         return add_bdays(date(y, m, 1), -3, hol)
+    if spec.ltd_rule == "rb_ho":
+        return prev_or_same_bday(_last_day(py, pm), hol)
     if spec.ltd_rule == "metal":
         return add_bdays(prev_or_same_bday(_last_day(y, m), hol), -2, hol)
     if spec.ltd_rule == "grain":
         return add_bdays(date(y, m, 15), -1, hol)
+    if spec.ltd_rule == "livestock_le":
+        return prev_or_same_bday(_last_day(y, m), hol)
+    if spec.ltd_rule == "livestock_gf":
+        return prev_or_same_bday(_last_weekday(y, m, 3), hol)  # last Thursday of contract month
+    if spec.ltd_rule == "livestock_he":
+        return add_bdays(date(y, m, 1) - timedelta(days=1), 10, hol)  # 10th business day of delivery month
+    if spec.ltd_rule == "eq_index":
+        return prev_or_same_bday(_nth_weekday(y, m, 4, 3), hol)  # 3rd Friday of quarterly month
+    if spec.ltd_rule == "imm_fx":
+        return add_bdays(_nth_weekday(y, m, 2, 3), -2, hol)  # 2 business days prior to 3rd Wednesday
+    if spec.ltd_rule == "ust_short":
+        return prev_or_same_bday(_last_day(y, m), hol)  # ZT/ZF: last business day of contract month
+    if spec.ltd_rule == "ust_long":
+        return add_bdays(prev_or_same_bday(_last_day(y, m), hol), -7, hol)  # ZN/ZB: 7th bday prior to last bday
+    if spec.ltd_rule == "soft_sb":
+        return prev_or_same_bday(_last_day(py, pm), hol)  # Sugar #11: last bday of prior month
+    if spec.ltd_rule == "soft_kc_cc_ct":
+        return add_bdays(prev_or_same_bday(_last_day(y, m), hol), -8, hol)
     raise ValueError(spec.ltd_rule)
 
 
@@ -419,6 +1106,11 @@ def first_notice_date(spec: ContractSpec, y: int, m: int, hol: frozenset[date] =
     if spec.fnd_rule == "prior_month_last":
         py, pm = _month_add(y, m, -1)
         return prev_or_same_bday(_last_day(py, pm), hol)
+    if spec.fnd_rule == "first_monday_month":
+        return prev_or_same_bday(_nth_weekday(y, m, 0, 1), hol)
+    if spec.fnd_rule == "prior_month_7bd":
+        py, pm = _month_add(y, m, -1)
+        return add_bdays(prev_or_same_bday(_last_day(py, pm), hol), -6, hol)
     raise ValueError(spec.fnd_rule)
 
 
@@ -597,6 +1289,19 @@ def round_to_tick(price: float, tick: float) -> float:
 
 
 def settlement_utc(spec: ContractSpec, trading_day: date) -> datetime:
-    """Official daily settlement UTC timestamp by sector (grains 14:15, energy 14:30, metals 13:30 ET)."""
-    hh, mm = (14, 15) if spec.sector == "grains" else (14, 30) if spec.sector == "energy" else (13, 30)
+    """Official daily settlement UTC timestamp by sector (ET)."""
+    if spec.sector == "grains":
+        hh, mm = 14, 15
+    elif spec.sector == "energy":
+        hh, mm = 14, 30
+    elif spec.sector == "livestock":
+        hh, mm = 14, 5
+    elif spec.sector == "equities":
+        hh, mm = 16, 0
+    elif spec.sector in ("fx", "rates"):
+        hh, mm = 15, 0
+    elif spec.sector == "softs":
+        hh, mm = 14, 0
+    else:
+        hh, mm = 13, 30  # metals
     return datetime(trading_day.year, trading_day.month, trading_day.day, hh, mm, tzinfo=ET).astimezone(UTC)

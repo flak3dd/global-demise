@@ -5,7 +5,7 @@ import type {
   ConflictChannelView,
   ConflictView,
 } from "../../api/types";
-import { REGIME_LABEL, SHORT_COMMODITY_NAME, UNIVERSE_ORDER } from "../../lib/domain";
+import { REGIME_LABEL, SHORT_COMMODITY_NAME, universeOrderFromMap } from "../../lib/domain";
 import { fmtEtStamp, fmtNum, fmtSigned } from "../../lib/format";
 import {
   STATUS_LABEL,
@@ -137,7 +137,7 @@ function GeoChannelMatrix({
             </tr>
           </thead>
           <tbody>
-            {UNIVERSE_ORDER.map((r) => {
+            {universeOrderFromMap(live).map((r) => {
               const s = live?.[r];
               const chRoot = channel?.roots[r];
               const p = chRoot?.pressure ?? pressure[r] ?? 0;
@@ -260,7 +260,7 @@ export function WorldView({ view }: { view: ConsoleView }) {
     (!w.activeOnly || c.affected.some((a) => active.has(a.root)));
   const isLit = (c: ConflictView) =>
     passes(c) && (!focusRoot || (c.exposure[focusRoot] ?? 0) > 0);
-  const regimeKey = UNIVERSE_ORDER.map((r) => live?.[r]?.regime.state ?? "").join(",");
+  const regimeKey = universeOrderFromMap(live).map((r) => live?.[r]?.regime.state ?? "").join(",");
   const markers = useMemo(
     () => toMarkers(conflicts, (r) => live?.[r]?.regime.state, isLit, focusRoot),
     // eslint-disable-next-line react-hooks/exhaustive-deps

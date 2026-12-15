@@ -648,7 +648,7 @@ class CommodityFeatureEngine:
 
         # ---- 3. Slow Fear Channel (§3.1-§3.3) ----
         log_iv = math.log(max(iv30_pct, 0.5))
-        if spec.seasonal_iv:
+        if spec.asset_class == "commodity" and spec.seasonal_iv:
             sn_iv = seasonal_norm(self._iv_seasonal_hist, as_of, as_of.month)
             log_iv_adj = log_iv - sn_iv[0] if sn_iv is not None else log_iv
         else:
@@ -725,8 +725,9 @@ class CommodityFeatureEngine:
             f_vel = 4.0 * (self._fast_hist[-1] - self._fast_hist[0]) if len(self._fast_hist) == 4 else 0.0
 
         # ---- 5. Curve, Carry, and Greed / Positioning Channel (§3.4) ----
-        ry_raw = roll_yield(bar.f1, bar.f3, bar.tau1, bar.tau3)
-        if math.isfinite(ry_raw) and curve_observed:
+        is_carry_trend = spec.signal_mode == "carry_trend"
+        ry_raw = roll_yield(bar.f1, bar.f3, bar.tau1, bar.tau3) if is_carry_trend else 0.0
+        if is_carry_trend and math.isfinite(ry_raw) and curve_observed:
             sn_ry = seasonal_norm(self._ry_seasonal_hist, as_of, bar.front_month)
             ry_sa = ry_raw - sn_ry[0] if sn_ry is not None else ry_raw
         else:
@@ -747,8 +748,9 @@ class CommodityFeatureEngine:
             if cot_pct_rank is not None:
                 g_pairs.append((p.w_g_cot, _clamped_probit(cot_pct_rank)))
 
-        z_ry = self._z_ry_sa.score(ry_sa) if curve_observed else 0.0
-        g_pairs.append((p.w_g_curve, z_ry))
+        z_ry = self._z_ry_sa.score(ry_sa) if (is_carry_trend and curve_observed) else 0.0
+        if is_carry_trend:
+            g_pairs.append((p.w_g_curve, z_ry))
 
         if spec.etf_proxy is not None and bar.etf_flow_20d is not None and math.isfinite(bar.etf_flow_20d):
             g_pairs.append((p.w_g_etf, self._z_etf_flow.score(bar.etf_flow_20d)))
@@ -776,18 +778,18 @@ class CommodityFeatureEngine:
                 reasons.append("iv_term_p95")
 
         spread_1_2 = bar.f1 - bar.f2
-        z_spread = self._z_f1_f2.score(spread_1_2) if curve_observed else 0.0
-        if abs(z_ry) >= 2.0 or abs(z_spread) >= 2.0:
+        z_spread = self._z_f1_f2.score(spread_1_2) if (is_carry_trend and curve_observed) else 0.0
+        if is_carry_trend and (abs(z_ry) >= 2.0 or abs(z_spread) >= 2.0):
             reasons.append("curve_2sigma")
 
-        if bar.inventory_z is not None and math.isfinite(bar.inventory_z):
+        if spec.asset_class == "commodity" and bar.inventory_z is not None and math.isfinite(bar.inventory_z):
             tight_ok = bar.inventory_z <= -1.5 and ry_sa > 0.0
             glut_ok = bar.inventory_z >= 1.5 and ry_sa < 0.0
             if tight_ok or glut_ok:
                 reasons.append("inventory_seasonal")
 
         crack_val: float | None = None
-        if spec.root == "CL" and bar.rb_price and bar.ho_price and bar.f1 > 0:
+        if spec.asset_class == "commodity" and spec.root == "CL" and bar.rb_price and bar.ho_price and bar.f1 > 0:
             crack_val = crack_321(bar.f1, bar.rb_price, bar.ho_price)
             if self._z_crack.score(crack_val) >= 2.0:
                 reasons.append("crack_321_2sigma")
@@ -798,10 +800,14 @@ class CommodityFeatureEngine:
             if math.isfinite(lease_val) and self._z_lease.score(lease_val) >= 2.0:
                 reasons.append("lease_rate_2sigma")
 
-        if spec.root in ("CL", "HG", "SI") and bar.vix is not None and bar.vix >= p.stress_vix:
+        if (
+            (spec.root in ("CL", "HG", "SI") or spec.asset_class == "equities")
+            and bar.vix is not None
+            and bar.vix >= p.stress_vix
+        ):
             reasons.append("macro_vix_28")
 
-        if spec.root in ("GC", "SI"):
+        if spec.root in ("GC", "SI") or spec.asset_class in ("fx", "rates"):
             if bar.dxy_change_20d is not None and math.isfinite(bar.dxy_change_20d):
                 q95_dxy = self._macro_dxy_5y.quantile(0.95)
                 if q95_dxy is not None and abs(bar.dxy_change_20d) >= q95_dxy:
@@ -813,10 +819,14 @@ class CommodityFeatureEngine:
 
         structural_stress = len(reasons) > 0
 
-        # ---- 7. Direction Book Score D_c (H5 Carry + H6 Trend, §5.1) ----
-        ry_std_3y = max(self._ry_sa_3y.std(), 0.03)
-        z_carry = ry_sa / ry_std_3y if (curve_observed and len(self._ry_sa_3y) >= 15) else 0.0
-        carry_comp = math.tanh(z_carry / 2.0)
+        # ---- 7. Direction Book Score D_c (H5 Carry + H6 Trend, or Trend-Only for financials, §5.1) ----
+        if is_carry_trend:
+            ry_std_3y = max(self._ry_sa_3y.std(), 0.03)
+            z_carry = ry_sa / ry_std_3y if (curve_observed and len(self._ry_sa_3y) >= 15) else 0.0
+            carry_comp = math.tanh(z_carry / 2.0)
+        else:
+            z_carry = 0.0
+            carry_comp = 0.0
 
         trend_terms: list[float] = []
         for lb in (21, 63, 252):
@@ -825,7 +835,13 @@ class CommodityFeatureEngine:
                 denom = max(vol_fc_ann * math.sqrt(lb / 252.0), 1e-4)
                 trend_terms.append(math.tanh(r_lb / denom))
         trend_comp = sum(trend_terms) / len(trend_terms) if trend_terms else 0.0
-        direction = 0.0 if non_pos else max(-1.0, min(1.0, 0.5 * carry_comp + 0.5 * trend_comp))
+        if non_pos:
+            direction = 0.0
+        elif is_carry_trend:
+            direction = max(-1.0, min(1.0, 0.5 * carry_comp + 0.5 * trend_comp))
+        else:
+            # trend_only financials (equities/FX/rates): 100% weight on trend, never diluted to 0.5
+            direction = max(-1.0, min(1.0, trend_comp))
 
         # Pre-registered C1 medium-speed trend: equal-weight (42, 63, 126) sessions; missing legs = 0 (never reweighted)
         c1_sum = 0.0

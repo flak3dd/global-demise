@@ -15,7 +15,9 @@ RegimeName = Literal["calm", "anxiety", "panic", "euphoria"]
 PanicKindName = Literal["supply_shock", "demand_collapse", "macro_liquidation", "unclassified"]
 BreakerName = Literal["normal", "risk_halved", "halted", "probation", "locked"]
 EventLevel = Literal["info", "warn", "error", "trade"]
-SectorName = Literal["energy", "metals", "grains"]
+SectorName = Literal[
+    "energy", "metals", "grains", "livestock", "softs", "equities", "fx", "rates"
+]
 
 
 class EngineView(BaseModel):
@@ -24,6 +26,7 @@ class EngineView(BaseModel):
     spec_version: str = "3.2"
     selected_root: str
     active_roots: list[str]
+    universe_order: list[str] = Field(default_factory=list)
     prefer_micro: bool
     bar_interval_s: float
     bars_processed: int
@@ -107,6 +110,8 @@ class CommoditySnapshot(BaseModel):
     root: str
     name: str
     sector: SectorName
+    asset_class: str = "commodity"
+    signal_mode: str = "carry_trend"
     exec_symbol: str
     active_trading: bool
     session_open: bool

@@ -5,12 +5,60 @@ import type {
   EventLevel,
   PanicKindName,
   RegimeName,
+  SectorName,
+  StateSnapshot,
 } from "../api/types";
 
-/** Canonical CME/CBOT 8-commodity universe order (Spec v3.2 §2.1). */
+/** Fallback CME/CBOT 8-commodity universe order (Spec v3.2 §2.1) when snapshot has not loaded yet. */
 export const UNIVERSE_ORDER: readonly string[] = ["CL", "GC", "NG", "SI", "HG", "ZC", "ZS", "ZW"];
 
+/** Dynamic ordered universe from a live engine snapshot (supports core8, commodities17, financials14, cme31, all35). */
+export function universeOrder(snap: StateSnapshot | null | undefined): readonly string[] {
+  if (!snap) return UNIVERSE_ORDER;
+  if (snap.engine.universe_order && snap.engine.universe_order.length > 0) {
+    return snap.engine.universe_order;
+  }
+  const keys = Object.keys(snap.commodities);
+  return keys.length > 0 ? keys : UNIVERSE_ORDER;
+}
+
+/** Dynamic ordered root keys when only a commodities map is available. */
+export function universeOrderFromMap(
+  commodities: Record<string, CommoditySnapshot> | undefined,
+  explicit?: readonly string[],
+): readonly string[] {
+  if (explicit && explicit.length > 0) return explicit;
+  if (commodities) {
+    const keys = Object.keys(commodities);
+    if (keys.length > 0) return keys;
+  }
+  return UNIVERSE_ORDER;
+}
+
+export const SECTOR_ORDER: readonly SectorName[] = [
+  "energy",
+  "metals",
+  "grains",
+  "livestock",
+  "softs",
+  "equities",
+  "fx",
+  "rates",
+];
+
+export const SECTOR_LABEL: Record<SectorName, string> = {
+  energy: "Energy",
+  metals: "Metals",
+  grains: "Grains",
+  livestock: "Livestock",
+  softs: "Softs",
+  equities: "Equities",
+  fx: "FX",
+  rates: "Rates",
+};
+
 export const SHORT_COMMODITY_NAME: Record<string, string> = {
+  // Core 8 commodities
   CL: "WTI Crude",
   GC: "Gold",
   NG: "Nat Gas",
@@ -19,6 +67,38 @@ export const SHORT_COMMODITY_NAME: Record<string, string> = {
   ZC: "Corn",
   ZS: "Soybeans",
   ZW: "Wheat",
+  // Expanded physical commodities
+  RB: "RBOB Gas",
+  HO: "ULSD Diesel",
+  PL: "Platinum",
+  ZM: "Soy Meal",
+  ZL: "Soy Oil",
+  KE: "KC Wheat",
+  LE: "Live Cattle",
+  GF: "Feeder Cattle",
+  HE: "Lean Hogs",
+  // Tier-2 ICE Softs
+  SB: "Sugar #11",
+  KC: "Coffee",
+  CC: "Cocoa",
+  CT: "Cotton #2",
+  // Equities
+  ES: "S&P 500",
+  NQ: "Nasdaq 100",
+  RTY: "Russell 2000",
+  YM: "Dow 30",
+  // G10 FX
+  "6E": "Euro FX",
+  "6J": "Jap. Yen",
+  "6B": "Brit. Pound",
+  "6A": "Aussie $",
+  "6C": "Can. Dollar",
+  "6S": "Swiss Franc",
+  // US Treasury Rates
+  ZT: "2Y T-Note",
+  ZF: "5Y T-Note",
+  ZN: "10Y T-Note",
+  ZB: "30Y T-Bond",
 };
 
 export const REGIMES: readonly RegimeName[] = ["calm", "anxiety", "panic", "euphoria"];
@@ -115,9 +195,16 @@ export const SPEED_PRESETS: readonly { label: string; intervalS: number; tip: st
 /** Decimal places appropriate for a contract's minimum tick increment. */
 export function priceDigitsForTick(tick: number | undefined): number {
   if (!tick || !Number.isFinite(tick) || tick <= 0) return 2;
-  if (tick < 0.001) return 4; // HG: 0.0005
+  if (tick < 0.000001) return 7; // 6J: 0.0000005
+  if (tick < 0.00001) return 6;
+  if (tick < 0.0001) return 5; // 6E/6A/6C/6S: 0.00005
+  if (tick < 0.001) return 4; // HG: 0.0005, RB/HO: 0.0001, 6B: 0.0001
+  // US Treasury fractional ticks (1/128 = 0.0078125, 1/64 = 0.015625, 1/32 = 0.03125)
+  if (tick < 0.05 && Math.abs(tick * 128 - Math.round(tick * 128)) < 1e-6 && tick * 100 !== Math.round(tick * 100)) {
+    return 4;
+  }
   if (tick < 0.01) return 3; // NG: 0.001, SI: 0.005
-  return 2; // CL: 0.01, GC: 0.10, ZC/ZS/ZW: 0.25
+  return 2; // CL: 0.01, GC: 0.10, ZC/ZS/ZW/ES/NQ: 0.25
 }
 
 /** Authoritative IV30 source tag per Spec v3.2 §3.2. */
@@ -125,6 +212,7 @@ export function ivSourceLabel(root: string, standin: boolean): { text: string; s
   if (standin) return { text: "RV STAND-IN", standin: true };
   if (root === "CL") return { text: "CBOE OVX", standin: false };
   if (root === "GC") return { text: "CBOE GVZ", standin: false };
+  if (root === "ES") return { text: "CBOE VIX", standin: false };
   if (root === "SI") return { text: "SLV OPT IV", standin: false };
   if (root === "NG") return { text: "UNG OPT IV", standin: false };
   return { text: "IMPLIED VOL", standin: false };

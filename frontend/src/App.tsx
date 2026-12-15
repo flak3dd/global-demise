@@ -32,7 +32,7 @@ import {
   REGIME_COLOR,
   REGIME_LABEL,
   SHORT_COMMODITY_NAME,
-  UNIVERSE_ORDER,
+  universeOrder,
 } from "./lib/domain";
 import {
   fmtDuration,
@@ -160,14 +160,16 @@ function useShortcuts() {
       }
 
       if (e.key === "[" || e.key === "]") {
-        const cur = consoleStore.getView().selectedRoot;
-        const idx = UNIVERSE_ORDER.indexOf(cur);
+        const view = consoleStore.getView();
+        const order = universeOrder(view.snapshot);
+        const cur = view.selectedRoot;
+        const idx = order.indexOf(cur);
         const base = idx >= 0 ? idx : 0;
         const next =
           e.key === "]"
-            ? (base + 1) % UNIVERSE_ORDER.length
-            : (base - 1 + UNIVERSE_ORDER.length) % UNIVERSE_ORDER.length;
-        const targetRoot = UNIVERSE_ORDER[next];
+            ? (base + 1) % order.length
+            : (base - 1 + order.length) % order.length;
+        const targetRoot = order[next];
         if (targetRoot) void consoleStore.selectRoot(targetRoot);
         e.preventDefault();
         return;
@@ -197,7 +199,7 @@ const PAGE_SECTIONS: Record<WorkspaceTab, readonly string[]> = {
 function activeComms(view: ConsoleView): CommoditySnapshot[] {
   const snap = view.snapshot;
   if (!snap) return [];
-  return UNIVERSE_ORDER.map((r) => snap.commodities[r]).filter(
+  return universeOrder(snap).map((r) => snap.commodities[r]).filter(
     (c): c is CommoditySnapshot => Boolean(c?.active_trading),
   );
 }

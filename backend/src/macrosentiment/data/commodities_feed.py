@@ -230,10 +230,12 @@ class LiveCommodityFeed:
         barchart_api_key: str | None = None,
         barchart_base_url: str = DEFAULT_BARCHART_BASE_URL,
         barchart_options_enabled: bool = True,
+        roots: tuple[str, ...] = UNIVERSE_ORDER,
     ) -> None:
         self.tbill_rate = tbill_rate
         self.eia_api_key = eia_api_key or ""
         self.news_tracker = news_tracker or NarrativeClusterTracker()
+        self.roots: tuple[str, ...] = tuple(dict.fromkeys(r for r in roots if r in SPECS)) or UNIVERSE_ORDER
         self.hol = holidays_for_range(2024, 2028)
         # Optional Barchart OnDemand primary provider; every call falls back to the CNBC / Cboe stack.
         self.barchart: BarchartClient | None = (
@@ -324,12 +326,13 @@ class LiveCommodityFeed:
         etf = SPECS[root].etf_proxy
         return self.option_surfaces.get(etf) if etf else None
 
-    def _refresh_barchart_surfaces(self, now: datetime, roots: tuple[str, ...] = UNIVERSE_ORDER) -> None:
+    def _refresh_barchart_surfaces(self, now: datetime, roots: tuple[str, ...] | None = None) -> None:
         if self.barchart is None or not self.barchart_options_enabled:
             return
         client = self.barchart
+        target_roots = roots if roots is not None else self.roots
         with ThreadPoolExecutor(max_workers=4) as pool:
-            futs = {r: pool.submit(client.fetch_futures_option_surface, r, now) for r in roots}
+            futs = {r: pool.submit(client.fetch_futures_option_surface, r, now) for r in target_roots}
             for r, fut in futs.items():
                 try:
                     snap = fut.result()
@@ -412,9 +415,9 @@ class LiveCommodityFeed:
         start_5m = now - timedelta(days=5)
         start_1m = now - timedelta(hours=72)
 
-        # Determine active curve contracts F1, F2, F3 for each of the 8 roots
+        # Determine active curve contracts F1, F2, F3 for each root in self.roots
         curve_specs: dict[str, list[tuple[int, int]]] = {
-            root: cycle_contracts(SPECS[root], today_et, count=3, hol=self.hol) for root in UNIVERSE_ORDER
+            root: cycle_contracts(SPECS[root], today_et, count=3, hol=self.hol) for root in self.roots
         }
 
         daily_maps: dict[str, dict[date, tuple[float, float, float, float, float]]] = {}
@@ -446,7 +449,7 @@ class LiveCommodityFeed:
             fut_curve_1d: dict[tuple[str, int], object] = {}
             fut_root_5m: dict[str, object] = {}
             fut_root_1m: dict[str, object] = {}
-            for root in UNIVERSE_ORDER:
+            for root in self.roots:
                 spec = SPECS[root]
                 fut_cont_1d[root] = pool.submit(
                     self._fetch_daily_map, barchart_continuous_symbol(root), spec.provider_symbol, start_1d, now
@@ -579,7 +582,7 @@ class LiveCommodityFeed:
 
         bars_by_root: dict[str, list[CommodityBar]] = {}
         ticks_by_root: dict[str, list[RawPriceTick]] = {}
-        for root in UNIVERSE_ORDER:
+        for root in self.roots:
             spec = SPECS[root]
             cont_map = daily_maps.get(f"{root}_cont", {})
             m0 = daily_maps.get(f"{root}_0", {})
@@ -918,7 +921,7 @@ class LiveCommodityFeed:
         if self.barchart is None:
             return None
         sym_to_root: dict[str, tuple[str, str]] = {}
-        for root in UNIVERSE_ORDER:
+        for root in self.roots:
             spec = SPECS[root]
             c1 = cycle_contracts(spec, today_et, count=1, hol=self.hol)[0]
             code = barchart_contract_code(spec, *c1)
@@ -958,7 +961,7 @@ class LiveCommodityFeed:
         if bc_ticks is not None:
             return bc_ticks
         sym_to_root: dict[str, tuple[str, str]] = {}
-        for root in UNIVERSE_ORDER:
+        for root in self.roots:
             spec = SPECS[root]
             c1 = cycle_contracts(spec, today_et, count=1, hol=self.hol)[0]
             psym = provider_contract_code(spec, *c1)
@@ -1050,7 +1053,7 @@ class LiveCommodityFeed:
         new_bars: dict[str, list[CommodityBar]] = {}
         with ThreadPoolExecutor(max_workers=8) as pool:
             futs: dict[str, tuple[list[tuple[int, int]], object, object, object]] = {}
-            for root in UNIVERSE_ORDER:
+            for root in self.roots:
                 spec = SPECS[root]
                 c_list = cycle_contracts(spec, today_et, count=3, hol=self.hol)
                 futs[root] = (
@@ -1211,9 +1214,10 @@ class LiveCommodityFeed:
         return new_bars, new_news, news_impulses
 
 
-# ---- 2. Deterministic Synthetic 8-Commodity Generator (for fast offline tests & replay) ----
+# ---- 2. Deterministic Synthetic Multi-Asset Generator (for fast offline tests & replay) ----
 
 _BASE_PRICES: dict[str, float] = {
+    # Core 8 commodities
     "CL": 78.0,
     "GC": 2850.0,
     "NG": 3.25,
@@ -1222,41 +1226,135 @@ _BASE_PRICES: dict[str, float] = {
     "ZC": 435.0,
     "ZS": 1020.0,
     "ZW": 565.0,
+    # Expanded physical commodities (energy products, platinum, grain complex, livestock)
+    "RB": 2.35,
+    "HO": 2.55,
+    "PL": 1010.0,
+    "ZM": 315.0,
+    "ZL": 44.0,
+    "KE": 575.0,
+    "LE": 192.0,
+    "GF": 258.0,
+    "HE": 84.0,
+    # Tier-2 ICE Softs
+    "SB": 21.5,
+    "KC": 265.0,
+    "CC": 7800.0,
+    "CT": 72.0,
+    # Financial futures (equities, G10 FX, US Treasuries)
+    "ES": 5950.0,
+    "NQ": 21200.0,
+    "RTY": 2280.0,
+    "YM": 43800.0,
+    "6E": 1.085,
+    "6J": 0.00665,
+    "6B": 1.275,
+    "6A": 0.665,
+    "6C": 0.725,
+    "6S": 1.135,
+    "ZT": 103.25,
+    "ZF": 107.50,
+    "ZN": 110.50,
+    "ZB": 118.25,
+}
+
+_BASE_CARRY: dict[str, float] = {
+    "CL": 0.08,
+    "GC": -0.035,
+    "NG": -0.10,
+    "SI": -0.03,
+    "HG": 0.02,
+    "ZC": -0.05,
+    "ZS": 0.04,
+    "ZW": -0.06,
+    "RB": 0.05,
+    "HO": 0.04,
+    "PL": -0.025,
+    "ZM": 0.03,
+    "ZL": -0.02,
+    "KE": -0.05,
+    "LE": 0.03,
+    "GF": 0.02,
+    "HE": -0.04,
+    "SB": 0.04,
+    "KC": -0.03,
+    "CC": 0.06,
+    "CT": -0.02,
+    "ES": -0.03,
+    "NQ": -0.035,
+    "RTY": -0.03,
+    "YM": -0.03,
+    "6E": 0.015,
+    "6J": 0.04,
+    "6B": 0.005,
+    "6A": 0.005,
+    "6C": 0.01,
+    "6S": 0.03,
+    "ZT": 0.0,
+    "ZF": 0.0,
+    "ZN": 0.0,
+    "ZB": 0.0,
+}
+
+_BASE_IV: dict[str, float] = {
+    "CL": 34.0,
+    "GC": 18.5,
+    "NG": 58.0,
+    "SI": 29.0,
+    "HG": 22.0,
+    "ZC": 21.0,
+    "ZS": 19.0,
+    "ZW": 27.0,
+    "RB": 33.0,
+    "HO": 31.0,
+    "PL": 24.0,
+    "ZM": 24.0,
+    "ZL": 26.0,
+    "KE": 28.0,
+    "LE": 16.0,
+    "GF": 18.0,
+    "HE": 29.0,
+    "SB": 28.0,
+    "KC": 34.0,
+    "CC": 42.0,
+    "CT": 25.0,
+    "ES": 16.0,
+    "NQ": 21.0,
+    "RTY": 22.0,
+    "YM": 15.0,
+    "6E": 7.5,
+    "6J": 10.5,
+    "6B": 8.5,
+    "6A": 10.0,
+    "6C": 7.0,
+    "6S": 8.0,
+    "ZT": 3.5,
+    "ZF": 5.5,
+    "ZN": 7.5,
+    "ZB": 12.0,
 }
 
 
 class SyntheticCommodityFeed:
-    """Deterministic multi-commodity curve, COT, skew, and news simulator for offline tests."""
+    """Deterministic multi-asset curve, COT, skew, and news simulator for offline tests."""
 
-    def __init__(self, seed: int = 42, tbill_rate: float = 0.0425) -> None:
+    def __init__(
+        self,
+        seed: int = 42,
+        tbill_rate: float = 0.0425,
+        roots: tuple[str, ...] = UNIVERSE_ORDER,
+    ) -> None:
         self.rng = random.Random(seed)
         # Separate RNG for intra-bar visual sub-ticks so ``self.rng`` stays 100% bit-identical in tests.
         self._tick_rng = random.Random(seed ^ 0x5A5A5A)
         self.tbill_rate = tbill_rate
+        self.roots: tuple[str, ...] = tuple(dict.fromkeys(r for r in roots if r in SPECS)) or UNIVERSE_ORDER
         self.hol = holidays_for_range(2024, 2028)
-        self.prices = dict(_BASE_PRICES)
-        self.panama_offsets = {r: 0.0 for r in UNIVERSE_ORDER}
-        self.carry_state = {
-            "CL": 0.08,
-            "GC": -0.035,
-            "NG": -0.10,
-            "SI": -0.03,
-            "HG": 0.02,
-            "ZC": -0.05,
-            "ZS": 0.04,
-            "ZW": -0.06,
-        }
-        self.iv_state = {
-            "CL": 34.0,
-            "GC": 18.5,
-            "NG": 58.0,
-            "SI": 29.0,
-            "HG": 22.0,
-            "ZC": 21.0,
-            "ZS": 19.0,
-            "ZW": 27.0,
-        }
-        self.cot_state = {r: 0.12 for r in UNIVERSE_ORDER}
+        self.prices = {r: _BASE_PRICES.get(r, 100.0) for r in self.roots}
+        self.panama_offsets = {r: 0.0 for r in self.roots}
+        self.carry_state = {r: _BASE_CARRY.get(r, 0.0) for r in self.roots}
+        self.iv_state = {r: _BASE_IV.get(r, 20.0) for r in self.roots}
+        self.cot_state = {r: 0.12 for r in self.roots}
         self.ts = datetime(2026, 6, 1, 13, 30, tzinfo=UTC)
         self.bar_idx = 0
         self._prev_held: dict[str, str] = {}
@@ -1298,7 +1396,7 @@ class SyntheticCommodityFeed:
                 panama_prices=dict(self.prices),
             )
 
-        for root in UNIVERSE_ORDER:
+        for root in self.roots:
             spec = SPECS[root]
             c1, c2, c3 = cycle_contracts(spec, d, count=3, hol=self.hol)
             c1_code = contract_code(spec, *c1)
@@ -1314,11 +1412,13 @@ class SyntheticCommodityFeed:
 
             # Mean-reverting symmetric carry + vol + drift-free price step (zero artificial upward bias)
             self.carry_state[root] += 0.02 * (0.0 - self.carry_state[root]) + self.rng.gauss(0.0, 0.008)
+            iv_anchor = 25.0 if spec.asset_class == "commodity" else _BASE_IV.get(root, 12.0)
+            iv_floor = 10.0 if spec.asset_class == "commodity" else 2.5
             self.iv_state[root] = max(
-                10.0,
+                iv_floor,
                 min(
                     95.0,
-                    self.iv_state[root] + 0.04 * (25.0 - self.iv_state[root]) + self.rng.gauss(0.0, 0.6),
+                    self.iv_state[root] + 0.04 * (iv_anchor - self.iv_state[root]) + self.rng.gauss(0.0, 0.6),
                 ),
             )
             if session_close and d.weekday() == 4:
@@ -1377,7 +1477,9 @@ class SyntheticCommodityFeed:
                 rb_price=round(close_px / 42.0 * 1.28, 4) if root == "CL" else None,
                 ho_price=round(close_px / 42.0 * 1.32, 4) if root == "CL" else None,
                 r_usd=self.tbill_rate,
-                vix=round(18.0 + 0.25 * (self.iv_state["CL"] - 30.0), 2),
+                vix=round(
+                    18.0 + 0.25 * (self.iv_state.get("CL", self.iv_state.get("ES", 30.0)) - 30.0), 2
+                ),
                 dxy_change_20d=0.008,
                 news_impulse=news_imp.get(root, 0.0),
                 bar_of_day=self.bar_idx % 78,
@@ -1388,7 +1490,7 @@ class SyntheticCommodityFeed:
         return out
 
     def warmup_universe(self, warmup_days: int = 90) -> UniverseWarmupBundle:
-        bars_by_root: dict[str, list[CommodityBar]] = {r: [] for r in UNIVERSE_ORDER}
+        bars_by_root: dict[str, list[CommodityBar]] = {r: [] for r in self.roots}
         # Daily settlement warm-up
         for _ in range(max(45, warmup_days)):
             nxt = add_bdays(self.ts.date(), 1, self.hol)
@@ -1397,7 +1499,7 @@ class SyntheticCommodityFeed:
             for r, b in step.items():
                 bars_by_root[r].append(b)
         # Recent 60 x 5m bars so intraday charts & 1h aggregators are warm
-        ticks_by_root: dict[str, list[RawPriceTick]] = {r: [] for r in UNIVERSE_ORDER}
+        ticks_by_root: dict[str, list[RawPriceTick]] = {r: [] for r in self.roots}
         for i in range(60):
             step = self._step_one_bar(session_close=(i == 59), dt=timedelta(minutes=5))
             for r, b in step.items():
@@ -1407,7 +1509,7 @@ class SyntheticCommodityFeed:
             bars_by_root=bars_by_root,
             pit_records=[],
             news_items=list(self.news_tracker.items),
-            provider_health={"synthetic_generator": "ok (deterministic 8-market curve)"},
+            provider_health={"synthetic_generator": f"ok (deterministic {len(self.roots)}-market curve)"},
             ticks_by_root=ticks_by_root,
         )
 

@@ -40,7 +40,7 @@ import {
   REGIME_LABEL,
   REGIME_PLAIN,
   SHORT_COMMODITY_NAME,
-  UNIVERSE_ORDER,
+  universeOrder,
   hexA,
   humanizeExitReason,
   priceDigitsForTick,
@@ -1728,7 +1728,7 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
       fillCountByRoot.set(f.root, (fillCountByRoot.get(f.root) ?? 0) + 1);
     }
 
-    return UNIVERSE_ORDER.map((r, idx) => {
+    return universeOrder(snap).map((r, idx) => {
       const c = commodities?.[r];
       const posAgg = posAggByRoot.get(r);
       const hasPos = Boolean(posAgg && posAgg.netQty !== 0);
@@ -1736,7 +1736,7 @@ export function EquityHistoryChart({ view }: { view: ConsoleView }) {
       const rank = hasPos ? 0 : fillCount > 0 ? 1 : c?.active_trading ? 2 : 3;
       return { root: r, idx, comm: c, posAgg: hasPos ? posAgg : undefined, fillCount, rank };
     }).sort((a, b) => a.rank - b.rank || b.fillCount - a.fillCount || a.idx - b.idx);
-  }, [portfolio?.positions, view.fills, commodities]);
+  }, [portfolio?.positions, view.fills, commodities, snap]);
 
   const offline = view.conn !== "open";
   const empty =

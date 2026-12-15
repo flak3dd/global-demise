@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Any
 
 from macrosentiment.config import STRATEGY_PROFILES
+from macrosentiment.core.commodity import SPECS
 from macrosentiment.core.features import CommodityBar, CommodityFeatures, WilderAtr
 from macrosentiment.core.regime import Regime, RegimeParams
 
@@ -535,6 +536,9 @@ class H3CommodityPlaybook(Hypothesis):
     """§5 & §6.3 H3: Tier-1 commodity narrative cluster + post_shock_hold -> continuation."""
 
     def evaluate(self, ctx: SignalContext) -> Candidate | None:
+        spec = SPECS.get(ctx.root)
+        if spec is not None and spec.asset_class != "commodity":
+            return None  # H3 commodity playbook applies strictly to commodity roots
         if ctx.atr_1h is None or ctx.in_roll_window or ctx.event_blackout or ctx.features.non_positive_price:
             return None
         for cl in ctx.active_clusters:
@@ -542,9 +546,11 @@ class H3CommodityPlaybook(Hypothesis):
                 continue
             if cl.channel not in H3_ALLOWED_CHANNELS:
                 continue  # GEOPOLITICAL, CREDIT_LIQUIDITY_STRESS, IDIOSYNCRATIC, ... never trade H3
-            if cl.channel == "POLICY_OPEC" and ctx.root != "CL":
+            if cl.channel == "POLICY_OPEC" and ctx.root not in ("CL", "RB", "HO"):
                 continue
-            if cl.channel == "WEATHER_CROP" and ctx.root not in ("NG", "ZC", "ZS", "ZW"):
+            if cl.channel == "WEATHER_CROP" and ctx.root not in (
+                "NG", "ZC", "ZS", "ZW", "ZM", "ZL", "KE", "KC", "SB", "CC", "CT",
+            ):
                 continue
             if cl.channel in ("INFLATION_HAWKISH", "DEFLATION_DOVISH") and ctx.root not in ("GC", "SI"):
                 continue

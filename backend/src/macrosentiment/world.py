@@ -32,7 +32,7 @@ from macrosentiment.api.schemas import (
     WorldSummaryView,
     WorldTopView,
 )
-from macrosentiment.core.commodity import SPECS
+from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER
 from macrosentiment.core.conflict_channel import (
     CONFLICT_CHANNEL_VERSION,
     DEFAULT_WEIGHT,
@@ -70,7 +70,9 @@ class WorldIntel:
         feed: str,
         conflict_trading: bool = False,
         conflict_weight: float = DEFAULT_WEIGHT,
+        roots: tuple[str, ...] = UNIVERSE_ORDER,
     ) -> None:
+        self.roots: tuple[str, ...] = tuple(dict.fromkeys(r for r in roots if r in SPECS)) or UNIVERSE_ORDER
         self.tracker = ConflictTracker(db_path)
         self.forecasts = ForecastLog(db_path, feed=feed, session=uuid.uuid4().hex[:12])
         self.channel = ConflictChannel(enabled=conflict_trading, weight=conflict_weight)
@@ -114,7 +116,7 @@ class WorldIntel:
     def channel_view(self, at: datetime | None) -> ConflictChannelView:
         ts = at or datetime.now(UTC)
         roots = {}
-        for r in SPECS:
+        for r in self.roots:
             c = self.channel.contribution(r, ts)
             roots[r] = ConflictChannelRootView(
                 pressure=c.pressure,
@@ -266,7 +268,7 @@ class WorldIntel:
         # Live headlines per market: wire items tagged with the root, or naming an actor of a conflict exposed to it.
         exposed = {c.slug: self._exp[c.slug][0] for c in conflicts}
         headlines: dict[str, list[NewsItemView]] = {}
-        for r in SPECS:
+        for r in self.roots:
             out: list[NewsItemView] = []
             for n in recent:
                 linked = links.get(n.item_id, [])

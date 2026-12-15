@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from macrosentiment.core.commodity import add_bdays
+from macrosentiment.core.commodity import SPECS, add_bdays
 
 ET = ZoneInfo("America/New_York")
 INGEST_LATENCY = timedelta(minutes=5)  # p95 ingest latency stand-in (spec v3.2 Appendix B)
@@ -207,6 +207,23 @@ def _is_nfp_date(d: date, hol: frozenset[date]) -> bool:
     return d == _nfp_release_date(d.year, d.month, hol)
 
 
+def _is_us_cpi_date(d: date, hol: frozenset[date]) -> bool:
+    """Deterministic BLS US CPI release rule fallback (~8th business day of the month, 10th-14th, 08:30 ET)."""
+    first = date(d.year, d.month, 1)
+    bd = first if (first.weekday() < 5 and first not in hol) else add_bdays(first, 1, hol)
+    target = add_bdays(bd, 7, hol)
+    return d == target
+
+
+def _is_cattle_on_feed_date(d: date, hol: frozenset[date]) -> bool:
+    """USDA Cattle on Feed: typically the 3rd Friday of each month at 15:00 ET."""
+    first = date(d.year, d.month, 1)
+    third_fri = first + timedelta(days=(4 - first.weekday()) % 7 + 14)
+    if third_fri in hol:
+        third_fri = add_bdays(third_fri, -1, hol)
+    return d == third_fri
+
+
 def _tier_a_candidates_for_date(
     root: str,
     d: date,
@@ -224,16 +241,18 @@ def _tier_a_candidates_for_date(
     if (d in hol and not _is_good_friday(d)) or (weekend and not allow_weekend):
         return []
 
+    spec = SPECS.get(root)
+    is_financial = spec is not None and spec.asset_class in ("equities", "fx", "rates")
     candidates: list[tuple[datetime, str, str]] = []
     if weekend:
-        if root == "CL" and (d in OPEC_MINISTERIAL_DATES or d in extra_opec_dates):
+        if root in ("CL", "RB", "HO") and (d in OPEC_MINISTERIAL_DATES or d in extra_opec_dates):
             candidates.append((_et(d, 9, 0), "OPEC+ Ministerial", "A"))
-        if root in ("GC", "SI", "HG", "CL") and d in FOMC_ANNOUNCEMENT_DATES:
+        if (root in ("GC", "SI", "HG", "CL", "PL") or is_financial) and d in FOMC_ANNOUNCEMENT_DATES:
             candidates.append((_et(d, 14, 0), "FOMC Rate Decision", "A"))
         return candidates
 
-    # 1. EIA Weekly Petroleum Status (Wed 10:30 ET, holiday-shifted) -> CL Tier A
-    if root == "CL":
+    # 1. EIA Weekly Petroleum Status (Wed 10:30 ET, holiday-shifted) -> CL, RB, HO Tier A
+    if root in ("CL", "RB", "HO"):
         prev_fri = d - timedelta(days=(d.weekday() - 4) % 7 or 7)
         rel_utc, _ = eia_wpsr_available_ts(prev_fri, hol)
         candidates.append((rel_utc - INGEST_LATENCY, "EIA Weekly Petroleum", "A"))
@@ -244,29 +263,37 @@ def _tier_a_candidates_for_date(
         rel_utc, _ = eia_storage_available_ts(prev_fri, hol)
         candidates.append((rel_utc - INGEST_LATENCY, "EIA NatGas Storage", "A"))
 
-    # 3. USDA WASDE (12:00 ET, monthly) -> ZC, ZS, ZW Tier A (prevents grain limit-lock gap traps)
-    if root in ("ZC", "ZS", "ZW") and _is_wasde_date(d, hol):
+    # 3. USDA WASDE (12:00 ET, monthly) -> grains & oilseeds Tier A (prevents limit-lock gap traps)
+    if root in ("ZC", "ZS", "ZW", "ZM", "ZL", "KE") and _is_wasde_date(d, hol):
         candidates.append((_et(d, 12, 0), "USDA WASDE", "A"))
 
-    # 4. OPEC+ Ministerial / JMMC (09:00 ET) -> CL Tier A
-    if root == "CL" and (d in OPEC_MINISTERIAL_DATES or d in extra_opec_dates):
+    # 4. OPEC+ Ministerial / JMMC (09:00 ET) -> CL, RB, HO Tier A
+    if root in ("CL", "RB", "HO") and (d in OPEC_MINISTERIAL_DATES or d in extra_opec_dates):
         candidates.append((_et(d, 9, 0), "OPEC+ Ministerial", "A"))
 
-    # 5. FOMC Rate Decision (14:00 ET, 8x/yr) -> GC, SI, HG, CL Tier A
-    if root in ("GC", "SI", "HG", "CL") and d in FOMC_ANNOUNCEMENT_DATES:
+    # 5. FOMC Rate Decision (14:00 ET, 8x/yr) -> metals, crude, equities, FX, rates Tier A
+    if (root in ("GC", "SI", "HG", "CL", "PL") or is_financial) and d in FOMC_ANNOUNCEMENT_DATES:
         candidates.append((_et(d, 14, 0), "FOMC Rate Decision", "A"))
 
-    # 6. US Nonfarm Payrolls (1st Friday 08:30 ET) -> GC, SI Tier A; others Tier B
+    # 6. US Nonfarm Payrolls (1st Friday 08:30 ET) -> GC, SI, equities, FX, rates Tier A; others Tier B
     if _is_nfp_date(d, hol):
-        tier = "A" if root in ("GC", "SI") else "B"
+        tier = "A" if (root in ("GC", "SI") or is_financial) else "B"
         candidates.append((_et(d, 8, 30), "US Nonfarm Payrolls", tier))
 
-    # 7. USDA Export Sales (Thu 08:30 ET) & Crop Progress (Mon 16:00 ET Apr-Nov) -> grains Tier B
-    if root in ("ZC", "ZS", "ZW"):
+    # 7. US CPI (monthly 08:30 ET) -> equities, FX, rates Tier A
+    if is_financial and _is_us_cpi_date(d, hol):
+        candidates.append((_et(d, 8, 30), "US CPI Release", "A"))
+
+    # 8. USDA Export Sales (Thu 08:30 ET) & Crop Progress (Mon 16:00 ET Apr-Nov) -> grains Tier B
+    if root in ("ZC", "ZS", "ZW", "ZM", "ZL", "KE"):
         if d.weekday() == 3:
             candidates.append((_et(d, 8, 30), "USDA Export Sales", "B"))
         if d.weekday() == 0 and 4 <= d.month <= 11:
             candidates.append((_et(d, 16, 0), "USDA Crop Progress", "B"))
+
+    # 9. USDA Livestock reports (Cattle on Feed 3rd Fri 15:00 ET) -> livestock Tier B
+    if root in ("LE", "GF", "HE") and _is_cattle_on_feed_date(d, hol):
+        candidates.append((_et(d, 15, 0), "USDA Livestock Report", "B"))
 
     return candidates
 

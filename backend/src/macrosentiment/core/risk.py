@@ -67,8 +67,28 @@ def floor_to_step(qty: float, step: float) -> float:
 
 # ---- §7.2 Sector & single-name concentration caps ----------------------------------------------
 
-SECTOR_CAP_FRAC: float = 0.40  # any one sector <= 40% of total book risk
-NAME_CAP_FRAC: float = 0.20  # any single commodity <= 20% of total book risk
+SECTOR_CAP_FRAC: float = 0.40  # any one sector <= 40% of total book risk (<=10 active markets)
+NAME_CAP_FRAC: float = 0.20  # any single market <= 20% of total book risk (<=10 active markets)
+BROAD_SECTOR_CAP_FRAC: float = 0.30  # tightened sector cap once breadth reaches >=20 markets
+BROAD_NAME_CAP_FRAC: float = 0.12  # tightened single-name cap once breadth reaches >=20 markets
+
+
+def concentration_cap_fracs(n_active_roots: int) -> tuple[float, float]:
+    """Return ``(name_cap_frac, sector_cap_frac)`` scaled cleanly by active universe breadth.
+
+    Preserves the canonical 8-market ``(0.20, 0.40)`` caps for ``n_active_roots <= 10`` (including
+    ``core8`` and the 3-root pilot), tightens linearly across ``10..20``, and settles at
+    ``(0.12, 0.30)`` for broad multi-asset portfolios (``>= 20`` markets, e.g. ``cme31`` / ``all35``).
+    """
+    n = max(1, int(n_active_roots))
+    if n <= 10:
+        return NAME_CAP_FRAC, SECTOR_CAP_FRAC
+    if n >= 20:
+        return BROAD_NAME_CAP_FRAC, BROAD_SECTOR_CAP_FRAC
+    t = (n - 10) / 10.0
+    name_cap = round(NAME_CAP_FRAC + (BROAD_NAME_CAP_FRAC - NAME_CAP_FRAC) * t, 4)
+    sector_cap = round(SECTOR_CAP_FRAC + (BROAD_SECTOR_CAP_FRAC - SECTOR_CAP_FRAC) * t, 4)
+    return name_cap, sector_cap
 
 
 def book_risk_budget_roots(n_active_roots: int, name_cap_frac: float = NAME_CAP_FRAC) -> float:

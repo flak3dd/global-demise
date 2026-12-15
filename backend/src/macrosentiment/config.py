@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from macrosentiment.core.commodity import SPECS
+from macrosentiment.core.commodity import SPECS, UNIVERSE_GROUPS
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -549,11 +549,25 @@ class Settings:
     def from_env(cls, default_feed: str | None = None) -> Settings:
         d = cls()
         fb_feed = default_feed or "live"
-        default_roots = (
-            PILOT_CONCENTRATED_ROOTS
-            if _env_bool("MSA_PILOT_CONCENTRATED", False)
-            else d.active_roots
-        )
+        universe_env = (os.environ.get("MSA_UNIVERSE") or "").strip().lower()
+        if universe_env:
+            if universe_env not in UNIVERSE_GROUPS:
+                raise ValueError(
+                    f"unknown MSA_UNIVERSE {universe_env!r}; choose one of {sorted(UNIVERSE_GROUPS)}"
+                )
+            default_roots = UNIVERSE_GROUPS[universe_env]
+        elif _env_bool("MSA_PILOT_CONCENTRATED", False):
+            default_roots = PILOT_CONCENTRATED_ROOTS
+        else:
+            default_roots = d.active_roots
+        active_roots = _parse_roots(os.environ.get("MSA_ACTIVE_ROOTS"), default_roots)
+        raw_sel = os.environ.get("MSA_SELECTED_ROOT")
+        if raw_sel:
+            sel_root = raw_sel.strip().upper()
+        elif d.selected_root in active_roots:
+            sel_root = d.selected_root
+        else:
+            sel_root = active_roots[0]
         return cls(
             host=os.environ.get("MSA_HOST", d.host),
             port=int(os.environ.get("MSA_PORT", d.port)),
@@ -562,8 +576,8 @@ class Settings:
             frontend_dist=Path(os.environ.get("MSA_FRONTEND_DIST", d.frontend_dist)),
             strategies_dir=Path(os.environ.get("MSA_STRATEGIES_DIR", d.strategies_dir)),
             starting_equity=float(os.environ.get("MSA_STARTING_EQUITY", d.starting_equity)),
-            active_roots=_parse_roots(os.environ.get("MSA_ACTIVE_ROOTS"), default_roots),
-            selected_root=os.environ.get("MSA_SELECTED_ROOT", d.selected_root).strip().upper(),
+            active_roots=active_roots,
+            selected_root=sel_root,
             prefer_micro=_env_bool("MSA_PREFER_MICRO", d.prefer_micro),
             sigma_target_ann=float(os.environ.get("MSA_SIGMA_TARGET", d.sigma_target_ann)),
             book_risk_frac=float(os.environ.get("MSA_BOOK_RISK_FRAC", d.book_risk_frac)),

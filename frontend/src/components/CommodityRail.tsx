@@ -1,10 +1,14 @@
+import { useState } from "react";
 import { api } from "../api/client";
-import type { CommoditySnapshot } from "../api/types";
+import type { CommoditySnapshot, SectorName } from "../api/types";
 import {
   REGIME_COLOR,
   REGIME_LABEL,
+  SECTOR_LABEL,
+  SECTOR_ORDER,
   SHORT_COMMODITY_NAME,
   UNIVERSE_ORDER,
+  universeOrder,
 } from "../lib/domain";
 import { fmtPrice, fmtQty, fmtSignedPctDirect, fmtSignedUsd } from "../lib/format";
 import { useActions } from "../state/actions";
@@ -28,8 +32,10 @@ function matchesFilter(c: CommoditySnapshot, netHeld: number, filter: RailFilter
 export function CommodityRail({ view }: { view: ConsoleView }) {
   const { run, busy } = useActions();
   const { railCollapsed, toggleRail, railFilter, setRailFilter } = useUiPrefs();
+  const [sectorFilter, setSectorFilter] = useState<SectorName | "all">("all");
   const snap = view.snapshot;
   const offline = view.conn !== "open" || !snap;
+  const roots = universeOrder(snap);
 
   const upnlByRoot: Record<string, number> = {};
   const qtyByRoot: Record<string, number> = {};
@@ -43,7 +49,8 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
   const heldFor = (c: CommoditySnapshot) => qtyByRoot[c.root] ?? c.held_contracts;
 
   const ordered: CommoditySnapshot[] = snap
-    ? UNIVERSE_ORDER.map((r) => snap.commodities[r])
+    ? roots
+        .map((r) => snap.commodities[r])
         .filter((c): c is CommoditySnapshot => Boolean(c))
         .sort((a, b) => {
           const aPos = heldFor(a) !== 0 ? 1 : 0;
@@ -52,10 +59,19 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
         })
     : [];
 
+  const availableSectors = SECTOR_ORDER.filter((sec) => ordered.some((c) => c.sector === sec));
+  const showSectorStrip = !railCollapsed && (availableSectors.length > 3 || ordered.length > 8);
+  const effectiveSector: SectorName | "all" =
+    sectorFilter !== "all" && availableSectors.includes(sectorFilter) ? sectorFilter : "all";
+
   const posCount = ordered.filter((c) => heldFor(c) !== 0).length;
   const effectiveFilter: RailFilter =
     railFilter === "positions" && posCount === 0 ? "all" : railFilter;
-  const visible = ordered.filter((c) => matchesFilter(c, heldFor(c), effectiveFilter));
+  const visible = ordered.filter(
+    (c) =>
+      matchesFilter(c, heldFor(c), effectiveFilter) &&
+      (effectiveSector === "all" || c.sector === effectiveSector),
+  );
 
   const filters: { id: RailFilter; label: string }[] = [
     { id: "all", label: "All" },
@@ -100,6 +116,30 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
         </button>
       </div>
 
+      {showSectorStrip ? (
+        <div className="crail-sectors" role="group" aria-label="Filter by sector">
+          <button
+            type="button"
+            className="crail-filter-btn"
+            aria-pressed={effectiveSector === "all"}
+            onClick={() => setSectorFilter("all")}
+          >
+            All ({ordered.length})
+          </button>
+          {availableSectors.map((sec) => (
+            <button
+              key={sec}
+              type="button"
+              className="crail-filter-btn"
+              aria-pressed={effectiveSector === sec}
+              onClick={() => setSectorFilter(sec)}
+            >
+              {SECTOR_LABEL[sec]}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {!snap ? (
         <div className="crail-skeleton" aria-hidden="true">
           {UNIVERSE_ORDER.map((r) => (
@@ -112,8 +152,15 @@ export function CommodityRail({ view }: { view: ConsoleView }) {
       ) : visible.length === 0 ? (
         <div className="crail-empty">
           <p className="muted">No markets match this filter.</p>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRailFilter("all")}>
-            Show all 8 markets
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setRailFilter("all");
+              setSectorFilter("all");
+            }}
+          >
+            Show all {ordered.length} markets
           </button>
         </div>
       ) : (

@@ -14,22 +14,27 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
-from macrosentiment.core.commodity import SPECS, UNIVERSE_ORDER, roll_yield
+from macrosentiment.core.commodity import ALL_35_ROOTS, SPECS, UNIVERSE_ORDER, roll_yield
 from macrosentiment.core.features import CommodityBar, CommodityFeatures, Ewma
 from macrosentiment.core.sizing_c import effective_n
 
 DirectionVariant = Literal["base", "B1", "C1", "B1+C1"]
 DIRECTION_VARIANTS: tuple[str, ...] = ("base", "B1", "C1", "B1+C1")
 
-# Frozen pre-registration constants (docs/PREREGISTRATION_G_B1_C1.md)
+# Frozen pre-registration constants (docs/PREREGISTRATION_G_B1_C1.md) + Option A multi-asset sector clusters
 B1_MIN_ELIGIBLE_ROOTS: int = 4
 C1_LOOKBACKS: tuple[int, ...] = (42, 63, 126)
 C1_TARGET_EWMA_HALFLIFE: float = 10.0
 C1_NO_TRADE_BAND: float = 0.10
 C1_CLUSTERS: dict[str, tuple[str, ...]] = {
-    "energy": ("CL", "NG"),
-    "metals": ("GC", "SI", "HG"),
-    "grains": ("ZC", "ZS", "ZW"),
+    "energy": ("CL", "NG", "RB", "HO"),
+    "metals": ("GC", "SI", "HG", "PL"),
+    "grains": ("ZC", "ZS", "ZW", "ZM", "ZL", "KE"),
+    "livestock": ("LE", "GF", "HE"),
+    "softs": ("SB", "KC", "CC", "CT"),
+    "equities": ("ES", "NQ", "RTY", "YM"),
+    "fx": ("6E", "6J", "6B", "6A", "6C", "6S"),
+    "rates": ("ZT", "ZF", "ZN", "ZB"),
 }
 
 # Causal inverse-vol risk-parity sleeve combination parameters (B1+C1)
@@ -217,33 +222,34 @@ class RedesignRootSignal:
 class RedesignSleeveController:
     """Strictly causal state machine for pre-registered B1, C1, and B1+C1 sleeves."""
 
-    def __init__(self, variant: DirectionVariant) -> None:
+    def __init__(self, variant: DirectionVariant, roots: Sequence[str] = ALL_35_ROOTS) -> None:
         if variant not in DIRECTION_VARIANTS or variant == "base":
             raise ValueError(f"RedesignSleeveController requires B1, C1, or B1+C1; got {variant!r}")
         self.variant: DirectionVariant = variant
+        self._roots: tuple[str, ...] = tuple(dict.fromkeys(roots)) or UNIVERSE_ORDER
         self._last_day: date | None = None
         self.is_b1_rebalance_day: bool = False
 
         # Strictly causal per-root daily return buffer (updated on each settlement day for t+1 / cluster corr)
-        self._ret_hist: dict[str, deque[float]] = {r: deque(maxlen=252) for r in UNIVERSE_ORDER}
+        self._ret_hist: dict[str, deque[float]] = {r: deque(maxlen=252) for r in self._roots}
 
         # B1 monthly carry state (frozen at month-end)
-        self.b1_weights: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
-        self._b1_u_base: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}  # w_b1 / (vol_fc * n_eff_b1)
+        self.b1_weights: dict[str, float] = {r: 0.0 for r in self._roots}
+        self._b1_u_base: dict[str, float] = {r: 0.0 for r in self._roots}  # w_b1 / (vol_fc * n_eff_b1)
         self._b1_neff_rebal: float = 4.0
         self.b1_rebalance_count: int = 0
 
         # C1 smoothed medium-speed trend state
-        self._c1_u_ewma: dict[str, Ewma] = {r: Ewma(C1_TARGET_EWMA_HALFLIFE) for r in UNIVERSE_ORDER}
-        self._c1_neff_map: dict[str, float] = {r: 4.0 for r in UNIVERSE_ORDER}
-        self._c1_d_smooth: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+        self._c1_u_ewma: dict[str, Ewma] = {r: Ewma(C1_TARGET_EWMA_HALFLIFE) for r in self._roots}
+        self._c1_neff_map: dict[str, float] = {r: 4.0 for r in self._roots}
+        self._c1_d_smooth: dict[str, float] = {r: 0.0 for r in self._roots}
 
         # Continuous no-trade band reference (last traded continuous capped target per root)
-        self._last_traded_q: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+        self._last_traded_q: dict[str, float] = {r: 0.0 for r in self._roots}
 
         # B1+C1 causal inverse-vol risk-parity sleeve tracker
-        self._prev_b1_q_base: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
-        self._prev_c1_q_base: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+        self._prev_b1_q_base: dict[str, float] = {r: 0.0 for r in self._roots}
+        self._prev_c1_q_base: dict[str, float] = {r: 0.0 for r in self._roots}
         self._prev_equity: float = 0.0
         self._rp_var_b1 = Ewma(RP_SLEEVE_VOL_HALFLIFE)
         self._rp_var_c1 = Ewma(RP_SLEEVE_VOL_HALFLIFE)
@@ -256,7 +262,7 @@ class RedesignSleeveController:
 
     def reset_trade_refs(self) -> None:
         """Clear trade-band refs when starting an OOS window after warmup."""
-        for r in UNIVERSE_ORDER:
+        for r in self._roots:
             self._last_traded_q[r] = 0.0
 
     def record_trade_ref(self, root: str, q_capped_signed: float) -> None:
@@ -340,21 +346,24 @@ class RedesignSleeveController:
             self._c1_d_smooth[r] = max(-1.0, min(1.0, u_sm * vfc))
 
         # 4. B1 monthly rebalance strictly on the last CME session of each calendar month.
+        # Only rank roots with signal_mode == 'carry_trend' (physical commodities); trend_only financials stay 0 in B1.
         self.is_b1_rebalance_day = is_last_cme_session_of_month(d, hol)
         if self.is_b1_rebalance_day:
+            carry_roots = [r for r in active_roots if SPECS[r].signal_mode == "carry_trend"]
             slopes = {
                 r: b1_curve_slope_12m(bars_by_root[r]) if r in bars_by_root else None
-                for r in active_roots
+                for r in carry_roots
             }
             weights = b1_demeaned_rank_weights(slopes, min_roots=B1_MIN_ELIGIBLE_ROOTS)
-            # Base universe-wide effective_n (same as Base/H5 so B1 changes only carry construction).
+            # Base universe-wide effective_n across carry-eligible roots.
+            carry_elig = [r for r in eligible_today if r in carry_roots]
             avg_corr = _avg_pairwise_corr_from_series(
-                eligible_today, self._ret_hist, default_corr=0.25, min_obs=20
+                carry_elig or eligible_today, self._ret_hist, default_corr=0.25, min_obs=20
             )
-            n_eff_b1 = effective_n(avg_corr, max(1, len(eligible_today)))
+            n_eff_b1 = effective_n(avg_corr, max(1, len(carry_elig or eligible_today)))
             self._b1_neff_rebal = n_eff_b1
             self.b1_rebalance_count += 1
-            for r in UNIVERSE_ORDER:
+            for r in self._roots:
                 w = weights.get(r, 0.0)
                 self.b1_weights[r] = w
                 if r in feats_by_root and abs(w) > 1e-12 and not feats_by_root[r].non_positive_price:
@@ -365,7 +374,7 @@ class RedesignSleeveController:
 
         # 5. Record day-t unscaled continuous base targets for tomorrow's causal sleeve-vol measurement.
         self._prev_equity = max(equity, 1.0)
-        for r in UNIVERSE_ORDER:
+        for r in self._roots:
             b = bars_by_root.get(r)
             if b is None or b.close <= 0.0 or not math.isfinite(b.close):
                 self._prev_b1_q_base[r] = 0.0

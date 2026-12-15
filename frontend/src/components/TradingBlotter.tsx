@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState } from "react";
 import type { CommoditySnapshot, FillView, PositionView, TradeView } from "../api/types";
 import {
   SHORT_COMMODITY_NAME,
-  UNIVERSE_ORDER,
+  universeOrderFromMap,
   humanizeBindingCap,
   humanizeExitReason,
   signalSummary,
@@ -40,14 +40,14 @@ function TargetSizingTable({
   positions: readonly PositionView[];
   selectedRoot: string;
 }) {
-  const list = UNIVERSE_ORDER.map((r) => commodities[r]).filter(
+  const list = universeOrderFromMap(commodities).map((r) => commodities[r]).filter(
     (c): c is CommoditySnapshot => Boolean(c),
   );
   // Signed NET held per market (all legs summed), compared against the net target below.
   const netByRoot = netQtyByRoot(positions);
 
   return (
-    <ScrollX className="table-scroll" label="8-market target sizing table">
+    <ScrollX className="table-scroll" label="Market target sizing table">
       <table className="table blotter-table rt-cards">
         <thead>
           <tr>
