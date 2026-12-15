@@ -1,0 +1,3930 @@
+{
+  "metadata": {
+    "source": "csv_dir:../data/licensed_curve",
+    "years_requested": 0,
+    "start_date": "2008-02-21",
+    "end_date": "2026-12-14",
+    "roots": {
+      "CL": {
+        "total_days": 4042,
+        "contracts": 113,
+        "roll_events": 97,
+        "start": "2010-11-23",
+        "end": "2026-12-14"
+      },
+      "GC": {
+        "total_days": 3388,
+        "contracts": 58,
+        "roll_events": 49,
+        "start": "2013-06-28",
+        "end": "2026-12-14"
+      },
+      "NG": {
+        "total_days": 4738,
+        "contracts": 113,
+        "roll_events": 95,
+        "start": "2008-02-21",
+        "end": "2026-12-14"
+      },
+      "SI": {
+        "total_days": 3113,
+        "contracts": 49,
+        "roll_events": 41,
+        "start": "2014-08-01",
+        "end": "2026-12-14"
+      },
+      "HG": {
+        "total_days": 3198,
+        "contracts": 49,
+        "roll_events": 40,
+        "start": "2014-04-01",
+        "end": "2026-12-14"
+      },
+      "ZC": {
+        "total_days": 2767,
+        "contracts": 49,
+        "roll_events": 41,
+        "start": "2015-12-15",
+        "end": "2026-12-14"
+      },
+      "ZS": {
+        "total_days": 2787,
+        "contracts": 49,
+        "roll_events": 40,
+        "start": "2015-11-16",
+        "end": "2026-12-14"
+      },
+      "ZW": {
+        "total_days": 2621,
+        "contracts": 49,
+        "roll_events": 40,
+        "start": "2016-07-15",
+        "end": "2026-12-14"
+      }
+    },
+    "cot_records": 8560,
+    "ovx_days": 4334,
+    "gvz_days": 4334
+  },
+  "results": [],
+  "walk_forward": null,
+  "signal_validation_suite": null,
+  "prereg_bc_comparison": {
+    "prereg_doc": "docs/PREREGISTRATION_G_B1_C1.md",
+    "dataset": "csv_dir:../data/licensed_curve",
+    "preset": "balanced",
+    "margin_model": "cme",
+    "starting_equity": 250000.0,
+    "fractional": false,
+    "next_open_fills": true,
+    "n_folds": 4,
+    "purge_days": 5,
+    "holdout_days_reserved": 756,
+    "min_active_roots_for_oos": 4,
+    "arms": {
+      "H5-only": {
+        "walk_forward": {
+          "label": "balanced [H5-only]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.363,
+          "median_excess_sharpe": -0.543,
+          "std_excess_sharpe": 0.742,
+          "min_excess_sharpe": -0.982,
+          "max_excess_sharpe": 0.616,
+          "positive_folds": 1,
+          "pooled_excess_sharpe": -0.636,
+          "pooled_psr_gt_zero": 0.103,
+          "mean_vs_tbill_pct": -1.33,
+          "mean_max_dd_pct": -1.29,
+          "worst_max_dd_pct": -2.02,
+          "mean_avg_gross_x": 0.089,
+          "peak_max_gross_x": 0.54,
+          "total_fees": 1324.5,
+          "total_roll_costs": 144.9,
+          "total_cost_usd": 4051.25,
+          "total_fills": 952,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.431,
+          "calendar_pooled_psr_gt_zero": 0.103,
+          "traded_oos_days": 1482,
+          "n_trials": 20,
+          "trial_no": 0,
+          "pooled_dsr": 0.0008,
+          "pooled_dsr_sr": -0.033,
+          "pooled_dsr_sr0": 0.0494,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": 4183.0,
+                "net_pnl_usd": 3605.25,
+                "cost_usd": 577.75,
+                "fills": 309
+              },
+              "GC": {
+                "gross_pnl_usd": -1086.0,
+                "net_pnl_usd": -1371.2,
+                "cost_usd": 285.2,
+                "fills": 154
+              },
+              "NG": {
+                "gross_pnl_usd": -2605.0,
+                "net_pnl_usd": -3569.25,
+                "cost_usd": 964.25,
+                "fills": 121
+              },
+              "SI": {
+                "gross_pnl_usd": 1156.5,
+                "net_pnl_usd": 950.65,
+                "cost_usd": 205.85,
+                "fills": 49
+              },
+              "HG": {
+                "gross_pnl_usd": -822.51,
+                "net_pnl_usd": -1104.7,
+                "cost_usd": 282.19,
+                "fills": 143
+              },
+              "ZC": {
+                "gross_pnl_usd": -6712.5,
+                "net_pnl_usd": -8205.5,
+                "cost_usd": 1493.0,
+                "fills": 156
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": -1912.5,
+                "net_pnl_usd": -2082.5,
+                "cost_usd": 170.0,
+                "fills": 20
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 181,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 136,
+                "gross_pnl_usd": -490.88,
+                "net_pnl_usd": -1085.45,
+                "cost_usd": 599.58,
+                "excess_sharpe": -0.192,
+                "traded_excess_sharpe": -0.579,
+                "gate_blocks": {
+                  "lot_rounding": 1268,
+                  "sentiment_gate": 681,
+                  "roll_window": 93,
+                  "fear_rising_timing_gate": 29
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 530,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 451,
+                "gross_pnl_usd": -5300.13,
+                "net_pnl_usd": -7647.2,
+                "cost_usd": 2360.32,
+                "excess_sharpe": -0.894,
+                "traded_excess_sharpe": -0.92,
+                "gate_blocks": {
+                  "lot_rounding": 2675,
+                  "fear_rising_timing_gate": 49,
+                  "stop_cap": 95,
+                  "roll_window": 36,
+                  "gap_cap": 53
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 367,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "SI",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 202,
+                "gross_pnl_usd": -6067.5,
+                "net_pnl_usd": -6850.0,
+                "cost_usd": 824.25,
+                "excess_sharpe": -0.982,
+                "traded_excess_sharpe": -1.461,
+                "gate_blocks": {
+                  "lot_rounding": 3578,
+                  "roll_window": 17,
+                  "stop_cap": 26,
+                  "fear_rising_timing_gate": 2
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 404,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 163,
+                "gross_pnl_usd": 4059.5,
+                "net_pnl_usd": 3805.4,
+                "cost_usd": 267.1,
+                "excess_sharpe": 0.616,
+                "traded_excess_sharpe": 0.833,
+                "gate_blocks": {
+                  "lot_rounding": 3730,
+                  "roll_window": 17,
+                  "fear_rising_timing_gate": 1,
+                  "stop_cap": 39
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 11251,
+              "sentiment_gate": 681,
+              "roll_window": 163,
+              "stop_cap": 160,
+              "fear_rising_timing_gate": 81,
+              "gap_cap": 53
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 9.11,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -0.53,
+              "excess_sharpe": -0.192,
+              "psr_gt_zero": 0.389,
+              "max_dd_pct": -0.8,
+              "avg_gross_x": 0.079,
+              "max_gross_x": 0.42,
+              "avg_margin_util_pct": 1.08,
+              "max_margin_util_pct": 5.8,
+              "fees": 211.45,
+              "roll_costs": 6.7,
+              "total_cost_usd": 599.58,
+              "total_cost_bps": 23.98,
+              "fills": 136,
+              "closed_trades": 36,
+              "stop_exits": 15,
+              "fear_ablation_pct": 0.68,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "GC": 340.95,
+                "SI": 298.25,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "NG": -41.75,
+                "HG": -80.95,
+                "CL": -1601.95
+              },
+              "gross_pnl_by_root": {
+                "CL": -1538.5,
+                "GC": 358.5,
+                "NG": 415.0,
+                "SI": 343.5,
+                "HG": -69.38,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 63.45,
+                "GC": 17.55,
+                "NG": 456.75,
+                "SI": 45.25,
+                "HG": 11.57,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 46,
+                "GC": 13,
+                "NG": 56,
+                "SI": 14,
+                "HG": 7,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 1268,
+                "sentiment_gate": 681,
+                "roll_window": 93,
+                "fear_rising_timing_gate": 29
+              },
+              "traded_days": 181,
+              "traded_excess_sharpe": -0.579,
+              "traded_psr_gt_zero": 0.389
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 6.19,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -3.45,
+              "excess_sharpe": -0.894,
+              "psr_gt_zero": 0.091,
+              "max_dd_pct": -2.02,
+              "avg_gross_x": 0.168,
+              "max_gross_x": 0.54,
+              "avg_margin_util_pct": 2.05,
+              "max_margin_util_pct": 6.4,
+              "fees": 687.7,
+              "roll_costs": 28.55,
+              "total_cost_usd": 2360.32,
+              "total_cost_bps": 94.41,
+              "fills": 451,
+              "closed_trades": 168,
+              "stop_exits": 22,
+              "fear_ablation_pct": -0.61,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "SI": 1876.5,
+                "CL": 832.0,
+                "HG": 612.6,
+                "ZS": 0.0,
+                "GC": -1696.8,
+                "ZW": -2082.5,
+                "NG": -3527.5,
+                "ZC": -3661.5
+              },
+              "gross_pnl_by_root": {
+                "CL": 1171.5,
+                "GC": -1565.5,
+                "NG": -3020.0,
+                "SI": 2017.0,
+                "HG": 728.12,
+                "ZC": -2718.75,
+                "ZS": 0.0,
+                "ZW": -1912.5
+              },
+              "cost_by_root": {
+                "CL": 339.5,
+                "GC": 131.3,
+                "NG": 507.5,
+                "SI": 140.5,
+                "HG": 115.52,
+                "ZC": 942.75,
+                "ZS": 0.0,
+                "ZW": 170.0
+              },
+              "fills_by_root": {
+                "CL": 143,
+                "GC": 58,
+                "NG": 65,
+                "SI": 29,
+                "HG": 42,
+                "ZC": 94,
+                "ZS": 0,
+                "ZW": 20
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 2675,
+                "fear_rising_timing_gate": 49,
+                "stop_cap": 95,
+                "roll_window": 36,
+                "gap_cap": 53
+              },
+              "traded_days": 530,
+              "traded_excess_sharpe": -0.92,
+              "traded_psr_gt_zero": 0.091
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 6.7,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -2.94,
+              "excess_sharpe": -0.982,
+              "psr_gt_zero": 0.08,
+              "max_dd_pct": -1.65,
+              "avg_gross_x": 0.054,
+              "max_gross_x": 0.26,
+              "avg_margin_util_pct": 0.52,
+              "max_margin_util_pct": 2.8,
+              "fees": 275.75,
+              "roll_costs": 76.25,
+              "total_cost_usd": 824.25,
+              "total_cost_bps": 32.97,
+              "fills": 202,
+              "closed_trades": 92,
+              "stop_exits": 5,
+              "fear_ablation_pct": 0.06,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 1036.9,
+                "NG": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -706.2,
+                "SI": -1224.1,
+                "GC": -1412.6,
+                "ZC": -4544.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 1131.0,
+                "GC": -1364.5,
+                "NG": 0.0,
+                "SI": -1204.0,
+                "HG": -636.25,
+                "ZC": -3993.75,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 94.1,
+                "GC": 48.1,
+                "NG": 0.0,
+                "SI": 20.1,
+                "HG": 69.95,
+                "ZC": 550.25,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 61,
+                "GC": 33,
+                "NG": 0,
+                "SI": 6,
+                "HG": 40,
+                "ZC": 62,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "SI",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3578,
+                "roll_window": 17,
+                "stop_cap": 26,
+                "fear_rising_timing_gate": 2
+              },
+              "traded_days": 367,
+              "traded_excess_sharpe": -1.461,
+              "traded_psr_gt_zero": 0.08
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 11.25,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": 1.59,
+              "excess_sharpe": 0.616,
+              "psr_gt_zero": 0.822,
+              "max_dd_pct": -0.68,
+              "avg_gross_x": 0.054,
+              "max_gross_x": 0.21,
+              "avg_margin_util_pct": 0.38,
+              "max_margin_util_pct": 1.3,
+              "fees": 149.6,
+              "roll_costs": 33.4,
+              "total_cost_usd": 267.1,
+              "total_cost_bps": 10.68,
+              "fills": 163,
+              "closed_trades": 72,
+              "stop_exits": 0,
+              "fear_ablation_pct": 0.18,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 3338.3,
+                "GC": 1397.25,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -930.15
+              },
+              "gross_pnl_by_root": {
+                "CL": 3419.0,
+                "GC": 1485.5,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": -845.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 80.7,
+                "GC": 88.25,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 85.15,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 59,
+                "GC": 50,
+                "NG": 0,
+                "SI": 0,
+                "HG": 54,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3730,
+                "roll_window": 17,
+                "fear_rising_timing_gate": 1,
+                "stop_cap": 39
+              },
+              "traded_days": 404,
+              "traded_excess_sharpe": 0.833,
+              "traded_psr_gt_zero": 0.822
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -10288.0,
+          "grain_gross_pnl_usd": -8625.0,
+          "grain_fills": 176,
+          "grain_loss_share_of_losers": 0.6299,
+          "zc_fills": 156,
+          "zc_net_pnl_usd": -8205.5,
+          "zc_net_pnl_per_fill": -52.6
+        }
+      },
+      "H6-only": {
+        "walk_forward": {
+          "label": "balanced [H6-only]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.494,
+          "median_excess_sharpe": -0.269,
+          "std_excess_sharpe": 0.884,
+          "min_excess_sharpe": -1.719,
+          "max_excess_sharpe": 0.283,
+          "positive_folds": 1,
+          "pooled_excess_sharpe": -0.536,
+          "pooled_psr_gt_zero": 0.105,
+          "mean_vs_tbill_pct": -1.47,
+          "mean_max_dd_pct": -1.36,
+          "worst_max_dd_pct": -2.58,
+          "mean_avg_gross_x": 0.09,
+          "peak_max_gross_x": 0.56,
+          "total_fees": 1659.2,
+          "total_roll_costs": 196.85,
+          "total_cost_usd": 4308.82,
+          "total_fills": 1419,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.424,
+          "calendar_pooled_psr_gt_zero": 0.105,
+          "traded_oos_days": 1729,
+          "n_trials": 20,
+          "trial_no": 0,
+          "pooled_dsr": 0.0008,
+          "pooled_dsr_sr": -0.03,
+          "pooled_dsr_sr0": 0.0457,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": 1258.5,
+                "net_pnl_usd": 479.15,
+                "cost_usd": 779.35,
+                "fills": 490
+              },
+              "GC": {
+                "gross_pnl_usd": -3292.5,
+                "net_pnl_usd": -3815.9,
+                "cost_usd": 523.4,
+                "fills": 308
+              },
+              "NG": {
+                "gross_pnl_usd": -330.0,
+                "net_pnl_usd": -920.0,
+                "cost_usd": 590.0,
+                "fills": 77
+              },
+              "SI": {
+                "gross_pnl_usd": -7138.5,
+                "net_pnl_usd": -7416.25,
+                "cost_usd": 277.75,
+                "fills": 63
+              },
+              "HG": {
+                "gross_pnl_usd": 4795.61,
+                "net_pnl_usd": 4106.55,
+                "cost_usd": 689.06,
+                "fills": 323
+              },
+              "ZC": {
+                "gross_pnl_usd": -4687.5,
+                "net_pnl_usd": -5834.5,
+                "cost_usd": 1147.0,
+                "fills": 132
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": -221.0,
+                "cost_usd": 221.0,
+                "fills": 26
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 181,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 187,
+                "gross_pnl_usd": -12390.13,
+                "net_pnl_usd": -12944.05,
+                "cost_usd": 554.92,
+                "excess_sharpe": -1.719,
+                "traded_excess_sharpe": -5.233,
+                "gate_blocks": {
+                  "lot_rounding": 891,
+                  "sentiment_gate": 993,
+                  "roll_window": 97,
+                  "fear_rising_timing_gate": 34
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 518,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 500,
+                "gross_pnl_usd": 2713.37,
+                "net_pnl_usd": 546.8,
+                "cost_usd": 2183.57,
+                "excess_sharpe": -0.006,
+                "traded_excess_sharpe": -0.007,
+                "gate_blocks": {
+                  "lot_rounding": 2865,
+                  "roll_window": 33,
+                  "fear_rising_timing_gate": 34,
+                  "edge_below_cost": 8,
+                  "stop_cap": 44
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 524,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "SI",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 410,
+                "gross_pnl_usd": 3967.87,
+                "net_pnl_usd": 2947.1,
+                "cost_usd": 1067.03,
+                "excess_sharpe": 0.283,
+                "traded_excess_sharpe": 0.295,
+                "gate_blocks": {
+                  "fear_rising_timing_gate": 2,
+                  "lot_rounding": 3135,
+                  "roll_window": 20,
+                  "stop_cap": 96,
+                  "event_blackout": 2
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 506,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 322,
+                "gross_pnl_usd": -3685.5,
+                "net_pnl_usd": -4171.8,
+                "cost_usd": 503.3,
+                "excess_sharpe": -0.532,
+                "traded_excess_sharpe": -0.575,
+                "gate_blocks": {
+                  "lot_rounding": 3499,
+                  "stop_cap": 112,
+                  "roll_window": 25,
+                  "fear_rising_timing_gate": 3,
+                  "event_blackout": 2
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 10390,
+              "sentiment_gate": 993,
+              "stop_cap": 252,
+              "roll_window": 175,
+              "fear_rising_timing_gate": 73,
+              "edge_below_cost": 8,
+              "event_blackout": 4
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 4.29,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -5.35,
+              "excess_sharpe": -1.719,
+              "psr_gt_zero": 0.004,
+              "max_dd_pct": -2.58,
+              "avg_gross_x": 0.063,
+              "max_gross_x": 0.52,
+              "avg_margin_util_pct": 0.79,
+              "max_margin_util_pct": 7.1,
+              "fees": 224.05,
+              "roll_costs": 2.7,
+              "total_cost_usd": 554.92,
+              "total_cost_bps": 22.2,
+              "fills": 187,
+              "closed_trades": 63,
+              "stop_exits": 14,
+              "fear_ablation_pct": 0.23,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -1198.35,
+                "NG": -2055.5,
+                "CL": -2103.45,
+                "GC": -2557.6,
+                "SI": -5029.15
+              },
+              "gross_pnl_by_root": {
+                "CL": -2026.5,
+                "GC": -2510.0,
+                "NG": -1780.0,
+                "SI": -4965.5,
+                "HG": -1108.13,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 76.95,
+                "GC": 47.6,
+                "NG": 275.5,
+                "SI": 63.65,
+                "HG": 90.22,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 57,
+                "GC": 35,
+                "NG": 35,
+                "SI": 19,
+                "HG": 41,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 891,
+                "sentiment_gate": 993,
+                "roll_window": 97,
+                "fear_rising_timing_gate": 34
+              },
+              "traded_days": 181,
+              "traded_excess_sharpe": -5.233,
+              "traded_psr_gt_zero": 0.004
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 9.67,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 0.03,
+              "excess_sharpe": -0.006,
+              "psr_gt_zero": 0.496,
+              "max_dd_pct": -0.66,
+              "avg_gross_x": 0.145,
+              "max_gross_x": 0.56,
+              "avg_margin_util_pct": 1.75,
+              "max_margin_util_pct": 6.6,
+              "fees": 679.7,
+              "roll_costs": 37.4,
+              "total_cost_usd": 2183.57,
+              "total_cost_bps": 87.34,
+              "fills": 500,
+              "closed_trades": 178,
+              "stop_exits": 7,
+              "fear_ablation_pct": -2.54,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 3986.65,
+                "NG": 1135.5,
+                "CL": 731.85,
+                "ZS": 0.0,
+                "ZW": -221.0,
+                "GC": -480.9,
+                "SI": -1149.3,
+                "ZC": -3456.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 982.0,
+                "GC": -278.5,
+                "NG": 1450.0,
+                "SI": -957.0,
+                "HG": 4216.87,
+                "ZC": -2700.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 250.15,
+                "GC": 202.4,
+                "NG": 314.5,
+                "SI": 192.3,
+                "HG": 230.22,
+                "ZC": 756.0,
+                "ZS": 0.0,
+                "ZW": 221.0
+              },
+              "fills_by_root": {
+                "CL": 126,
+                "GC": 99,
+                "NG": 42,
+                "SI": 37,
+                "HG": 84,
+                "ZC": 86,
+                "ZS": 0,
+                "ZW": 26
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 2865,
+                "roll_window": 33,
+                "fear_rising_timing_gate": 34,
+                "edge_below_cost": 8,
+                "stop_cap": 44
+              },
+              "traded_days": 518,
+              "traded_excess_sharpe": -0.007,
+              "traded_psr_gt_zero": 0.496
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 10.76,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 1.12,
+              "excess_sharpe": 0.283,
+              "psr_gt_zero": 0.661,
+              "max_dd_pct": -1.38,
+              "avg_gross_x": 0.092,
+              "max_gross_x": 0.37,
+              "avg_margin_util_pct": 0.86,
+              "max_margin_util_pct": 3.8,
+              "fees": 468.15,
+              "roll_costs": 112.55,
+              "total_cost_usd": 1067.03,
+              "total_cost_bps": 42.68,
+              "fills": 410,
+              "closed_trades": 150,
+              "stop_exits": 1,
+              "fear_ablation_pct": -0.8,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 4714.25,
+                "CL": 1680.4,
+                "GC": 168.75,
+                "NG": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "SI": -1237.8,
+                "ZC": -2378.5
+              },
+              "gross_pnl_by_root": {
+                "CL": 1938.0,
+                "GC": 314.0,
+                "NG": 0.0,
+                "SI": -1216.0,
+                "HG": 4919.37,
+                "ZC": -1987.5,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 257.6,
+                "GC": 145.25,
+                "NG": 0.0,
+                "SI": 21.8,
+                "HG": 205.12,
+                "ZC": 391.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 167,
+                "GC": 98,
+                "NG": 0,
+                "SI": 7,
+                "HG": 92,
+                "ZC": 46,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "SI",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "fear_rising_timing_gate": 2,
+                "lot_rounding": 3135,
+                "roll_window": 20,
+                "stop_cap": 96,
+                "event_blackout": 2
+              },
+              "traded_days": 524,
+              "traded_excess_sharpe": 0.295,
+              "traded_psr_gt_zero": 0.661
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 7.97,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": -1.69,
+              "excess_sharpe": -0.532,
+              "psr_gt_zero": 0.218,
+              "max_dd_pct": -0.83,
+              "avg_gross_x": 0.059,
+              "max_gross_x": 0.16,
+              "avg_margin_util_pct": 0.42,
+              "max_margin_util_pct": 1.2,
+              "fees": 287.3,
+              "roll_costs": 44.2,
+              "total_cost_usd": 503.3,
+              "total_cost_bps": 20.13,
+              "fills": 322,
+              "closed_trades": 149,
+              "stop_exits": 2,
+              "fear_ablation_pct": 0.07,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 170.35,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "GC": -946.15,
+                "HG": -3396.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 365.0,
+                "GC": -818.0,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": -3232.5,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 194.65,
+                "GC": 128.15,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 163.5,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 140,
+                "GC": 76,
+                "NG": 0,
+                "SI": 0,
+                "HG": 106,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3499,
+                "stop_cap": 112,
+                "roll_window": 25,
+                "fear_rising_timing_gate": 3,
+                "event_blackout": 2
+              },
+              "traded_days": 506,
+              "traded_excess_sharpe": -0.575,
+              "traded_psr_gt_zero": 0.218
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -6055.5,
+          "grain_gross_pnl_usd": -4687.5,
+          "grain_fills": 158,
+          "grain_loss_share_of_losers": 0.3326,
+          "zc_fills": 132,
+          "zc_net_pnl_usd": -5834.5,
+          "zc_net_pnl_per_fill": -44.2
+        }
+      },
+      "Base": {
+        "walk_forward": {
+          "label": "balanced [Base H5+H6]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.288,
+          "median_excess_sharpe": -0.337,
+          "std_excess_sharpe": 0.733,
+          "min_excess_sharpe": -0.982,
+          "max_excess_sharpe": 0.503,
+          "positive_folds": 2,
+          "pooled_excess_sharpe": -0.335,
+          "pooled_psr_gt_zero": 0.228,
+          "mean_vs_tbill_pct": -0.72,
+          "mean_max_dd_pct": -0.9,
+          "worst_max_dd_pct": -1.31,
+          "mean_avg_gross_x": 0.069,
+          "peak_max_gross_x": 0.45,
+          "total_fees": 1210.1,
+          "total_roll_costs": 160.05,
+          "total_cost_usd": 3344.11,
+          "total_fills": 1017,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.253,
+          "calendar_pooled_psr_gt_zero": 0.228,
+          "traded_oos_days": 1651,
+          "n_trials": 20,
+          "trial_no": 0,
+          "pooled_dsr": 0.0041,
+          "pooled_dsr_sr": -0.0183,
+          "pooled_dsr_sr0": 0.0468,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": 3083.5,
+                "net_pnl_usd": 2439.95,
+                "cost_usd": 643.55,
+                "fills": 379
+              },
+              "GC": {
+                "gross_pnl_usd": 171.0,
+                "net_pnl_usd": -134.6,
+                "cost_usd": 305.6,
+                "fills": 185
+              },
+              "NG": {
+                "gross_pnl_usd": 145.0,
+                "net_pnl_usd": -340.75,
+                "cost_usd": 485.75,
+                "fills": 67
+              },
+              "SI": {
+                "gross_pnl_usd": -2333.0,
+                "net_pnl_usd": -2483.6,
+                "cost_usd": 150.6,
+                "fills": 35
+              },
+              "HG": {
+                "gross_pnl_usd": 3571.27,
+                "net_pnl_usd": 3161.9,
+                "cost_usd": 409.34,
+                "fills": 215
+              },
+              "ZC": {
+                "gross_pnl_usd": -6812.5,
+                "net_pnl_usd": -7915.5,
+                "cost_usd": 1103.0,
+                "fills": 116
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": -1075.0,
+                "net_pnl_usd": -1245.0,
+                "cost_usd": 170.0,
+                "fills": 20
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 179,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 122,
+                "gross_pnl_usd": -3697.37,
+                "net_pnl_usd": -4068.3,
+                "cost_usd": 371.93,
+                "excess_sharpe": -0.838,
+                "traded_excess_sharpe": -2.556,
+                "gate_blocks": {
+                  "lot_rounding": 1403,
+                  "sentiment_gate": 663,
+                  "roll_window": 68,
+                  "edge_below_cost": 1
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 515,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 393,
+                "gross_pnl_usd": -5380.87,
+                "net_pnl_usd": -7144.6,
+                "cost_usd": 1775.22,
+                "excess_sharpe": -0.982,
+                "traded_excess_sharpe": -1.041,
+                "gate_blocks": {
+                  "lot_rounding": 3009,
+                  "roll_window": 30,
+                  "fear_rising_timing_gate": 30,
+                  "stop_cap": 26,
+                  "gap_cap": 36,
+                  "edge_below_cost": 3
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 503,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "SI",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 274,
+                "gross_pnl_usd": 4607.13,
+                "net_pnl_usd": 3816.4,
+                "cost_usd": 840.73,
+                "excess_sharpe": 0.503,
+                "traded_excess_sharpe": 0.545,
+                "gate_blocks": {
+                  "lot_rounding": 3500,
+                  "roll_window": 17,
+                  "stop_cap": 8,
+                  "fear_rising_timing_gate": 2,
+                  "event_blackout": 1
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 454,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 228,
+                "gross_pnl_usd": 1221.38,
+                "net_pnl_usd": 878.9,
+                "cost_usd": 356.23,
+                "excess_sharpe": 0.163,
+                "traded_excess_sharpe": 0.197,
+                "gate_blocks": {
+                  "lot_rounding": 3647,
+                  "roll_window": 16,
+                  "stop_cap": 17,
+                  "fear_rising_timing_gate": 1
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 11559,
+              "sentiment_gate": 663,
+              "roll_window": 131,
+              "stop_cap": 51,
+              "gap_cap": 36,
+              "fear_rising_timing_gate": 33,
+              "edge_below_cost": 4,
+              "event_blackout": 1
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 7.93,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -1.71,
+              "excess_sharpe": -0.838,
+              "psr_gt_zero": 0.097,
+              "max_dd_pct": -1.11,
+              "avg_gross_x": 0.05,
+              "max_gross_x": 0.3,
+              "avg_margin_util_pct": 0.65,
+              "max_margin_util_pct": 4.1,
+              "fees": 148.8,
+              "roll_costs": 2.7,
+              "total_cost_usd": 371.93,
+              "total_cost_bps": 14.88,
+              "fills": 122,
+              "closed_trades": 55,
+              "stop_exits": 10,
+              "fear_ablation_pct": 0.62,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "NG": 110.25,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -279.5,
+                "GC": -649.65,
+                "CL": -1447.6,
+                "SI": -1801.8
+              },
+              "gross_pnl_by_root": {
+                "CL": -1399.0,
+                "GC": -611.5,
+                "NG": 335.0,
+                "SI": -1775.0,
+                "HG": -246.87,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 48.6,
+                "GC": 38.15,
+                "NG": 224.75,
+                "SI": 26.8,
+                "HG": 32.63,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 36,
+                "GC": 28,
+                "NG": 31,
+                "SI": 8,
+                "HG": 19,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 1403,
+                "sentiment_gate": 663,
+                "roll_window": 68,
+                "edge_below_cost": 1
+              },
+              "traded_days": 179,
+              "traded_excess_sharpe": -2.556,
+              "traded_psr_gt_zero": 0.099
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 6.5,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -3.14,
+              "excess_sharpe": -0.982,
+              "psr_gt_zero": 0.072,
+              "max_dd_pct": -1.31,
+              "avg_gross_x": 0.121,
+              "max_gross_x": 0.45,
+              "avg_margin_util_pct": 1.53,
+              "max_margin_util_pct": 5.3,
+              "fees": 530.85,
+              "roll_costs": 23.4,
+              "total_cost_usd": 1775.22,
+              "total_cost_bps": 71.01,
+              "fills": 393,
+              "closed_trades": 155,
+              "stop_exits": 11,
+              "fear_ablation_pct": -1.1,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 1885.45,
+                "CL": 391.75,
+                "ZS": 0.0,
+                "NG": -451.0,
+                "SI": -906.1,
+                "GC": -912.2,
+                "ZW": -1245.0,
+                "ZC": -5907.5
+              },
+              "gross_pnl_by_root": {
+                "CL": 679.0,
+                "GC": -784.0,
+                "NG": -190.0,
+                "SI": -789.0,
+                "HG": 1996.88,
+                "ZC": -5218.75,
+                "ZS": 0.0,
+                "ZW": -1075.0
+              },
+              "cost_by_root": {
+                "CL": 287.25,
+                "GC": 128.2,
+                "NG": 261.0,
+                "SI": 117.1,
+                "HG": 111.42,
+                "ZC": 688.75,
+                "ZS": 0.0,
+                "ZW": 170.0
+              },
+              "fills_by_root": {
+                "CL": 131,
+                "GC": 67,
+                "NG": 36,
+                "SI": 25,
+                "HG": 44,
+                "ZC": 70,
+                "ZS": 0,
+                "ZW": 20
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3009,
+                "roll_window": 30,
+                "fear_rising_timing_gate": 30,
+                "stop_cap": 26,
+                "gap_cap": 36,
+                "edge_below_cost": 3
+              },
+              "traded_days": 515,
+              "traded_excess_sharpe": -1.041,
+              "traded_psr_gt_zero": 0.072
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 11.18,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 1.54,
+              "excess_sharpe": 0.503,
+              "psr_gt_zero": 0.772,
+              "max_dd_pct": -0.6,
+              "avg_gross_x": 0.054,
+              "max_gross_x": 0.21,
+              "avg_margin_util_pct": 0.51,
+              "max_margin_util_pct": 1.9,
+              "fees": 325.6,
+              "roll_costs": 98.1,
+              "total_cost_usd": 840.73,
+              "total_cost_bps": 33.63,
+              "fills": 274,
+              "closed_trades": 113,
+              "stop_exits": 1,
+              "fear_ablation_pct": 0.53,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 4030.1,
+                "CL": 1447.15,
+                "SI": 224.3,
+                "GC": 122.85,
+                "NG": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "ZC": -2008.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 1610.5,
+                "GC": 172.5,
+                "NG": 0.0,
+                "SI": 231.0,
+                "HG": 4186.88,
+                "ZC": -1593.75,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 163.35,
+                "GC": 49.65,
+                "NG": 0.0,
+                "SI": 6.7,
+                "HG": 156.77,
+                "ZC": 414.25,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 109,
+                "GC": 36,
+                "NG": 0,
+                "SI": 2,
+                "HG": 81,
+                "ZC": 46,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "SI",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3500,
+                "roll_window": 17,
+                "stop_cap": 8,
+                "fear_rising_timing_gate": 2,
+                "event_blackout": 1
+              },
+              "traded_days": 503,
+              "traded_excess_sharpe": 0.545,
+              "traded_psr_gt_zero": 0.772
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 10.08,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": 0.42,
+              "excess_sharpe": 0.163,
+              "psr_gt_zero": 0.595,
+              "max_dd_pct": -0.57,
+              "avg_gross_x": 0.051,
+              "max_gross_x": 0.16,
+              "avg_margin_util_pct": 0.36,
+              "max_margin_util_pct": 1.0,
+              "fees": 204.85,
+              "roll_costs": 35.85,
+              "total_cost_usd": 356.23,
+              "total_cost_bps": 14.25,
+              "fills": 228,
+              "closed_trades": 105,
+              "stop_exits": 1,
+              "fear_ablation_pct": 0.94,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 2048.65,
+                "GC": 1304.4,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -2474.15
+              },
+              "gross_pnl_by_root": {
+                "CL": 2193.0,
+                "GC": 1394.0,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": -2365.62,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 144.35,
+                "GC": 89.6,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 108.52,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 103,
+                "GC": 54,
+                "NG": 0,
+                "SI": 0,
+                "HG": 71,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3647,
+                "roll_window": 16,
+                "stop_cap": 17,
+                "fear_rising_timing_gate": 1
+              },
+              "traded_days": 454,
+              "traded_excess_sharpe": 0.197,
+              "traded_psr_gt_zero": 0.595
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -9160.5,
+          "grain_gross_pnl_usd": -7887.5,
+          "grain_fills": 136,
+          "grain_loss_share_of_losers": 0.7559,
+          "zc_fills": 116,
+          "zc_net_pnl_usd": -7915.5,
+          "zc_net_pnl_per_fill": -68.24
+        }
+      },
+      "B1": {
+        "walk_forward": {
+          "label": "balanced [B1 carry]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.061,
+          "median_excess_sharpe": 0.005,
+          "std_excess_sharpe": 0.602,
+          "min_excess_sharpe": -0.769,
+          "max_excess_sharpe": 0.513,
+          "positive_folds": 2,
+          "pooled_excess_sharpe": -0.14,
+          "pooled_psr_gt_zero": 0.42,
+          "mean_vs_tbill_pct": -0.16,
+          "mean_max_dd_pct": -0.67,
+          "worst_max_dd_pct": -0.79,
+          "mean_avg_gross_x": 0.041,
+          "peak_max_gross_x": 0.53,
+          "total_fees": 501.9,
+          "total_roll_costs": 85.8,
+          "total_cost_usd": 1278.53,
+          "total_fills": 356,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.068,
+          "calendar_pooled_psr_gt_zero": 0.42,
+          "traded_oos_days": 1063,
+          "n_trials": 20,
+          "trial_no": 2,
+          "pooled_dsr": 0.0179,
+          "pooled_dsr_sr": -0.0062,
+          "pooled_dsr_sr0": 0.0583,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": -2650.5,
+                "net_pnl_usd": -2858.95,
+                "cost_usd": 208.45,
+                "fills": 106
+              },
+              "GC": {
+                "gross_pnl_usd": 1086.5,
+                "net_pnl_usd": 959.9,
+                "cost_usd": 126.6,
+                "fills": 81
+              },
+              "NG": {
+                "gross_pnl_usd": 1980.0,
+                "net_pnl_usd": 1719.0,
+                "cost_usd": 261.0,
+                "fills": 29
+              },
+              "SI": {
+                "gross_pnl_usd": 3002.0,
+                "net_pnl_usd": 2930.0,
+                "cost_usd": 72.0,
+                "fills": 16
+              },
+              "HG": {
+                "gross_pnl_usd": -1329.37,
+                "net_pnl_usd": -1546.35,
+                "cost_usd": 216.98,
+                "fills": 82
+              },
+              "ZC": {
+                "gross_pnl_usd": -1525.0,
+                "net_pnl_usd": -1780.0,
+                "cost_usd": 255.0,
+                "fills": 30
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": -575.0,
+                "net_pnl_usd": -677.0,
+                "cost_usd": 102.0,
+                "fills": 12
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 146,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 70,
+                "gross_pnl_usd": 2978.5,
+                "net_pnl_usd": 2654.55,
+                "cost_usd": 329.95,
+                "excess_sharpe": 0.357,
+                "traded_excess_sharpe": 1.33,
+                "gate_blocks": {
+                  "hold_band": 1673,
+                  "sentiment_gate": 57,
+                  "lot_rounding": 161,
+                  "fear_rising_timing_gate": 2,
+                  "stop_cap": 7
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 306,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 102,
+                "gross_pnl_usd": -3797.25,
+                "net_pnl_usd": -4328.1,
+                "cost_usd": 544.85,
+                "excess_sharpe": -0.769,
+                "traded_excess_sharpe": -1.372,
+                "gate_blocks": {
+                  "lot_rounding": 2352,
+                  "hold_band": 711,
+                  "stop_cap": 67,
+                  "gap_cap": 11,
+                  "fear_rising_timing_gate": 5
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 346,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 115,
+                "gross_pnl_usd": -1448.25,
+                "net_pnl_usd": -1732.35,
+                "cost_usd": 296.85,
+                "excess_sharpe": -0.347,
+                "traded_excess_sharpe": -0.548,
+                "gate_blocks": {
+                  "hold_band": 705,
+                  "lot_rounding": 3205,
+                  "stop_cap": 82
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 265,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 69,
+                "gross_pnl_usd": 2255.63,
+                "net_pnl_usd": 2152.5,
+                "cost_usd": 106.88,
+                "excess_sharpe": 0.513,
+                "traded_excess_sharpe": 1.059,
+                "gate_blocks": {
+                  "hold_band": 567,
+                  "lot_rounding": 3530,
+                  "stop_cap": 15
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 9248,
+              "hold_band": 3656,
+              "stop_cap": 171,
+              "sentiment_gate": 57,
+              "gap_cap": 11,
+              "fear_rising_timing_gate": 7
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 10.65,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 1.01,
+              "excess_sharpe": 0.357,
+              "psr_gt_zero": 0.704,
+              "max_dd_pct": -0.79,
+              "avg_gross_x": 0.054,
+              "max_gross_x": 0.53,
+              "avg_margin_util_pct": 0.72,
+              "max_margin_util_pct": 7.5,
+              "fees": 119.2,
+              "roll_costs": 9.4,
+              "total_cost_usd": 329.95,
+              "total_cost_bps": 13.2,
+              "fills": 70,
+              "closed_trades": 21,
+              "stop_exits": 10,
+              "fear_ablation_pct": -0.51,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "SI": 2930.0,
+                "HG": 419.95,
+                "NG": 380.5,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "CL": -99.3,
+                "GC": -976.6
+              },
+              "gross_pnl_by_root": {
+                "CL": -75.0,
+                "GC": -956.0,
+                "NG": 540.0,
+                "SI": 3002.0,
+                "HG": 467.5,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 24.3,
+                "GC": 20.6,
+                "NG": 159.5,
+                "SI": 72.0,
+                "HG": 47.55,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 13,
+                "GC": 12,
+                "NG": 17,
+                "SI": 16,
+                "HG": 12,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "hold_band": 1673,
+                "sentiment_gate": 57,
+                "lot_rounding": 161,
+                "fear_rising_timing_gate": 2,
+                "stop_cap": 7
+              },
+              "traded_days": 146,
+              "traded_excess_sharpe": 1.33,
+              "traded_psr_gt_zero": 0.703
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 7.84,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -1.8,
+              "excess_sharpe": -0.769,
+              "psr_gt_zero": 0.126,
+              "max_dd_pct": -0.77,
+              "avg_gross_x": 0.049,
+              "max_gross_x": 0.41,
+              "avg_margin_util_pct": 0.55,
+              "max_margin_util_pct": 5.2,
+              "fees": 184.85,
+              "roll_costs": 34.4,
+              "total_cost_usd": 544.85,
+              "total_cost_bps": 21.79,
+              "fills": 102,
+              "closed_trades": 37,
+              "stop_exits": 7,
+              "fear_ablation_pct": 0.44,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "NG": 1338.5,
+                "GC": 747.5,
+                "SI": 0.0,
+                "ZS": 0.0,
+                "ZW": -677.0,
+                "ZC": -1028.0,
+                "CL": -1446.35,
+                "HG": -3262.75
+              },
+              "gross_pnl_by_root": {
+                "CL": -1363.5,
+                "GC": 767.5,
+                "NG": 1440.0,
+                "SI": 0.0,
+                "HG": -3191.25,
+                "ZC": -875.0,
+                "ZS": 0.0,
+                "ZW": -575.0
+              },
+              "cost_by_root": {
+                "CL": 82.85,
+                "GC": 20.0,
+                "NG": 101.5,
+                "SI": 0.0,
+                "HG": 71.5,
+                "ZC": 153.0,
+                "ZS": 0.0,
+                "ZW": 102.0
+              },
+              "fills_by_root": {
+                "CL": 31,
+                "GC": 9,
+                "NG": 12,
+                "SI": 0,
+                "HG": 20,
+                "ZC": 18,
+                "ZS": 0,
+                "ZW": 12
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 2352,
+                "hold_band": 711,
+                "stop_cap": 67,
+                "gap_cap": 11,
+                "fear_rising_timing_gate": 5
+              },
+              "traded_days": 306,
+              "traded_excess_sharpe": -1.372,
+              "traded_psr_gt_zero": 0.126
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 8.91,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -0.73,
+              "excess_sharpe": -0.347,
+              "psr_gt_zero": 0.304,
+              "max_dd_pct": -0.79,
+              "avg_gross_x": 0.038,
+              "max_gross_x": 0.2,
+              "avg_margin_util_pct": 0.38,
+              "max_margin_util_pct": 1.9,
+              "fees": 134.1,
+              "roll_costs": 33.15,
+              "total_cost_usd": 296.85,
+              "total_cost_bps": 11.87,
+              "fills": 115,
+              "closed_trades": 43,
+              "stop_exits": 7,
+              "fear_ablation_pct": -1.17,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "GC": 1750.1,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "ZC": -752.0,
+                "HG": -848.55,
+                "CL": -1881.9
+              },
+              "gross_pnl_by_root": {
+                "CL": -1813.0,
+                "GC": 1798.5,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": -783.75,
+                "ZC": -650.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 68.9,
+                "GC": 48.4,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 64.8,
+                "ZC": 102.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 40,
+                "GC": 34,
+                "NG": 0,
+                "SI": 0,
+                "HG": 29,
+                "ZC": 12,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "hold_band": 705,
+                "lot_rounding": 3205,
+                "stop_cap": 82
+              },
+              "traded_days": 346,
+              "traded_excess_sharpe": -0.548,
+              "traded_psr_gt_zero": 0.304
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 10.55,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": 0.89,
+              "excess_sharpe": 0.513,
+              "psr_gt_zero": 0.772,
+              "max_dd_pct": -0.33,
+              "avg_gross_x": 0.021,
+              "max_gross_x": 0.17,
+              "avg_margin_util_pct": 0.15,
+              "max_margin_util_pct": 1.2,
+              "fees": 63.75,
+              "roll_costs": 8.85,
+              "total_cost_usd": 106.88,
+              "total_cost_bps": 4.27,
+              "fills": 69,
+              "closed_trades": 32,
+              "stop_exits": 1,
+              "fear_ablation_pct": -3.78,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 2145.0,
+                "CL": 568.6,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "GC": -561.1
+              },
+              "gross_pnl_by_root": {
+                "CL": 601.0,
+                "GC": -523.5,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 2178.13,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 32.4,
+                "GC": 37.6,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 33.13,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 22,
+                "GC": 26,
+                "NG": 0,
+                "SI": 0,
+                "HG": 21,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "hold_band": 567,
+                "lot_rounding": 3530,
+                "stop_cap": 15
+              },
+              "traded_days": 265,
+              "traded_excess_sharpe": 1.059,
+              "traded_psr_gt_zero": 0.772
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -2457.0,
+          "grain_gross_pnl_usd": -2100.0,
+          "grain_fills": 42,
+          "grain_loss_share_of_losers": 0.358,
+          "zc_fills": 30,
+          "zc_net_pnl_usd": -1780.0,
+          "zc_net_pnl_per_fill": -59.33
+        }
+      },
+      "C1": {
+        "walk_forward": {
+          "label": "balanced [C1 trend]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.53,
+          "median_excess_sharpe": -0.677,
+          "std_excess_sharpe": 1.014,
+          "min_excess_sharpe": -1.463,
+          "max_excess_sharpe": 0.7,
+          "positive_folds": 1,
+          "pooled_excess_sharpe": -0.71,
+          "pooled_psr_gt_zero": 0.063,
+          "mean_vs_tbill_pct": -1.61,
+          "mean_max_dd_pct": -1.37,
+          "worst_max_dd_pct": -2.04,
+          "mean_avg_gross_x": 0.079,
+          "peak_max_gross_x": 0.48,
+          "total_fees": 1227.65,
+          "total_roll_costs": 181.3,
+          "total_cost_usd": 3255.89,
+          "total_fills": 984,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.518,
+          "calendar_pooled_psr_gt_zero": 0.063,
+          "traded_oos_days": 1592,
+          "n_trials": 20,
+          "trial_no": 3,
+          "pooled_dsr": 0.0003,
+          "pooled_dsr_sr": -0.0382,
+          "pooled_dsr_sr0": 0.0477,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": 3540.5,
+                "net_pnl_usd": 2702.15,
+                "cost_usd": 838.35,
+                "fills": 465
+              },
+              "GC": {
+                "gross_pnl_usd": -1912.0,
+                "net_pnl_usd": -2163.55,
+                "cost_usd": 251.55,
+                "fills": 147
+              },
+              "NG": {
+                "gross_pnl_usd": -4455.0,
+                "net_pnl_usd": -4955.25,
+                "cost_usd": 500.25,
+                "fills": 69
+              },
+              "SI": {
+                "gross_pnl_usd": -7927.5,
+                "net_pnl_usd": -8141.65,
+                "cost_usd": 214.15,
+                "fills": 48
+              },
+              "HG": {
+                "gross_pnl_usd": 4578.75,
+                "net_pnl_usd": 4263.4,
+                "cost_usd": 315.35,
+                "fills": 135
+              },
+              "ZC": {
+                "gross_pnl_usd": -4618.75,
+                "net_pnl_usd": -5478.5,
+                "cost_usd": 859.75,
+                "fills": 96
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": -875.0,
+                "net_pnl_usd": -1079.0,
+                "cost_usd": 204.0,
+                "fills": 24
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 181,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 155,
+                "gross_pnl_usd": -10039.0,
+                "net_pnl_usd": -10492.65,
+                "cost_usd": 459.65,
+                "excess_sharpe": -1.463,
+                "traded_excess_sharpe": -4.439,
+                "gate_blocks": {
+                  "sentiment_gate": 1091,
+                  "roll_window": 130,
+                  "lot_rounding": 804,
+                  "fear_rising_timing_gate": 40,
+                  "edge_below_cost": 4,
+                  "hold_band": 4
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 471,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 366,
+                "gross_pnl_usd": -8194.25,
+                "net_pnl_usd": -9997.2,
+                "cost_usd": 1813.95,
+                "excess_sharpe": -1.25,
+                "traded_excess_sharpe": -1.448,
+                "gate_blocks": {
+                  "lot_rounding": 3021,
+                  "roll_window": 30,
+                  "fear_rising_timing_gate": 33,
+                  "hold_band": 1
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 519,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "SI",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 277,
+                "gross_pnl_usd": 7032.62,
+                "net_pnl_usd": 6386.35,
+                "cost_usd": 682.27,
+                "excess_sharpe": 0.7,
+                "traded_excess_sharpe": 0.735,
+                "gate_blocks": {
+                  "fear_rising_timing_gate": 5,
+                  "lot_rounding": 3282,
+                  "roll_window": 19,
+                  "hold_band": 21,
+                  "stop_cap": 55,
+                  "event_blackout": 2
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 421,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 186,
+                "gross_pnl_usd": -468.37,
+                "net_pnl_usd": -748.9,
+                "cost_usd": 300.02,
+                "excess_sharpe": -0.105,
+                "traded_excess_sharpe": -0.137,
+                "gate_blocks": {
+                  "lot_rounding": 3697,
+                  "roll_window": 14,
+                  "stop_cap": 14,
+                  "hold_band": 4
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 10804,
+              "sentiment_gate": 1091,
+              "roll_window": 193,
+              "fear_rising_timing_gate": 78,
+              "stop_cap": 69,
+              "hold_band": 30,
+              "edge_below_cost": 4,
+              "event_blackout": 2
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 5.29,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -4.35,
+              "excess_sharpe": -1.463,
+              "psr_gt_zero": 0.012,
+              "max_dd_pct": -2.04,
+              "avg_gross_x": 0.065,
+              "max_gross_x": 0.37,
+              "avg_margin_util_pct": 0.81,
+              "max_margin_util_pct": 4.8,
+              "fees": 195.65,
+              "roll_costs": 9.4,
+              "total_cost_usd": 459.65,
+              "total_cost_bps": 18.39,
+              "fills": 155,
+              "closed_trades": 44,
+              "stop_exits": 18,
+              "fear_ablation_pct": -1.07,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 432.05,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "CL": -844.95,
+                "GC": -1758.35,
+                "NG": -2796.25,
+                "SI": -5525.15
+              },
+              "gross_pnl_by_root": {
+                "CL": -727.5,
+                "GC": -1717.5,
+                "NG": -2615.0,
+                "SI": -5461.5,
+                "HG": 482.5,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 117.45,
+                "GC": 40.85,
+                "NG": 181.25,
+                "SI": 63.65,
+                "HG": 50.45,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 65,
+                "GC": 26,
+                "NG": 25,
+                "SI": 18,
+                "HG": 21,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "sentiment_gate": 1091,
+                "roll_window": 130,
+                "lot_rounding": 804,
+                "fear_rising_timing_gate": 40,
+                "edge_below_cost": 4,
+                "hold_band": 4
+              },
+              "traded_days": 181,
+              "traded_excess_sharpe": -4.439,
+              "traded_psr_gt_zero": 0.014
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 5.32,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -4.32,
+              "excess_sharpe": -1.25,
+              "psr_gt_zero": 0.033,
+              "max_dd_pct": -1.82,
+              "avg_gross_x": 0.125,
+              "max_gross_x": 0.48,
+              "avg_margin_util_pct": 1.5,
+              "max_margin_util_pct": 5.4,
+              "fees": 550.45,
+              "roll_costs": 28.0,
+              "total_cost_usd": 1813.95,
+              "total_cost_bps": 72.56,
+              "fills": 366,
+              "closed_trades": 133,
+              "stop_exits": 17,
+              "fear_ablation_pct": -1.31,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 695.55,
+                "ZS": 0.0,
+                "ZW": -1079.0,
+                "GC": -1178.4,
+                "SI": -1201.4,
+                "CL": -1637.95,
+                "NG": -2159.0,
+                "ZC": -3437.0
+              },
+              "gross_pnl_by_root": {
+                "CL": -1321.0,
+                "GC": -1101.0,
+                "NG": -1840.0,
+                "SI": -1071.0,
+                "HG": 795.0,
+                "ZC": -2781.25,
+                "ZS": 0.0,
+                "ZW": -875.0
+              },
+              "cost_by_root": {
+                "CL": 316.95,
+                "GC": 77.4,
+                "NG": 319.0,
+                "SI": 130.4,
+                "HG": 99.45,
+                "ZC": 655.75,
+                "ZS": 0.0,
+                "ZW": 204.0
+              },
+              "fills_by_root": {
+                "CL": 131,
+                "GC": 40,
+                "NG": 44,
+                "SI": 24,
+                "HG": 31,
+                "ZC": 72,
+                "ZS": 0,
+                "ZW": 24
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3021,
+                "roll_window": 30,
+                "fear_rising_timing_gate": 33,
+                "hold_band": 1
+              },
+              "traded_days": 471,
+              "traded_excess_sharpe": -1.448,
+              "traded_psr_gt_zero": 0.034
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 12.16,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 2.52,
+              "excess_sharpe": 0.7,
+              "psr_gt_zero": 0.846,
+              "max_dd_pct": -0.94,
+              "avg_gross_x": 0.079,
+              "max_gross_x": 0.32,
+              "avg_margin_util_pct": 0.76,
+              "max_margin_util_pct": 3.3,
+              "fees": 308.15,
+              "roll_costs": 93.8,
+              "total_cost_usd": 682.27,
+              "total_cost_bps": 27.29,
+              "fills": 277,
+              "closed_trades": 93,
+              "stop_exits": 4,
+              "fear_ablation_pct": 1.76,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 5902.3,
+                "CL": 3652.65,
+                "GC": 288.0,
+                "NG": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "SI": -1415.1,
+                "ZC": -2041.5
+              },
+              "gross_pnl_by_root": {
+                "CL": 3881.5,
+                "GC": 370.5,
+                "NG": 0.0,
+                "SI": -1395.0,
+                "HG": 6013.12,
+                "ZC": -1837.5,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 228.85,
+                "GC": 82.5,
+                "NG": 0.0,
+                "SI": 20.1,
+                "HG": 110.82,
+                "ZC": 204.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 144,
+                "GC": 54,
+                "NG": 0,
+                "SI": 6,
+                "HG": 49,
+                "ZC": 24,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "SI",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "fear_rising_timing_gate": 5,
+                "lot_rounding": 3282,
+                "roll_window": 19,
+                "hold_band": 21,
+                "stop_cap": 55,
+                "event_blackout": 2
+              },
+              "traded_days": 519,
+              "traded_excess_sharpe": 0.735,
+              "traded_psr_gt_zero": 0.846
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 9.36,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": -0.3,
+              "excess_sharpe": -0.105,
+              "psr_gt_zero": 0.438,
+              "max_dd_pct": -0.67,
+              "avg_gross_x": 0.046,
+              "max_gross_x": 0.14,
+              "avg_margin_util_pct": 0.34,
+              "max_margin_util_pct": 1.2,
+              "fees": 173.4,
+              "roll_costs": 50.1,
+              "total_cost_usd": 300.02,
+              "total_cost_bps": 12.0,
+              "fills": 186,
+              "closed_trades": 82,
+              "stop_exits": 1,
+              "fear_ablation_pct": -1.09,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 1532.4,
+                "GC": 485.2,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "HG": -2766.5
+              },
+              "gross_pnl_by_root": {
+                "CL": 1707.5,
+                "GC": 536.0,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": -2711.87,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 175.1,
+                "GC": 50.8,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 54.63,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 125,
+                "GC": 27,
+                "NG": 0,
+                "SI": 0,
+                "HG": 34,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3697,
+                "roll_window": 14,
+                "stop_cap": 14,
+                "hold_band": 4
+              },
+              "traded_days": 421,
+              "traded_excess_sharpe": -0.137,
+              "traded_psr_gt_zero": 0.438
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -6557.5,
+          "grain_gross_pnl_usd": -5493.75,
+          "grain_fills": 120,
+          "grain_loss_share_of_losers": 0.3006,
+          "zc_fills": 96,
+          "zc_net_pnl_usd": -5478.5,
+          "zc_net_pnl_per_fill": -57.07
+        }
+      },
+      "B1+C1": {
+        "walk_forward": {
+          "label": "balanced [B1+C1 risk-parity]",
+          "preset": "balanced",
+          "dataset": "csv_dir:../data/licensed_curve",
+          "margin_model": "cme",
+          "starting_equity": 250000.0,
+          "fractional": false,
+          "anxiety_mult": 0.9,
+          "n_folds": 4,
+          "purge_days": 5,
+          "total_oos_days": 2185,
+          "mean_excess_sharpe": -0.025,
+          "median_excess_sharpe": 0.083,
+          "std_excess_sharpe": 0.847,
+          "min_excess_sharpe": -1.119,
+          "max_excess_sharpe": 0.853,
+          "positive_folds": 2,
+          "pooled_excess_sharpe": -0.146,
+          "pooled_psr_gt_zero": 0.369,
+          "mean_vs_tbill_pct": -0.38,
+          "mean_max_dd_pct": -1.38,
+          "worst_max_dd_pct": -2.2,
+          "mean_avg_gross_x": 0.091,
+          "peak_max_gross_x": 0.52,
+          "total_fees": 1282.3,
+          "total_roll_costs": 204.9,
+          "total_cost_usd": 3337.8,
+          "total_fills": 998,
+          "h5_carry_active": true,
+          "h5_carry_active_pct": 99.8,
+          "calendar_pooled_excess_sharpe": -0.113,
+          "calendar_pooled_psr_gt_zero": 0.369,
+          "traded_oos_days": 1691,
+          "n_trials": 20,
+          "trial_no": 4,
+          "pooled_dsr": 0.0127,
+          "pooled_dsr_sr": -0.0081,
+          "pooled_dsr_sr0": 0.0462,
+          "holdout_days": 756,
+          "holdout_window": "2023-12-11 -> 2026-12-14",
+          "folds_below_min_traded": [],
+          "min_active_roots_for_oos": 4,
+          "attribution": {
+            "by_root": {
+              "CL": {
+                "gross_pnl_usd": 4350.0,
+                "net_pnl_usd": 3401.2,
+                "cost_usd": 948.8,
+                "fills": 470
+              },
+              "GC": {
+                "gross_pnl_usd": 2876.5,
+                "net_pnl_usd": 2544.1,
+                "cost_usd": 332.4,
+                "fills": 195
+              },
+              "NG": {
+                "gross_pnl_usd": 595.0,
+                "net_pnl_usd": 157.25,
+                "cost_usd": 437.75,
+                "fills": 56
+              },
+              "SI": {
+                "gross_pnl_usd": -2165.5,
+                "net_pnl_usd": -2325.2,
+                "cost_usd": 159.7,
+                "fills": 32
+              },
+              "HG": {
+                "gross_pnl_usd": 2008.75,
+                "net_pnl_usd": 1749.6,
+                "cost_usd": 259.16,
+                "fills": 115
+              },
+              "ZC": {
+                "gross_pnl_usd": -6262.5,
+                "net_pnl_usd": -7083.0,
+                "cost_usd": 820.5,
+                "fills": 96
+              },
+              "ZS": {
+                "gross_pnl_usd": 0.0,
+                "net_pnl_usd": 0.0,
+                "cost_usd": 0.0,
+                "fills": 0
+              },
+              "ZW": {
+                "gross_pnl_usd": -975.0,
+                "net_pnl_usd": -1264.0,
+                "cost_usd": 289.0,
+                "fills": 34
+              }
+            },
+            "by_fold": [
+              {
+                "fold": 1,
+                "calendar_span": "2015-04-09 -> 2017-06-07",
+                "oos_days": 546,
+                "traded_days": 181,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG"
+                ],
+                "fills": 149,
+                "gross_pnl_usd": -1167.13,
+                "net_pnl_usd": -1624.65,
+                "cost_usd": 457.52,
+                "excess_sharpe": -0.203,
+                "traded_excess_sharpe": -0.612,
+                "gate_blocks": {
+                  "lot_rounding": 777,
+                  "sentiment_gate": 988,
+                  "roll_window": 117,
+                  "fear_rising_timing_gate": 39,
+                  "entry_threshold": 4,
+                  "edge_below_cost": 1,
+                  "stop_cap": 1,
+                  "hold_band": 1
+                }
+              },
+              {
+                "fold": 2,
+                "calendar_span": "2017-06-08 -> 2019-08-07",
+                "oos_days": 546,
+                "traded_days": 519,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZW"
+                ],
+                "fills": 365,
+                "gross_pnl_usd": -7970.37,
+                "net_pnl_usd": -9679.85,
+                "cost_usd": 1720.22,
+                "excess_sharpe": -1.119,
+                "traded_excess_sharpe": -1.176,
+                "gate_blocks": {
+                  "lot_rounding": 3071,
+                  "edge_below_cost": 11,
+                  "roll_window": 32,
+                  "stop_cap": 42,
+                  "fear_rising_timing_gate": 37,
+                  "gap_cap": 25,
+                  "hold_band": 3
+                }
+              },
+              {
+                "fold": 3,
+                "calendar_span": "2019-08-08 -> 2021-10-06",
+                "oos_days": 546,
+                "traded_days": 527,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "SI",
+                  "HG",
+                  "ZC"
+                ],
+                "fills": 319,
+                "gross_pnl_usd": 4224.62,
+                "net_pnl_usd": 3405.0,
+                "cost_usd": 886.38,
+                "excess_sharpe": 0.369,
+                "traded_excess_sharpe": 0.382,
+                "gate_blocks": {
+                  "fear_rising_timing_gate": 2,
+                  "lot_rounding": 3051,
+                  "roll_window": 16,
+                  "stop_cap": 74,
+                  "event_blackout": 1,
+                  "hold_band": 4
+                }
+              },
+              {
+                "fold": 4,
+                "calendar_span": "2021-10-07 -> 2023-12-08",
+                "oos_days": 547,
+                "traded_days": 464,
+                "eligible_roots": [
+                  "CL",
+                  "GC",
+                  "NG",
+                  "SI",
+                  "HG",
+                  "ZC",
+                  "ZS",
+                  "ZW"
+                ],
+                "active_roots": [
+                  "CL",
+                  "GC",
+                  "HG"
+                ],
+                "fills": 165,
+                "gross_pnl_usd": 5340.13,
+                "net_pnl_usd": 5079.45,
+                "cost_usd": 273.68,
+                "excess_sharpe": 0.853,
+                "traded_excess_sharpe": 1.005,
+                "gate_blocks": {
+                  "lot_rounding": 3715,
+                  "roll_window": 9,
+                  "stop_cap": 37,
+                  "fear_rising_timing_gate": 3,
+                  "hold_band": 11
+                }
+              }
+            ],
+            "gate_blocks_total": {
+              "lot_rounding": 10614,
+              "sentiment_gate": 988,
+              "roll_window": 174,
+              "stop_cap": 154,
+              "fear_rising_timing_gate": 81,
+              "gap_cap": 25,
+              "hold_band": 19,
+              "edge_below_cost": 12,
+              "entry_threshold": 4,
+              "event_blackout": 1
+            }
+          },
+          "folds": [
+            {
+              "fold": 1,
+              "train_window": "2008-02-21 -> 2015-03-31",
+              "train_days": 1792,
+              "purge_days": 5,
+              "oos_window": "2015-04-09 -> 2017-06-07",
+              "oos_days": 546,
+              "total_ret_pct": 8.87,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -0.77,
+              "excess_sharpe": -0.203,
+              "psr_gt_zero": 0.383,
+              "max_dd_pct": -1.24,
+              "avg_gross_x": 0.091,
+              "max_gross_x": 0.46,
+              "avg_margin_util_pct": 1.18,
+              "max_margin_util_pct": 6.2,
+              "fees": 186.65,
+              "roll_costs": 0.0,
+              "total_cost_usd": 457.52,
+              "total_cost_bps": 18.3,
+              "fills": 149,
+              "closed_trades": 39,
+              "stop_exits": 16,
+              "fear_ablation_pct": 0.4,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "HG": 1466.95,
+                "NG": 1212.75,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "SI": -866.3,
+                "GC": -1524.15,
+                "CL": -1913.9
+              },
+              "gross_pnl_by_root": {
+                "CL": -1814.0,
+                "GC": -1471.5,
+                "NG": 1365.0,
+                "SI": -768.5,
+                "HG": 1521.87,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 99.9,
+                "GC": 52.65,
+                "NG": 152.25,
+                "SI": 97.8,
+                "HG": 54.93,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 61,
+                "GC": 32,
+                "NG": 19,
+                "SI": 18,
+                "HG": 19,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 777,
+                "sentiment_gate": 988,
+                "roll_window": 117,
+                "fear_rising_timing_gate": 39,
+                "entry_threshold": 4,
+                "edge_below_cost": 1,
+                "stop_cap": 1,
+                "hold_band": 1
+              },
+              "traded_days": 181,
+              "traded_excess_sharpe": -0.612,
+              "traded_psr_gt_zero": 0.383
+            },
+            {
+              "fold": 2,
+              "train_window": "2008-02-21 -> 2017-05-31",
+              "train_days": 2338,
+              "purge_days": 5,
+              "oos_window": "2017-06-08 -> 2019-08-07",
+              "oos_days": 546,
+              "total_ret_pct": 5.51,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": -4.13,
+              "excess_sharpe": -1.119,
+              "psr_gt_zero": 0.049,
+              "max_dd_pct": -2.2,
+              "avg_gross_x": 0.124,
+              "max_gross_x": 0.52,
+              "avg_margin_util_pct": 1.44,
+              "max_margin_util_pct": 6.5,
+              "fees": 564.6,
+              "roll_costs": 27.75,
+              "total_cost_usd": 1720.22,
+              "total_cost_bps": 68.81,
+              "fills": 365,
+              "closed_trades": 122,
+              "stop_exits": 13,
+              "fear_ablation_pct": -1.72,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "GC": 580.5,
+                "ZS": 0.0,
+                "SI": -418.2,
+                "HG": -1026.8,
+                "NG": -1055.5,
+                "ZW": -1264.0,
+                "CL": -1328.85,
+                "ZC": -5167.0
+              },
+              "gross_pnl_by_root": {
+                "CL": -869.0,
+                "GC": 673.5,
+                "NG": -770.0,
+                "SI": -363.0,
+                "HG": -954.37,
+                "ZC": -4712.5,
+                "ZS": 0.0,
+                "ZW": -975.0
+              },
+              "cost_by_root": {
+                "CL": 459.85,
+                "GC": 93.0,
+                "NG": 285.5,
+                "SI": 55.2,
+                "HG": 72.42,
+                "ZC": 454.5,
+                "ZS": 0.0,
+                "ZW": 289.0
+              },
+              "fills_by_root": {
+                "CL": 156,
+                "GC": 48,
+                "NG": 37,
+                "SI": 12,
+                "HG": 26,
+                "ZC": 52,
+                "ZS": 0,
+                "ZW": 34
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZW"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3071,
+                "edge_below_cost": 11,
+                "roll_window": 32,
+                "stop_cap": 42,
+                "fear_rising_timing_gate": 37,
+                "gap_cap": 25,
+                "hold_band": 3
+              },
+              "traded_days": 519,
+              "traded_excess_sharpe": -1.176,
+              "traded_psr_gt_zero": 0.049
+            },
+            {
+              "fold": 3,
+              "train_window": "2008-02-21 -> 2019-07-31",
+              "train_days": 2884,
+              "purge_days": 5,
+              "oos_window": "2019-08-08 -> 2021-10-06",
+              "oos_days": 546,
+              "total_ret_pct": 10.93,
+              "tbill_ret_pct": 9.64,
+              "vs_tbill_pct": 1.29,
+              "excess_sharpe": 0.369,
+              "psr_gt_zero": 0.705,
+              "max_dd_pct": -1.39,
+              "avg_gross_x": 0.1,
+              "max_gross_x": 0.3,
+              "avg_margin_util_pct": 0.9,
+              "max_margin_util_pct": 3.0,
+              "fees": 379.75,
+              "roll_costs": 143.75,
+              "total_cost_usd": 886.38,
+              "total_cost_bps": 35.45,
+              "fills": 319,
+              "closed_trades": 108,
+              "stop_exits": 5,
+              "fear_ablation_pct": 0.52,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "GC": 3070.95,
+                "CL": 2432.0,
+                "HG": 858.75,
+                "NG": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0,
+                "SI": -1040.7,
+                "ZC": -1916.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 2699.0,
+                "GC": 3169.0,
+                "NG": 0.0,
+                "SI": -1034.0,
+                "HG": 940.62,
+                "ZC": -1550.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 267.0,
+                "GC": 98.05,
+                "NG": 0.0,
+                "SI": 6.7,
+                "HG": 81.88,
+                "ZC": 366.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 167,
+                "GC": 65,
+                "NG": 0,
+                "SI": 2,
+                "HG": 41,
+                "ZC": 44,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "SI",
+                "HG",
+                "ZC"
+              ],
+              "entry_gate_blocks": {
+                "fear_rising_timing_gate": 2,
+                "lot_rounding": 3051,
+                "roll_window": 16,
+                "stop_cap": 74,
+                "event_blackout": 1,
+                "hold_band": 4
+              },
+              "traded_days": 527,
+              "traded_excess_sharpe": 0.382,
+              "traded_psr_gt_zero": 0.705
+            },
+            {
+              "fold": 4,
+              "train_window": "2008-02-21 -> 2021-09-29",
+              "train_days": 3430,
+              "purge_days": 5,
+              "oos_window": "2021-10-07 -> 2023-12-08",
+              "oos_days": 547,
+              "total_ret_pct": 11.77,
+              "tbill_ret_pct": 9.66,
+              "vs_tbill_pct": 2.11,
+              "excess_sharpe": 0.853,
+              "psr_gt_zero": 0.893,
+              "max_dd_pct": -0.67,
+              "avg_gross_x": 0.051,
+              "max_gross_x": 0.14,
+              "avg_margin_util_pct": 0.35,
+              "max_margin_util_pct": 1.0,
+              "fees": 151.3,
+              "roll_costs": 33.4,
+              "total_cost_usd": 273.68,
+              "total_cost_bps": 10.95,
+              "fills": 165,
+              "closed_trades": 75,
+              "stop_exits": 3,
+              "fear_ablation_pct": 0.06,
+              "breaker_trips": 0,
+              "locked": false,
+              "pnl_by_root": {
+                "CL": 4211.95,
+                "HG": 450.7,
+                "GC": 416.8,
+                "NG": 0.0,
+                "SI": 0.0,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "gross_pnl_by_root": {
+                "CL": 4334.0,
+                "GC": 505.5,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 500.63,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "cost_by_root": {
+                "CL": 122.05,
+                "GC": 88.7,
+                "NG": 0.0,
+                "SI": 0.0,
+                "HG": 49.93,
+                "ZC": 0.0,
+                "ZS": 0.0,
+                "ZW": 0.0
+              },
+              "fills_by_root": {
+                "CL": 86,
+                "GC": 50,
+                "NG": 0,
+                "SI": 0,
+                "HG": 29,
+                "ZC": 0,
+                "ZS": 0,
+                "ZW": 0
+              },
+              "eligible_roots": [
+                "CL",
+                "GC",
+                "NG",
+                "SI",
+                "HG",
+                "ZC",
+                "ZS",
+                "ZW"
+              ],
+              "active_roots": [
+                "CL",
+                "GC",
+                "HG"
+              ],
+              "entry_gate_blocks": {
+                "lot_rounding": 3715,
+                "roll_window": 9,
+                "stop_cap": 37,
+                "fear_rising_timing_gate": 3,
+                "hold_band": 11
+              },
+              "traded_days": 464,
+              "traded_excess_sharpe": 1.005,
+              "traded_psr_gt_zero": 0.893
+            }
+          ]
+        },
+        "diagnostics": {
+          "grain_net_pnl_usd": -8347.0,
+          "grain_gross_pnl_usd": -7237.5,
+          "grain_fills": 130,
+          "grain_loss_share_of_losers": 0.7821,
+          "zc_fills": 96,
+          "zc_net_pnl_usd": -7083.0,
+          "zc_net_pnl_per_fill": -73.78
+        }
+      }
+    },
+    "verdict": {
+      "B1_delta_vs_H5_exsh": 0.496,
+      "B1_margin_ge_030": true,
+      "B1_grains_not_dominant_loss": true,
+      "B1_not_zc_volume_trick": false,
+      "B1_pass": false,
+      "kill_B": true,
+      "C1_delta_vs_H6_exsh": -0.174,
+      "C1_margin_ge_030": false,
+      "C1_fills": 984,
+      "H6_fills": 1419,
+      "C1_turnover_le_H6": true,
+      "C1_pass": false,
+      "kill_C": true,
+      "Base_pooled_exsh": -0.335,
+      "B1_plus_C1_pooled_exsh": -0.146,
+      "B1_plus_C1_delta_vs_Base_exsh": 0.189,
+      "B1_plus_C1_pre_holdout_ge_zero": false,
+      "open_holdout_authorized": false,
+      "pivot_to_option_a_breadth": true,
+      "holdout_window_reserved": "2023-12-11 -> 2026-12-14"
+    }
+  },
+  "holdout_evaluation": null,
+  "anxiety_ablation": null,
+  "trim_ablation": null,
+  "fear_calibration": null,
+  "stress_suite": null,
+  "sentinel_replay": []
+}

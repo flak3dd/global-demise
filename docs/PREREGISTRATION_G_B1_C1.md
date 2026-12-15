@@ -100,3 +100,42 @@ Evaluated identically under Step G (`--next-open`, `$250k` whole-lot CME, pre-20
    - Continue only if **`B1+C1` traded pooled ExSh `>= 0.00`** on pre-2023 folds, **AND** when the one-shot `2023–26` confirmation holdout is opened once, holdout ExSh **`>= 0.00`**.
    - If `B1+C1 < 0` on pre-2023 folds, **do not open the holdout for further tuning** — commit the failure artifacts transparently and pivot to **Option A** (breadth expansion to 28–35 markets).
 4. **No cheating levers:** No root deletion, no `sigma_target` increase, no `ANXIETY` lift, no profile switch to `active`, no hiding failed runs. Every run enters `data/trial_registry.jsonl` and is committed as a repo artifact regardless of pass/fail.
+
+---
+
+## 6. Executed Results & Verdict (2026-12-15, Commit `0d19916`)
+
+- **Verdict:** **`KILL B` + `KILL C` — `B1+C1` FAILED pre-holdout continuation (`-0.146 < 0.00`).**
+- **Holdout status:** **`2023-12-11 -> 2026-12-14` (`756d`) NOT OPENED** (`data/holdout_consumed.jsonl` absent; `holdout_evaluations = 0`).
+- **Live capital status:** **BLOCKED** (unchanged).
+- **Trial registry:** `data/trial_registry.jsonl` rows `trial_no = 2` (`B1`), `3` (`C1`), `4` (`B1+C1`), DSR evaluated at `M = 20`.
+- **Artifacts committed:** `data/prereg_bc_comparison_250k_cme.json` (primary), `data/prereg_bc_comparison_250k_frac.json` (fractional diagnostic).
+
+### Primary Endpoint (`$250k` Whole-Lot CME, `--next-open`, 4 Pre-Holdout Folds `2015-04-09 -> 2023-12-08`)
+
+| Arm | Traded ExSh | Cal ExSh | PSR (>0) | DSR (`M=20`) | Pos Folds | Fills | Cost (USD) | Grains Net (Loss Share) | `ZC` Net / Fills (`$/fill`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `H5-only` (ref) | `-0.636` | `-0.431` | `0.103` | `0.0008` | `1/4` | `952` | `$4,051` | `-$10,288` (`63.0%`) | `-$8,206 / 156` (`-$52.60`) |
+| `H6-only` (ref) | `-0.536` | `-0.424` | `0.105` | `0.0008` | `1/4` | `1,419` | `$4,309` | `-$6,056` (`33.3%`) | `-$5,835 / 132` (`-$44.20`) |
+| `Base` (`H5+H6`) | `-0.335` | `-0.253` | `0.228` | `0.0041` | `2/4` | `1,017` | `$3,344` | `-$9,161` (`75.6%`) | `-$7,916 / 116` (`-$68.24`) |
+| **`B1`** | **`-0.140`** | `-0.068` | `0.420` | `0.0179` | `2/4` | `356` | `$1,279` | `-$2,457` (`35.8%`) | `-$1,780 / 30` (`-$59.33`) |
+| **`C1`** | **`-0.710`** | `-0.518` | `0.063` | `0.0003` | `1/4` | `984` | `$3,256` | `-$6,558` (`30.1%`) | `-$5,479 / 96` (`-$57.07`) |
+| **`B1+C1`** | **`-0.146`** | `-0.113` | `0.369` | `0.0127` | `2/4` | `998` | `$3,338` | `-$8,347` (`78.2%`) | `-$7,083 / 96` (`-$73.78`) |
+
+### Diagnostic Shadow (`$250k` Fractional CME, Reported Only — Not Judged)
+
+| Arm | Traded ExSh | Cal ExSh | PSR (>0) | DSR (`M=20`) | Pos Folds | Fills | Cost (USD) | Grains Net (Loss Share) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `H5-only` (ref) | `-0.516` | `-0.429` | `0.102` | `0.0007` | `1/4` | `5,175` | `$8,553` | `-$21,832` (`73.3%`) |
+| `H6-only` (ref) | `-0.496` | `-0.413` | `0.112` | `0.0009` | `1/4` | `6,996` | `$9,378` | `-$14,263` (`44.1%`) |
+| `Base` (`H5+H6`) | `-0.562` | `-0.468` | `0.084` | `0.0005` | `0/4` | `6,151` | `$7,137` | `-$18,369` (`64.7%`) |
+| **`B1`** | **`+0.103`** | `+0.081` | `0.594` | `0.0481` | `2/4` | `1,633` | `$2,929` | `-$4,488` (`54.6%`) |
+| **`C1`** | **`-0.516`** | `-0.430` | `0.103` | `0.0008` | `1/4` | `6,151` | `$5,901` | `-$15,664` (`50.0%`) |
+| **`B1+C1`** | **`-0.190`** | `-0.158` | `0.320` | `0.0089` | `2/4` | `5,538` | `$7,306` | `-$17,304` (`89.2%`) |
+
+### Kill-Criteria Evaluation & Next Path
+
+1. **`B1` — FAIL (`KILL B`):** Beat `H5-only` by `+0.496` whole-lot (`+0.619` fractional) and cut turnover by `63%`, confirming cross-sectional 12m monthly carry is structurally superior to time-series F1–F3 carry — **but** remained negative whole-lot (`-0.140`), failed the anti-volume-trick clause (`ZC` lost `-$59.33/fill` vs `H5`'s `-$52.60/fill`), and still lost `-$4,488` (`54.6%` loss share) in grains even when fractional sizing enabled all 8 roots (`+0.103`, `DSR = 0.048`). Per §5, do not tune carry parameters further on 8 markets.
+2. **`C1` — FAIL (`KILL C`):** Cut fills by `30.7%` (`984 <= 1,419`), **but** degraded pooled ExSh (`-0.710` vs `-0.536`, `dH6 = -0.174`; fractional `-0.516` vs `-0.496`). Per §5, do not sweep trend lookbacks or bands on 8 markets.
+3. **`B1+C1` — FAIL (`Pivot to Option A`):** Pooled ExSh `-0.146 < 0.00` (fractional `-0.190 < 0.00`), with grains driving `78.2%` (whole-lot) / `89.2%` (fractional) of all losses. Holdout remains unopened; **8-market carry+trend surgery is closed, and Option A (breadth expansion to 20–35+ cross-asset markets including rates, FX, equity indices, softs, livestock, and refined energy) becomes the primary development path.**
+
