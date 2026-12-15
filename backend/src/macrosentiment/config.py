@@ -442,6 +442,8 @@ class Settings:
     anxiety_mult: float = 0.90  # MSA_ANXIETY_MULT: REGIME_MULTIPLIER[ANXIETY] (lifted 0.65 -> 0.90)
     # Pre-registered research direction-book variant: "base" (default H5/H6) | "B1" | "C1" | "B1+C1".
     direction_variant: Literal["base", "B1", "C1", "B1+C1"] = "base"
+    # Pre-registered Program F1 fear-architecture switch: "base" | "no_fear" | "decoupled_sym" | "adverse_only".
+    fear_mode: Literal["base", "no_fear", "decoupled_sym", "adverse_only"] = "base"
 
     # Staged live pilot capital limits & operational resilience controls (enforced in live mode)
     live_pilot_stage: int = 1  # MSA_LIVE_PILOT_STAGE: 0=shadow, 1=micro pilot ($25k), 2=limited, 3=production
@@ -763,6 +765,8 @@ def effective_config(
         cfg["sizing_overrides"] = sizing_overrides
     if settings.direction_variant != "base":
         cfg["direction_variant"] = settings.direction_variant
+    if settings.fear_mode != "base":
+        cfg["fear_mode"] = settings.fear_mode
     return cfg
 
 

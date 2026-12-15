@@ -84,3 +84,40 @@ Evaluated exclusively on the primary `fin14_C1 @ $1M` benchmark (with the `core8
    - If `F1_base` beats both new arms, keep the existing coupled architecture unchanged.
    - **Hard anti-tuning rule:** No sweeping `ret_5d_z` to `3d/10d/20d`, no adding a deadband around `0.0`, no re-tuning `kappa` or `floor`, and no blending `skew_sign` post-hoc.
 4. **Holdout firewall:** Regardless of which architecture wins, the `2023-12-13 -> 2026-12-15` confirmation holdout remains **LOCKED** until a separate Financials-Trend Pivot pre-registration is frozen and signed off.
+
+---
+
+## 5. Recorded Pre-Holdout Results & Architecture Verdict (2026-12-16, Commit `a3fc4e8` -> `M = 30..34`)
+
+Executed strictly under the frozen specification (`holdout_days = 756` locked untouched `2023-12-13 -> 2026-12-15`, `--next-open`, full 2006+ COT `44,936` PIT rows; artifacts: `data/prereg_f1_adverse_fear.json`, `data/trial_registry.jsonl` trials `30..34`). **`F1_base` reproduced Trial 16 bit-for-bit (`+0.733` ExSh, `PSR = 0.979`, `5/5` folds, `1,682` fills, `+$147,023.48` net).**
+
+### 5.1 Primary Deciding Benchmark (`fin14_C1 @ $1M` Whole-Lot, `prefer_micro=False`, 5 Purged Folds)
+
+| Arm | Trial (`M`) | Traded ExSh | Cal ExSh | PSR (>0) | DSR (`M`) | Ann Vol | CVaR95 (d) | TailRatio (`CVaR/σ`) | Worst DD | DD/Vol | Calmar (Ex) | Pos Folds | Fills | Cost | Net PnL | Verdict |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`F1_base`** *(Control)* | `29` *(0 new)* | **`+0.733`** | **`+0.664`** | **`0.979`** | **`0.487`** | `2.18%` | **`0.3244%`** | **`2.3654`** | `-2.78%` | `1.277` | **`+0.515`** | **`5/5`** | **`1,682`** | **`$15,531`** | **`+$147,023`** | **KEEP (`base` wins)** |
+| `F1_no_fear` | `30` | `+0.508` | `+0.471` | `0.923` | `0.264` | `2.44%` | `0.3701%` | `2.4112` | `-2.78%` | `1.141` | `+0.405` | `4/5` | `1,985` | `$18,719` | `+$119,211` | *(Control: `-0.225` vs `base`)* |
+| `F1_decoupled_sym` | `31` | `+0.559` | `+0.515` | `0.940` | `0.304` | `2.37%` | `0.3618%` | `2.4272` | `-2.78%` | `1.175` | `+0.431` | `5/5` | `1,847` | `$16,722` | `+$126,440` | **KILL** (`Δ=-0.174` vs `base`) |
+| `F1_adverse_only` | `32` | `+0.555` | `+0.513` | `0.940` | `0.297` | `2.40%` | `0.3661%` | `2.4195` | `-2.78%` | `1.157` | `+0.435` | `5/5` | `1,948` | `$18,083` | `+$126,144` | **KILL** (`Δ=-0.178` vs `base`) |
+
+- **Per-sector & per-fold attribution (`fin14_C1 @ $1M`):**
+  - `F1_base`: Equities `+$67,512` (`298` fills), Rates **`+$70,368`** (`481`), FX **`+$9,144`** (`903`); Folds `[+0.762, +1.194, +0.108, +0.516, +0.537]`.
+  - `F1_no_fear`: Equities `+$82,052` (`419`), Rates `+$46,393` (`547`), FX `-$9,234` (`1,019`); Folds `[+0.132, +1.265, -0.196, +0.379, +0.470]`.
+  - `F1_decoupled_sym`: Equities `+$80,220` (`392`), Rates `+$48,384` (`504`), FX `-$2,164` (`951`); Folds `[+0.270, +1.171, +0.051, +0.378, +0.429]`.
+  - `F1_adverse_only`: Equities `+$83,346` (`407`), Rates `+$48,620` (`548`), FX `-$5,822` (`993`); Folds `[+0.164, +1.204, +0.031, +0.425, +0.453]`.
+
+### 5.2 Diagnostic Cross-Checks (Non-Deciding)
+
+| Benchmark | Arm | Trial (`M`) | Traded ExSh | PSR (>0) | Ann Vol | TailRatio | DD/Vol | Pos Folds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `fin14_C1 @ $250k` frac | `base` | `32` *(0 new)* | `+0.325` | `0.837` | `2.84%` | `2.4676` | `1.093` | `2/5` |
+| `fin14_C1 @ $250k` frac | `adverse_only` | `33` | `+0.272` | `0.794` | `3.18%` | `2.4845` | `1.341` | `3/5` |
+| `core8` 18y licensed (`$250k`) | `base` | `33` *(0 new)* | `-0.166` | `0.328` | `1.35%` | `2.4896` | `0.924` | `1/5` |
+| `core8` 18y licensed (`$250k`) | `adverse_only` | `34` | `-0.388` | `0.142` | `1.51%` | `2.5471` | `0.941` | `1/5` |
+
+### 5.3 Binding Verdict & Architectural Readout
+- **Decision:** **`KILL_ADVERSE_AND_DECOUPLED_KEEP_F1_BASE`** (`adopted_fear_mode_for_fin14_1m = "base"`). Both `F1_adverse_only` (`ΔExSh = -0.178`) and `F1_decoupled_sym` (`ΔExSh = -0.174`) failed clearly against `F1_base` on both `ExSh` and `TailRatio` (and `adverse_only` degraded both diagnostic tiers as well). Per §4, no post-hoc tuning of `ret_5d_z` lookbacks, buffers, or held-position sign is permitted.
+- **What the factorial design actually proved:**
+  1. **Adverse-only gating adds zero edge** once decoupled (`F1_adverse_only +0.555` vs `F1_decoupled_sym +0.559`, `Δ = -0.004`).
+  2. **The existing coupled Fear + Schmitt-trigger architecture (`F1_base`) delivers genuine, material vol-normalized alpha on `fin14_C1`:** `+0.225` ExSh over pure vol-targeting (`+0.733` vs `+0.508`), beating `F1_no_fear` in `4/5` folds (`5/5` positive vs `4/5`), lowering volatility (`2.18%` vs `2.44%`), lowering unitless `TailRatio` (`2.3654` vs `2.4112`), cutting fills `15%` (`1,682` vs `1,985`), and adding `+$24.0k` on Rates and `+$18.4k` on FX (flipping FX from `-$9.2k` to `+$9.1k`). Roughly `77%` of that lift (`+0.174` of `+0.225`) comes directly from the Schmitt-trigger regime hysteresis/dwell (`m_reg`), not continuous `m_fear` alone (`+0.051`).
+  3. **Financials-Trend Pivot readiness:** We now enter any Financials-Trend Pivot pre-registration with high confidence to **keep the existing coupled `base` fear + Schmitt architecture as-is** (note honest cumulative `DSR = 0.487` at `M = 29` / `~0.45` at `M = 34`, still `< 0.95` before holdout). The `2023-12-13 -> 2026-12-15` confirmation holdout remains **LOCKED AND UNTOUCHED**.

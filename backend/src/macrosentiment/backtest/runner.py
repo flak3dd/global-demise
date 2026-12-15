@@ -58,6 +58,7 @@ from macrosentiment.core.regime import (
 )
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.sentiment_gate import evaluate_sentiment
+from macrosentiment.core.sizing_c import FearMode
 from macrosentiment.core.strategy_spec import CompiledStrategy
 from macrosentiment.core.trial_registry import TrialRegistry
 from macrosentiment.data.commodities_feed import UniverseWarmupBundle
@@ -100,6 +101,7 @@ class BacktestConfig:
     next_open_fills: bool = False  # sensitivity mode: charge close->next_open gap on non-roll fills
     direction_variant: DirectionVariant = "base"  # "base" (H5/H6) | "B1" | "C1" | "B1+C1"
     prefer_micro: bool = True  # False => full-size CME contracts (e.g. $1M+ institutional tiers)
+    fear_mode: FearMode = "base"  # Program F1: "base" | "no_fear" | "decoupled_sym" | "adverse_only"
 
 
 @dataclass
@@ -265,6 +267,12 @@ class WalkForwardResult:
     holdout_window: str = ""
     folds_below_min_traded: list[int] = field(default_factory=list)
     min_active_roots_for_oos: int = 1
+    # Pooled vol-normalized risk & tail metrics (Program F1)
+    pooled_cvar_95_pct: float = 0.0
+    pooled_ann_vol_pct: float = 0.0
+    tail_ratio: float = 0.0  # CVaR95_daily / std_daily (unitless)
+    dd_per_vol: float = 0.0  # |worst_max_dd_pct| / pooled_ann_vol_pct (unitless)
+    excess_calmar: float = 0.0  # pooled excess CAGR / |worst_max_dd_pct|
     attribution: dict[str, Any] = field(default_factory=dict)
     folds: list[FoldResult] = field(default_factory=list)
 
@@ -434,6 +442,8 @@ def _walk_forward_trial_spec(
     }
     if cfg.direction_variant != "base":
         spec["direction_variant"] = cfg.direction_variant
+    if cfg.fear_mode != "base":
+        spec["fear_mode"] = cfg.fear_mode
     if not cfg.prefer_micro:
         spec["prefer_micro"] = False
     return spec
@@ -565,6 +575,7 @@ def _run_window(
                 pre_event_trim_enabled=cfg.pre_event_trim_enabled,
                 require_oos_gate_for_live=False,
                 direction_variant=cfg.direction_variant,
+                fear_mode=cfg.fear_mode,
             )
             store = Store(settings.db_path)
             eng = Engine(settings, store, hub=Hub(), compiled_strategy=cfg.compiled_strategy)
@@ -1466,6 +1477,19 @@ def run_walk_forward_backtest(
         m_trials = max(m_trials, int(trial_row.get("trial_no") or 0))
     avg_carry_pct = round(statistics.fmean(carry_pcts), 1) if carry_pcts else 0.0
     eff_anx = REGIME_MULTIPLIER[Regime.ANXIETY] if cfg.anxiety_mult is None else float(cfg.anxiety_mult)
+    worst_dd_pct = round(min(f.max_dd_pct for f in folds), 2)
+    pooled_daily_std = statistics.stdev(pooled_ex) if len(pooled_ex) >= 2 else 0.0
+    pooled_cvar_daily = cvar(pooled_ex, alpha=0.05) if pooled_ex else 0.0
+    pooled_ann_vol_pct = pooled_daily_std * math.sqrt(252.0) * 100.0
+    tail_ratio = (pooled_cvar_daily / pooled_daily_std) if pooled_daily_std > 1e-12 else 0.0
+    dd_per_vol = (abs(worst_dd_pct) / pooled_ann_vol_pct) if pooled_ann_vol_pct > 1e-9 else 0.0
+    ex_growth = 1.0
+    for r in pooled_ex:
+        ex_growth *= max(1e-6, 1.0 + r)
+    ex_cagr_pct = (
+        ((ex_growth ** (252.0 / len(pooled_ex))) - 1.0) * 100.0 if pooled_ex and ex_growth > 0.0 else 0.0
+    )
+    excess_calmar = (ex_cagr_pct / abs(worst_dd_pct)) if abs(worst_dd_pct) > 1e-9 else 0.0
     return WalkForwardResult(
         label=cfg.label,
         preset=cfg.preset,
@@ -1487,7 +1511,7 @@ def run_walk_forward_backtest(
         pooled_psr_gt_zero=round(pooled_psr, 3),
         mean_vs_tbill_pct=round(statistics.fmean(f.vs_tbill_pct for f in folds), 2),
         mean_max_dd_pct=round(statistics.fmean(f.max_dd_pct for f in folds), 2),
-        worst_max_dd_pct=round(min(f.max_dd_pct for f in folds), 2),
+        worst_max_dd_pct=worst_dd_pct,
         mean_avg_gross_x=round(statistics.fmean(f.avg_gross_x for f in folds), 3),
         peak_max_gross_x=round(max(f.max_gross_x for f in folds), 2),
         total_fees=round(sum(f.fees for f in folds), 2),
@@ -1508,6 +1532,11 @@ def run_walk_forward_backtest(
         holdout_window=holdout_window,
         folds_below_min_traded=folds_below,
         min_active_roots_for_oos=req_roots,
+        pooled_cvar_95_pct=round(pooled_cvar_daily * 100.0, 4),
+        pooled_ann_vol_pct=round(pooled_ann_vol_pct, 4),
+        tail_ratio=round(tail_ratio, 4),
+        dd_per_vol=round(dd_per_vol, 4),
+        excess_calmar=round(excess_calmar, 4),
         attribution=attribution_payload,
         folds=folds,
     )

@@ -176,6 +176,7 @@ from macrosentiment.core.sizing_c import (
     grain_gap_sigma,
     m_fear,
     min_equity_for_one_lot,
+    resolve_direction_fear_controls,
     sector_corr_multiplier,
     target_contracts_detailed,
 )
@@ -493,6 +494,11 @@ class Engine:
         if settings.direction_variant != "base" and (is_live_adapter or settings.feed == "live"):
             raise EngineError(
                 f"direction_variant='{settings.direction_variant}' is research-only (killed pre-holdout) "
+                "and blocked on live feeds and broker adapters."
+            )
+        if settings.fear_mode != "base" and (is_live_adapter or settings.feed == "live"):
+            raise EngineError(
+                f"fear_mode='{settings.fear_mode}' is research-only (Program F1) "
                 "and blocked on live feeds and broker adapters."
             )
         self.redesign_controller: RedesignSleeveController | None = (
@@ -1461,14 +1467,13 @@ class Engine:
             if SPECS[r].sector == spec.sector and (r in self.active_roots or r == root)
         ]
         m_corr = sector_corr_multiplier(sector_peers, slot.regime.state)
-        m_reg = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
+        m_reg_base = self.regime_mult_overrides.get(slot.regime.state.value, self._regime_mult(slot.regime.state))
         m_cb = self.breaker.risk_scale()
         fear_floor = (
             self.compiled_strategy.manifest.fear_sizing.fear_floor
             if self.compiled_strategy is not None
             else self.fear_floor
         )
-        mf = m_fear(feats.f_tilde, kappa=self.fear_kappa, floor=fear_floor)
 
         adv_scale = 1.0
         manifest_filter_ok = True
@@ -1510,6 +1515,17 @@ class Engine:
                 d_eff = 0.0
             if self.direction_deadband > 0.0 and abs(d_eff) < self.direction_deadband:
                 d_eff = 0.0
+
+        mf, m_reg, fr_eff = resolve_direction_fear_controls(
+            fear_mode=self.settings.fear_mode,
+            direction=d_eff,
+            f_smooth=feats.f_tilde,
+            ret_5d_z=feats.ret_5d_z,
+            base_fear_rising=fear_rising(feats, slot.regime.p),
+            base_m_regime=m_reg_base,
+            kappa=self.fear_kappa,
+            floor=fear_floor,
+        )
 
         if root not in self.active_roots:
             return 0, 0.0, "watch_only", m_corr, eff_m_event
@@ -1760,11 +1776,11 @@ class Engine:
         timed = apply_timing(
             cur_pos,
             adjusted_whole,
-            fear_rising(feats, slot.regime.p),
+            fr_eff,
             band=eff_band,
             min_change=self.lot_step or 1.0,
         )
-        if timed != adjusted_whole and fear_rising(feats, slot.regime.p):
+        if timed != adjusted_whole and fr_eff:
             binding = "fear_rising_timing_gate"
 
         return timed, frac, binding, m_corr, eff_m_event
@@ -3734,6 +3750,10 @@ class Engine:
                 f"direction_variant '{self.settings.direction_variant}' is research-only (killed pre-holdout): "
                 "no live capital"
             ]
+        if self.settings.fear_mode != "base":
+            return False, [
+                f"fear_mode '{self.settings.fear_mode}' is research-only (Program F1): no live capital"
+            ]
         if not self._oos_gate_enforced():
             return True, []
         report = self._reload_oos_gate()
@@ -3776,6 +3796,12 @@ class Engine:
             reasons = [
                 f"direction_variant '{self.settings.direction_variant}' is research-only (killed pre-holdout): "
                 "no live capital",
+                *reasons,
+            ]
+        if self.settings.fear_mode != "base":
+            allowed = False
+            reasons = [
+                f"fear_mode '{self.settings.fear_mode}' is research-only (Program F1): no live capital",
                 *reasons,
             ]
         return {

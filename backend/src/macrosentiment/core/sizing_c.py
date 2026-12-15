@@ -5,11 +5,14 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from macrosentiment.config import DEFAULT_FEAR_FLOOR, DEFAULT_FEAR_KAPPA
 from macrosentiment.core.commodity import ContractSpec
 from macrosentiment.core.regime import Regime
 from macrosentiment.core.risk import REGIME_MULTIPLIER, floor_to_step, position_size
+
+FearMode = Literal["base", "no_fear", "decoupled_sym", "adverse_only"]
 
 
 def m_fear(f_smooth: float, kappa: float = DEFAULT_FEAR_KAPPA, floor: float = DEFAULT_FEAR_FLOOR) -> float:
@@ -17,6 +20,43 @@ def m_fear(f_smooth: float, kappa: float = DEFAULT_FEAR_KAPPA, floor: float = DE
     if not math.isfinite(f_smooth):
         return floor
     return min(1.0, max(floor, 1.0 / (1.0 + kappa * max(f_smooth, 0.0))))
+
+
+def is_fear_adverse(direction: float, ret_5d_z: float) -> bool:
+    """Return True when 5-session price stress opposes target signal sign (frozen Program F1 §2).
+
+    Keys strictly off target signal sign ``sign(direction)``; non-finite inputs or flat signal fail safe
+    to ``True`` (adverse).
+    """
+    if not math.isfinite(ret_5d_z) or not math.isfinite(direction) or direction == 0.0:
+        return True
+    sgn = 1.0 if direction > 0.0 else -1.0
+    return (sgn * ret_5d_z) <= 0.0
+
+
+def resolve_direction_fear_controls(
+    *,
+    fear_mode: FearMode,
+    direction: float,
+    f_smooth: float,
+    ret_5d_z: float,
+    base_fear_rising: bool,
+    base_m_regime: float,
+    kappa: float = DEFAULT_FEAR_KAPPA,
+    floor: float = DEFAULT_FEAR_FLOOR,
+) -> tuple[float, float, bool]:
+    """Resolve ``(m_fear_eff, m_regime_eff, fear_rising_eff)`` for the direction book under ``fear_mode``."""
+    if fear_mode == "base":
+        return m_fear(f_smooth, kappa=kappa, floor=floor), base_m_regime, bool(base_fear_rising)
+    if fear_mode == "no_fear":
+        return 1.0, 1.0, False
+    if fear_mode == "decoupled_sym":
+        return m_fear(f_smooth, kappa=kappa, floor=floor), 1.0, bool(base_fear_rising)
+    if fear_mode == "adverse_only":
+        if is_fear_adverse(direction, ret_5d_z):
+            return m_fear(f_smooth, kappa=kappa, floor=floor), 1.0, bool(base_fear_rising)
+        return 1.0, 1.0, False
+    raise ValueError(f"Unknown fear_mode: {fear_mode!r}")
 
 
 def vol_forecast(rv_ewma_ann: float, iv30_ann: float | None, w_iv: float = 0.5) -> float:
