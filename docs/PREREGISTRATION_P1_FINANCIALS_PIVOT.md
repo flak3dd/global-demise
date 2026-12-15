@@ -1,8 +1,8 @@
 # Program P1 Pre-Registration: Financials-Trend Pivot (`fin14_C1 @ $1M` + Coupled `F1_base` Architecture)
 
-- **Status:** **DRAFT — AWAITING SIGN-OFF & FREEZE** (zero P1 LOMO or confirmation-holdout runs executed; `data/holdout_consumed.jsonl` absent)
-- **Date drafted:** 2026-12-16
-- **Baseline commit:** `831f046` (post-Program F1 readout)
+- **Status:** **FROZEN — SIGNED OFF (2026-12-16)** (zero P1 LOMO or confirmation-holdout runs executed prior to freeze; `data/holdout_consumed.jsonl` absent)
+- **Date frozen:** 2026-12-16 (drafted 2026-12-16)
+- **Baseline commit:** `b6d9faa` (post-Program F1 `831f046`)
 - **Dataset:** `data/licensed_cme31/` (`14` CME financial futures, `100.0%` real OHLC from `2014-11/12 -> 2026-12-15`; full 2006+ CFTC PIT COT `44,936` rows; Cboe `VIX` on `ES`)
 - **Confirmation Holdout Window:** `2023-12-13 -> 2026-12-15` (`756` trading sessions — **CURRENTLY LOCKED & UNTOUCHED**)
 - **Live capital status:** **BLOCKED**. Passing this entire programme earns only authorization to run the signed OOS promotion gate + `20`-session IBKR Paper Burn-In — never immediate live funding.
