@@ -80,6 +80,22 @@ def test_stage1_script_has_zero_holdout_consumption_imports() -> None:
             )
 
 
+def test_stage1_registers_single_trial_m35_before_any_walk_forward_run() -> None:
+    """Freeze Amendment A1 §7.1: Stage 1 = one trial (M=35) registered before execution."""
+    mod = _load_stage1_module()
+    assert mod.STAGE1_EXPECTED_PRIOR_M == 34
+    assert mod.STAGE1_TRIAL_KIND == "p1_stage1_lomo_ex2022"
+    src = _SCRIPT_PATH.read_text(encoding="utf-8")
+    main_src = src[src.index("def main()") :]
+    reg_idx = main_src.index("reg.register(")
+    first_wf_idx = main_src.index("run_walk_forward_backtest(")
+    assert reg_idx < first_wf_idx, "Stage 1 trial must be registered before the first walk-forward run"
+    assert "observed=None" in main_src[reg_idx:first_wf_idx]
+    # Underlying 15 walk-forward runs must not each register (they are one trial).
+    assert main_src.count("register_trial=False") == 2
+    assert "register_trial=True" not in main_src
+
+
 def test_stage1_gate_passes_only_when_all_five_criteria_clear() -> None:
     mod = _load_stage1_module()
     base, sec, lomo = _sample_inputs()

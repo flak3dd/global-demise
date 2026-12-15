@@ -9,8 +9,9 @@ Hard governance boundaries enforced by construction:
 2. Strictly pre-holdout (``<= 2023-12-12``): asserts ``holdout_days == 756``,
    ``holdout_window == "2023-12-13 -> 2026-12-15"``, and every fold end date ``<= 2023-12-12``
    on the baseline and all 14 LOMO runs.
-3. Zero new strategy variants (``register_trial=False``): audits the already-frozen ``F1_base``
-   specification (``fin14_C1 @ $1M`` whole-lot, ``prefer_micro=False``) without incrementing M.
+3. Trial accounting (Freeze Amendment A1 §7.1): Stage 1 is ONE registered trial, ``M = 35``,
+   appended to the registry BEFORE the first walk-forward run (``observed=null``) so an aborted run
+   still counts. The 15 underlying walk-forward runs use ``register_trial=False`` (they are one trial).
 4. If Criterion #4 (``LOMO(-ZB) CalExSh >= +0.25`` AND ``Ex-2022 Net > 0``) or any of Criteria
    #1–#5 fail, P1 STOPS here and the confirmation holdout remains permanently locked.
 """
@@ -29,6 +30,7 @@ sys.path.insert(0, str(_REPO_ROOT / "backend" / "src"))
 from macrosentiment.backtest.runner import BacktestConfig, run_walk_forward_backtest  # noqa: E402
 from macrosentiment.backtest.stitched_data import fetch_pit_cot_history, load_contracts_from_csv_dir  # noqa: E402
 from macrosentiment.core.commodity import FINANCIAL_14_ROOTS, SPECS  # noqa: E402
+from macrosentiment.core.oos_gate import current_code_commit  # noqa: E402
 from macrosentiment.core.trial_registry import TrialRegistry  # noqa: E402
 from macrosentiment.data.news_archive import load_archived_news  # noqa: E402
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history  # noqa: E402
@@ -38,6 +40,8 @@ EXPECTED_HOLDOUT_WINDOW = "2023-12-13 -> 2026-12-15"
 PRE_HOLDOUT_MAX_DATE = "2023-12-12"
 LOMO_DROP_TOP1_MIN_CAL_EXSH = 0.25
 TOP1_MAX_SHARE_OF_POS_PNL = 0.55
+STAGE1_EXPECTED_PRIOR_M = 34
+STAGE1_TRIAL_KIND = "p1_stage1_lomo_ex2022"
 
 
 def _sector_rollup(roots: tuple[str, ...], by_root: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -201,6 +205,38 @@ def main() -> int:
 
     reg = TrialRegistry(registry_path)
     m_before = reg.count()
+    if m_before != STAGE1_EXPECTED_PRIOR_M:
+        raise RuntimeError(
+            f"Refusing Stage 1: registry M={m_before}, expected {STAGE1_EXPECTED_PRIOR_M} (A1 §7.1 numbers Stage 1 as M=35)"
+        )
+    # A1 §7.1: register Stage 1 as trial M=35 BEFORE any walk-forward run starts.
+    stage1_row = reg.register(
+        kind=STAGE1_TRIAL_KIND,
+        spec={
+            "prereg_doc": "docs/PREREGISTRATION_P1_FINANCIALS_PIVOT.md",
+            "amendment": "A1",
+            "stage": "stage1_lomo_ex2022",
+            "roots": list(FINANCIAL_14_ROOTS),
+            "starting_equity": 1_000_000.0,
+            "fractional": False,
+            "prefer_micro": False,
+            "direction_variant": "C1",
+            "fear_mode": "base",
+            "n_folds": 5,
+            "purge_days": 5,
+            "holdout_days": EXPECTED_HOLDOUT_DAYS,
+            "dataset": "csv_dir:data/licensed_cme31",
+        },
+        metric="lomo_drop_zb_cal_exsh",
+        threshold=LOMO_DROP_TOP1_MIN_CAL_EXSH,
+        observed=None,
+        meta={"status": "registered_before_execution", "result_artifact": "data/prereg_p1_stage1_lomo.json"},
+        dedupe=False,
+    )
+    stage1_trial_no = int(stage1_row["trial_no"])
+    if stage1_trial_no != STAGE1_EXPECTED_PRIOR_M + 1:
+        raise RuntimeError(f"Stage 1 registered as trial {stage1_trial_no}, expected {STAGE1_EXPECTED_PRIOR_M + 1}")
+    m_stage1 = reg.count()
 
     pits = fetch_pit_cot_history(years=22)
     iv_map: dict[str, dict[date, float]] = {
@@ -218,7 +254,7 @@ def main() -> int:
 
     print(
         f"Program P1 Stage 1 Gate | cme31 ({meta_31.start_date}->{meta_31.end_date}) | "
-        f"COT PIT={len(pits)} | Registry M={m_before} (0 new variants)"
+        f"COT PIT={len(pits)} | Registry M={m_before} -> {m_stage1} (Stage 1 registered as trial #{stage1_trial_no})"
     )
 
     # 1. Baseline 14-root verification (must reproduce F1_base from 831f046)
@@ -232,7 +268,7 @@ def main() -> int:
         min_active_roots_for_oos=4,
         dataset_label="csv_dir:data/licensed_cme31",
         trial_registry=None,
-        n_trials=max(20, m_before),
+        n_trials=max(20, m_stage1),
         register_trial=False,
     )
     _assert_pre_holdout_firewall(base_wf, label="P1_stage1_base")
@@ -274,7 +310,7 @@ def main() -> int:
             min_active_roots_for_oos=4,
             dataset_label="csv_dir:data/licensed_cme31",
             trial_registry=None,
-            n_trials=max(20, m_before),
+            n_trials=max(20, m_stage1),
             register_trial=False,
         )
         _assert_pre_holdout_firewall(lomo_wf, label=f"LOMO_-{drop_r}")
@@ -319,8 +355,8 @@ def main() -> int:
         )
 
     m_after = reg.count()
-    if m_after != m_before:
-        raise RuntimeError(f"Stage 1 unexpectedly altered trial registry ({m_before} -> {m_after})")
+    if m_after != m_stage1:
+        raise RuntimeError(f"Stage 1 unexpectedly altered trial registry ({m_stage1} -> {m_after})")
     if holdout_consumed_path.exists():
         raise RuntimeError("Firewall breach: holdout_consumed.jsonl appeared during Stage 1")
 
@@ -333,8 +369,17 @@ def main() -> int:
     payload = {
         "generated_at": datetime.now(UTC).isoformat(),
         "prereg_doc": "docs/PREREGISTRATION_P1_FINANCIALS_PIVOT.md",
-        "baseline_commit": "5c894ca",
+        "freeze_commit": "5c894ca",
+        "freeze_amendment": "A1 (§7)",
+        "code_commit": current_code_commit(),
         "trial_registry_count": m_after,
+        "stage1_trial": {
+            "trial_no": stage1_trial_no,
+            "kind": STAGE1_TRIAL_KIND,
+            "spec_hash": stage1_row.get("spec_hash"),
+            "registered_ts": stage1_row.get("ts"),
+            "registered_before_execution": True,
+        },
         "baseline_fin14_1m_whole": {
             "roots": list(FINANCIAL_14_ROOTS),
             "gross_pnl_usd": round(
