@@ -118,6 +118,7 @@ def test_escalation_shock_and_weekend_capture_with_deescalation():
     assert mon_snap.escalation_score >= 4.0
     assert mon_snap.d_sup_goldstein < -3.0
     assert mon_snap.d_sup_tone < -2.0
+    assert mon_snap.deescalation_score == 0.0  # negative Goldstein spike must never score as de-escalation
 
     # Next day diplomatic ceasefire / de-escalation spike
     tue_ts = mon_ts + timedelta(days=1)

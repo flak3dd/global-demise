@@ -218,12 +218,15 @@ class TheaterEscalationTracker:
             + 0.20 * max(0.0, -z_sup_tn)
         )
         # De-escalation composite: positive Goldstein & tone shift + yield/coop burst,
-        # dampened when material conflict remains elevated.
-        deesc_score = (
-            0.35 * max(0.0, z_sup_gs)
-            + 0.25 * max(0.0, z_sup_tn)
-            + 0.40 * max(0.0, z_sup_yc)
-        ) * (1.0 if z_sup_mc < 1.5 else 0.25)
+        # strictly gated so negative Goldstein or conflict-dominated spikes never read as relief.
+        if d_sup_gs > 0.0 and z_sup_yc > z_sup_mc and z_sup_mc < 2.0:
+            deesc_score = (
+                0.35 * max(0.0, z_sup_gs)
+                + 0.25 * max(0.0, z_sup_tn)
+                + 0.40 * max(0.0, z_sup_yc - max(0.0, z_sup_mc))
+            )
+        else:
+            deesc_score = 0.0
 
         if record_baseline and coverage_ok and (
             self._last_hist_ts is None or (ts - self._last_hist_ts) >= timedelta(hours=20)
