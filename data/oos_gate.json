@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-14T18:59:43.802644+00:00",
+  "generated_at": "2026-12-14T19:59:06.394491+00:00",
   "dataset": "csv_dir:../data/licensed_curve",
   "oos_window": "2009-02-20 -> 2026-12-14",
   "oos_days": 4486,
@@ -19,8 +19,8 @@
   "signal_suite_passed": false,
   "pooled_psr": 0.222,
   "active_roots_traded": 6,
-  "lomo_drop_top1_exsh": -0.421,
-  "code_commit": "9e0876b",
+  "lomo_drop_top1_exsh": -1.04,
+  "code_commit": "9e0876b-dirty",
   "config_hash": "164fe8873b2beb93",
   "components": {
     "H5+H6": {
@@ -47,14 +47,14 @@
     "H5+H6 direction book failed OOS gate (FAIL (H5+H6): excess Sharpe -0.44 (need > 0) or excess return -13.57% <= 0 over 4486 OOS sessions)",
     "Portfolio excess Sharpe -0.45 / vs T-bill -16.21% failed > 0",
     "Frozen 13-check Signal/LOMO validation suite did not pass",
-    "Signal/LOMO check failed: pooled_excess_sharpe: H5+H6 pooled Excess Sharpe=-0.182 (required >= +0.50)",
+    "Signal/LOMO check failed: pooled_excess_sharpe: H5+H6 pooled Excess Sharpe=-0.397 (required >= +0.50)",
     "Signal/LOMO check failed: pooled_psr_significance: H5+H6 pooled PSR=0.222 (required >= 0.95)",
     "Signal/LOMO check failed: mean_fold_excess_sharpe: H5+H6 mean fold Excess Sharpe=-0.207 (required >= +0.35)",
     "Signal/LOMO check failed: positive_fold_consistency: 1/5 positive folds (required >= 3/5)",
-    "Signal/LOMO check failed: lomo_drop_top1_survival: dropping top-1 (HG) -> pooled ExSh=-0.421 (required >= +0.25); worst LOMO (-CL)=-0.446",
-    "Signal/LOMO check failed: signal_arms_h5_h6_synergy: H5-only=-0.456, H6-only=-0.243, H5+H6=-0.182"
+    "Signal/LOMO check failed: lomo_drop_top1_survival: dropping top-1 (HG) -> pooled ExSh=-1.040 (required >= +0.25); worst LOMO (-CL)=-1.103",
+    "Signal/LOMO check failed: signal_arms_h5_h6_synergy: H5-only=-1.001, H6-only=-0.478, H5+H6=-0.397"
   ],
-  "integrity_sha256": "801c18b291a35a285b8e038cdd6cc41a81f8222c26835a31a3176611920a95ac",
-  "hmac_sha256": "19d2e3477029f75f04aafaa4b0a52bf58146e4f5d88f8fbba97b9a0de2f1126d",
-  "signature_mode": "hmac_sha256"
+  "integrity_sha256": "227df1f60b7f65c051a87d548b73e061446fcd3ff18df35c888b03b1556c0038",
+  "hmac_sha256": null,
+  "signature_mode": "digest_only_unsigned"
 }

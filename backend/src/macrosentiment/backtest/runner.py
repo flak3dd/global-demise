@@ -38,6 +38,7 @@ from macrosentiment.config import (
 )
 from macrosentiment.core.commodity import ET, SPECS, UNIVERSE_ORDER
 from macrosentiment.core.features import CommodityBar, CommodityFeatureEngine, CommodityFeatureParams
+from macrosentiment.core.holdout import HoldoutAlreadyConsumed, HoldoutLock, holdout_spec_hash
 from macrosentiment.core.oos_gate import OOSGateReport, current_code_commit, evaluate_oos_gate
 from macrosentiment.core.regime import (
     CalibrationGuard,
@@ -49,9 +50,10 @@ from macrosentiment.core.regime import (
 from macrosentiment.core.risk import REGIME_MULTIPLIER
 from macrosentiment.core.sentiment_gate import evaluate_sentiment
 from macrosentiment.core.strategy_spec import CompiledStrategy
+from macrosentiment.core.trial_registry import TrialRegistry
 from macrosentiment.data.commodities_feed import UniverseWarmupBundle
 from macrosentiment.engine import Engine, Hub
-from macrosentiment.sentinel.analyst import cvar
+from macrosentiment.sentinel.analyst import cvar, deflated_sharpe
 from macrosentiment.sentinel.challenger import _params as _sentinel_params
 from macrosentiment.sentinel.challenger import replay_book
 from macrosentiment.store import Store
@@ -120,7 +122,11 @@ class BacktestResult:
     locked: bool
     regime_pct: dict[str, float] = field(default_factory=dict)
     pnl_by_root: dict[str, float] = field(default_factory=dict)
+    gross_pnl_by_root: dict[str, float] = field(default_factory=dict)
+    cost_by_root: dict[str, float] = field(default_factory=dict)
     fills_by_root: dict[str, int] = field(default_factory=dict)
+    eligible_roots: list[str] = field(default_factory=list)
+    active_roots: list[str] = field(default_factory=list)
     pnl_by_sleeve: dict[str, float] = field(default_factory=dict)
     h56_excess_sharpe: float = 0.0
     h56_excess_return_pct: float = 0.0
@@ -184,7 +190,17 @@ class FoldResult:
     breaker_trips: int
     locked: bool
     pnl_by_root: dict[str, float] = field(default_factory=dict)
+    gross_pnl_by_root: dict[str, float] = field(default_factory=dict)
+    cost_by_root: dict[str, float] = field(default_factory=dict)
     fills_by_root: dict[str, int] = field(default_factory=dict)
+    eligible_roots: list[str] = field(default_factory=list)
+    active_roots: list[str] = field(default_factory=list)
+    entry_gate_blocks: dict[str, int] = field(default_factory=dict)
+    # Traded-fold awareness: fold statistics recomputed on exposure-only return observations
+    # (flat calendar days add zero information but inflate N). ``traded_days`` counts them.
+    traded_days: int = 0
+    traded_excess_sharpe: float = 0.0
+    traded_psr_gt_zero: float = 0.5
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -221,6 +237,22 @@ class WalkForwardResult:
     total_fills: int
     h5_carry_active: bool
     h5_carry_active_pct: float = 0.0
+    # Traded-fold-aware pooled statistics (exposure-only observations) + calendar reference values.
+    calendar_pooled_excess_sharpe: float = 0.0
+    calendar_pooled_psr_gt_zero: float = 0.5
+    traded_oos_days: int = 0
+    # Deflated Sharpe against the global research-expenditure counter M (trial registry).
+    n_trials: int = 1
+    trial_no: int = 0
+    pooled_dsr: float = 0.0
+    pooled_dsr_sr: float = 0.0
+    pooled_dsr_sr0: float = 0.0
+    # Holdout discipline: tail sessions carved out of the WF folds for one-shot evaluation.
+    holdout_days: int = 0
+    holdout_window: str = ""
+    folds_below_min_traded: list[int] = field(default_factory=list)
+    min_active_roots_for_oos: int = 1
+    attribution: dict[str, Any] = field(default_factory=dict)
     folds: list[FoldResult] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -316,8 +348,13 @@ class StressSuiteResult:
 _REGIME_MULT_LOCK = threading.RLock()
 
 
-def _sharpe_and_psr(daily_excess_rets: Sequence[float]) -> tuple[float, float]:
-    """Annualised Sharpe on daily excess returns + Probabilistic Sharpe Ratio P(SR > 0)."""
+def _sharpe_and_psr(daily_excess_rets: Sequence[float], periods_per_year: float = 252.0) -> tuple[float, float]:
+    """Annualised Sharpe on daily excess returns + Probabilistic Sharpe Ratio P(SR > 0).
+
+    ``periods_per_year`` defaults to 252 calendar sessions. Traded-day (exposure-only) series pass
+    ``252 * calendar_sessions / traded_observations`` so a book that is flat part of the time is not
+    credited with calendar-day compounding it never earned.
+    """
     n = len(daily_excess_rets)
     if n < 5:
         return 0.0, 0.5
@@ -326,13 +363,63 @@ def _sharpe_and_psr(daily_excess_rets: Sequence[float]) -> tuple[float, float]:
     if sd <= 1e-12:
         return 0.0, 0.5
     sr_daily = mu / sd
-    sr_ann = sr_daily * math.sqrt(252.0)
+    sr_ann = sr_daily * math.sqrt(max(1.0, periods_per_year))
     # Bailey & López de Prado (2012) PSR accounting for sample skewness & excess kurtosis
     m3 = statistics.fmean((r - mu) ** 3 for r in daily_excess_rets) / (sd**3)
     m4 = statistics.fmean((r - mu) ** 4 for r in daily_excess_rets) / (sd**4)
     denom_sq = max(1e-9, 1.0 - m3 * sr_daily + ((m4 - 1.0) / 4.0) * (sr_daily**2))
     z = sr_daily * math.sqrt(n - 1) / math.sqrt(denom_sq)
     return sr_ann, _NORM.cdf(z)
+
+
+def _traded_flags(daily_traded: Sequence[bool], n_returns: int) -> list[bool]:
+    """Map an end-of-day exposure mask to the interval returns it covers (conservative OR).
+
+    ``daily_traded[i]`` marks day ``i`` as having fills or a non-zero book. Interval return ``j``
+    (day ``j`` -> ``j+1``) is kept when either endpoint carried exposure.
+    """
+    if not daily_traded:
+        return [True] * n_returns
+    mask = [bool(x) for x in daily_traded]
+    flags: list[bool] = []
+    for j in range(n_returns):
+        lo = mask[j] if j < len(mask) else True
+        hi = mask[j + 1] if j + 1 < len(mask) else mask[-1]
+        flags.append(bool(lo or hi))
+    return flags
+
+
+def _daily_deflated_sharpe(daily_returns: Sequence[float], n_trials: int) -> dict[str, float]:
+    """Bailey & López de Prado deflated Sharpe on a per-period (daily) return series."""
+    return deflated_sharpe(daily_returns, max(1, int(n_trials)))
+
+
+def _walk_forward_trial_spec(
+    cfg: BacktestConfig, *, n_folds: int, purge_days: int, dataset_label: str, holdout_days: int
+) -> dict[str, Any]:
+    """Canonical design fingerprint for the trial registry (excludes cosmetic run labels)."""
+    return {
+        "preset": cfg.preset,
+        "dataset": dataset_label,
+        "margin_model": cfg.margin_model,
+        "sigma_target": cfg.sigma_target,
+        "book_risk_frac": cfg.book_risk_frac,
+        "starting_equity": cfg.starting_equity,
+        "fractional": cfg.fractional,
+        "cal_days": cfg.cal_days,
+        "anxiety_mult": cfg.anxiety_mult,
+        "disable_hyps": list(cfg.disable_hyps),
+        "enable_hyps": list(cfg.enable_hyps),
+        "active_roots": list(cfg.active_roots),
+        "roll_cost_mult": cfg.roll_cost_mult,
+        "next_open_fills": cfg.next_open_fills,
+        "fear_kappa": cfg.fear_kappa,
+        "fear_floor": cfg.fear_floor,
+        "n_folds": int(n_folds),
+        "purge_days": int(purge_days),
+        "holdout_days": int(holdout_days),
+    }
+
 
 
 def _equity_metrics(daily_eq: list[tuple[datetime, float]], start_eq: float, tbill_rate: float) -> dict[str, float]:
@@ -563,6 +650,7 @@ def _run_window(
                 while news_idx < len(archived_news) and archived_news[news_idx].available_ts < pre_cutoff:
                     news_idx += 1
             daily_eq: list[tuple[datetime, float]] = []
+            daily_traded: list[bool] = []
             no_fear_eq_vals: list[float] = [cfg.starting_equity]
             h56_daily_ex: list[float] = []
             h3_daily_ex: list[float] = []
@@ -581,6 +669,8 @@ def _run_window(
             )
             twin_fills_seen: dict[str, int] = {b.name: len(b.recent_fills) for b in twin_books}
             cum_realized_by_sleeve: dict[str, float] = {"H5+H6": 0.0, "H3": 0.0, "other": 0.0}
+            gap_pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+            eligible_roots_seen: set[str] = set()
 
             max_margin_util = 0.0
             max_gross_x = 0.0
@@ -599,6 +689,7 @@ def _run_window(
 
             for day_idx, d_key in enumerate(sorted_days):
                 day_slice = {r: [b] for r, b in oos_by_day[d_key].items()}
+                eligible_roots_seen.update(day_slice.keys())
                 neg_roots_today = [r for r, bl in day_slice.items() if bl[0].close <= 0.0]
                 negative_bars_processed += len(neg_roots_today)
                 day_news = []
@@ -669,13 +760,17 @@ def _run_window(
                             )
                             eng.broker.cash += gap_pnl
                             net_f += gap_pnl
+                            gap_pnl_by_root[fl.root] = gap_pnl_by_root.get(fl.root, 0.0) + gap_pnl
                     if fl.sleeve == "direction" or fl.hypothesis in ("H5+H6", "H5", "H6"):
                         cum_realized_by_sleeve["H5+H6"] += net_f
                     elif fl.hypothesis == "H3" or fl.hypothesis.startswith("RULE:"):
                         cum_realized_by_sleeve["H3"] += net_f
                     else:
                         cum_realized_by_sleeve["other"] += net_f
+                fills_seen_before = fills_seen
                 fills_seen = len(eng.broker.fills)
+                # Traded-day mask: exposure existed if this session filled or the book is non-flat.
+                daily_traded.append(fills_seen > fills_seen_before or eng.broker.gross_notional() > 1e-9)
 
                 if cfg.next_open_fills:
                     for tb in twin_books:
@@ -758,13 +853,34 @@ def _run_window(
                 prev_brk = eng.breaker.state.value
 
             pnl_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
+            cost_by_root: dict[str, float] = {r: 0.0 for r in UNIVERSE_ORDER}
             fills_by_root: dict[str, int] = {r: 0 for r in UNIVERSE_ORDER}
             for fl in eng.broker.fills:
                 pnl_by_root[fl.root] = pnl_by_root.get(fl.root, 0.0) + fl.realized_pnl
                 fills_by_root[fl.root] = fills_by_root.get(fl.root, 0) + 1
+                fl_slip = (
+                    abs(fl.qty) * fl.slippage_pts * SPECS[fl.root].exec_point_value(eng.settings.prefer_micro)
+                    if fl.hypothesis != "ROLL"
+                    else 0.0
+                )
+                cost_by_root[fl.root] = cost_by_root.get(fl.root, 0.0) + fl.commission + fl_slip
+            for r_gp, gp_val in gap_pnl_by_root.items():
+                if abs(gp_val) > 1e-12:
+                    pnl_by_root[r_gp] = pnl_by_root.get(r_gp, 0.0) + gp_val
             for pos in eng.broker.positions.values():
                 pnl_by_root[pos.root] = pnl_by_root.get(pos.root, 0.0) + pos.unrealized_pnl
+            gross_pnl_by_root = {
+                r: round(pnl_by_root.get(r, 0.0) + cost_by_root.get(r, 0.0), 2)
+                for r in UNIVERSE_ORDER
+            }
+            cost_by_root = {r: round(cost_by_root.get(r, 0.0), 2) for r in UNIVERSE_ORDER}
             pnl_by_root = {r: round(v, 2) for r, v in sorted(pnl_by_root.items(), key=lambda kv: -kv[1])}
+            eligible_roots_list = [r for r in UNIVERSE_ORDER if r in eligible_roots_seen]
+            active_roots_list = [
+                r
+                for r in UNIVERSE_ORDER
+                if fills_by_root.get(r, 0) > 0 or abs(pnl_by_root.get(r, 0.0)) > 1e-6
+            ]
 
             pnl_by_sleeve = {
                 "H5+H6": round(prev_h56_cum, 2),
@@ -920,7 +1036,11 @@ def _run_window(
                 locked=locked_final,
                 regime_pct=reg_pct,
                 pnl_by_root=pnl_by_root,
+                gross_pnl_by_root=gross_pnl_by_root,
+                cost_by_root=cost_by_root,
                 fills_by_root=fills_by_root,
+                eligible_roots=eligible_roots_list,
+                active_roots=active_roots_list,
                 pnl_by_sleeve=pnl_by_sleeve,
                 h56_excess_sharpe=round(h56_sharpe, 3),
                 h56_excess_return_pct=round(h56_ex_ret_pct, 2),
@@ -957,6 +1077,7 @@ def _run_window(
                 "market_sanity_faults": sanity_faults,
                 "all_outputs_finite": all_outputs_finite,
                 "roll_count": roll_count,
+                "daily_traded": daily_traded,
             }
             return res, daily_ex_rets, trace
     finally:
@@ -1055,31 +1176,79 @@ def run_walk_forward_backtest(
     n_folds: int = 5,
     purge_days: int = 5,
     dataset_label: str = "stitched_cme_historical",
+    holdout_days: int = 0,
+    min_traded_days_per_fold: int = 10,
+    min_active_roots_for_oos: int = 1,
+    trial_registry: TrialRegistry | None = None,
+    n_trials: int | None = None,
+    register_trial: bool = True,
 ) -> WalkForwardResult:
     """Purged expanding-window walk-forward CV across ``n_folds`` (default >= 5) non-overlapping OOS folds.
 
     Each fold calibrates regime quantile thresholds strictly on data ending ``purge_days`` sessions before
     the test fold starts, advances causal feature buffers across the purge gap without trading, and starts
     fresh at ``cfg.starting_equity`` so fold-level Excess Sharpe, exposure, costs, and drawdowns are clean.
+
+    Traded-fold awareness: fold and pooled Sharpe/PSR statistics are computed on *exposure-only* return
+    observations (sessions with fills or a non-zero book), with the annualisation factor scaled by the
+    calendar/traded density. Flat days add no information but inflate N, so pooling them overstates
+    significance. Calendar-based pooled values are retained alongside (``calendar_*``) for reference.
+
+    Deflated Sharpe (Bailey & López de Prado): pooled DSR is computed against ``n_trials`` — the global
+    research-expenditure counter M. Pass a :class:`TrialRegistry` to persist this evaluation as a
+    registered trial (``register_trial``) and to read M from disk; an explicit ``n_trials`` can raise
+    (never lower) M for trials run outside the registry.
+
+    Holdout discipline: ``holdout_days`` reserves the last N sessions of the sample out of the folds
+    entirely (``holdout_window`` reports the reserved span) for a one-shot ``run_holdout_evaluation``.
+    ``folds_below_min_traded`` flags folds with fewer than ``min_traded_days_per_fold`` exposure
+    observations (a fold too thin to trust must not masquerade as evidence).
     """
     if n_folds < 2:
         raise ValueError("n_folds must be >= 2")
     purge = max(0, int(purge_days))
+    holdout = max(0, int(holdout_days))
     daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days)
     all_dates = sorted({b.ts.astimezone(ET).date() for bars in daily_map.values() for b in bars})
     min_train = max(60, cfg.cal_days)
     oos_start_idx = min_train + purge
-    if len(all_dates) <= oos_start_idx + n_folds * 10:
+    req_roots = max(1, min(int(min_active_roots_for_oos), max(1, len(cfg.active_roots))))
+    if req_roots > 1:
+        # Staggered-entry fold start: advance until >= req_roots active markets each have >= min_train prior bars.
+        root_dates: dict[str, list[date]] = {
+            r: sorted({b.ts.astimezone(ET).date() for b in daily_map.get(r, [])})
+            for r in cfg.active_roots
+            if daily_map.get(r)
+        }
+        ready_dates = sorted(
+            d_list[min_train - 1]
+            for d_list in root_dates.values()
+            if len(d_list) >= min_train
+        )
+        if len(ready_dates) >= req_roots:
+            target_train_end = ready_dates[req_roots - 1]
+            for idx_d, d_val in enumerate(all_dates):
+                if d_val >= target_train_end:
+                    oos_start_idx = max(oos_start_idx, idx_d + 1 + purge)
+                    break
+    if len(all_dates) <= oos_start_idx + n_folds * 10 + holdout:
         raise ValueError(
             f"insufficient history ({len(all_dates)} sessions) for {n_folds} purged folds "
-            f"(min_train={min_train}, purge={purge})"
+            f"+ {holdout}d holdout (min_train={min_train}, purge={purge})"
         )
 
-    oos_dates = all_dates[oos_start_idx:]
+    if holdout:
+        holdout_window = f"{all_dates[len(all_dates) - holdout]} -> {all_dates[-1]}"
+        oos_dates = all_dates[oos_start_idx : len(all_dates) - holdout]
+    else:
+        holdout_window = ""
+        oos_dates = all_dates[oos_start_idx:]
     fold_len = len(oos_dates) // n_folds
     folds: list[FoldResult] = []
     pooled_ex: list[float] = []
+    pooled_ex_traded: list[float] = []
     carry_pcts: list[float] = []
+    folds_below: list[int] = []
 
     for k in range(n_folds):
         s_off = k * fold_len
@@ -1092,7 +1261,7 @@ def run_walk_forward_backtest(
         train_win = f"{all_dates[0]} -> {train_e_date}"
 
         fold_cfg = replace(cfg, label=f"{cfg.label} [fold {k + 1}/{n_folds}]")
-        res, daily_ex, _ = _run_window(
+        res, daily_ex, trace = _run_window(
             bundle,
             fold_cfg,
             dataset_label=dataset_label,
@@ -1100,8 +1269,15 @@ def run_walk_forward_backtest(
             oos_start_date=oos_s_date,
             oos_end_date=oos_e_date,
         )
+        flags = _traded_flags(trace.get("daily_traded") or [], len(daily_ex))
+        fold_traded = [r for r, t in zip(daily_ex, flags, strict=True) if t]
+        fold_density = (252.0 * max(res.oos_days, 1) / len(fold_traded)) if fold_traded else 252.0
+        traded_sr, traded_psr = _sharpe_and_psr(fold_traded, periods_per_year=fold_density)
         carry_pcts.append(res.h5_carry_active_pct)
         pooled_ex.extend(daily_ex)
+        pooled_ex_traded.extend(fold_traded)
+        if len(fold_traded) < max(1, int(min_traded_days_per_fold)):
+            folds_below.append(k + 1)
         folds.append(
             FoldResult(
                 fold=k + 1,
@@ -1131,12 +1307,98 @@ def run_walk_forward_backtest(
                 breaker_trips=res.breaker_trips,
                 locked=res.locked,
                 pnl_by_root=res.pnl_by_root,
+                gross_pnl_by_root=res.gross_pnl_by_root,
+                cost_by_root=res.cost_by_root,
                 fills_by_root=res.fills_by_root,
+                eligible_roots=res.eligible_roots,
+                active_roots=res.active_roots,
+                entry_gate_blocks=res.entry_gate_blocks,
+                traded_days=len(fold_traded),
+                traded_excess_sharpe=round(traded_sr, 3),
+                traded_psr_gt_zero=round(traded_psr, 3),
             )
         )
 
+    # Standard per-root and per-fold attribution summary (Step G default artifact).
+    attr_by_root: dict[str, dict[str, Any]] = {}
+    for r in UNIVERSE_ORDER:
+        r_net = round(sum(float(f.pnl_by_root.get(r, 0.0)) for f in folds), 2)
+        r_gross = round(sum(float(f.gross_pnl_by_root.get(r, 0.0)) for f in folds), 2)
+        r_cost = round(sum(float(f.cost_by_root.get(r, 0.0)) for f in folds), 2)
+        r_fills = sum(int(f.fills_by_root.get(r, 0)) for f in folds)
+        attr_by_root[r] = {
+            "gross_pnl_usd": r_gross,
+            "net_pnl_usd": r_net,
+            "cost_usd": r_cost,
+            "fills": r_fills,
+        }
+    attr_gate_blocks: dict[str, int] = {}
+    attr_by_fold: list[dict[str, Any]] = []
+    for f in folds:
+        for gk, gv in f.entry_gate_blocks.items():
+            attr_gate_blocks[gk] = attr_gate_blocks.get(gk, 0) + int(gv)
+        attr_by_fold.append(
+            {
+                "fold": f.fold,
+                "calendar_span": f.oos_window,
+                "oos_days": f.oos_days,
+                "traded_days": f.traded_days,
+                "eligible_roots": list(f.eligible_roots),
+                "active_roots": list(f.active_roots),
+                "fills": f.fills,
+                "gross_pnl_usd": round(sum(f.gross_pnl_by_root.values()), 2),
+                "net_pnl_usd": round(sum(f.pnl_by_root.values()), 2),
+                "cost_usd": round(f.total_cost_usd, 2),
+                "excess_sharpe": f.excess_sharpe,
+                "traded_excess_sharpe": f.traded_excess_sharpe,
+                "gate_blocks": dict(f.entry_gate_blocks),
+            }
+        )
+    attribution_payload = {
+        "by_root": attr_by_root,
+        "by_fold": attr_by_fold,
+        "gate_blocks_total": dict(sorted(attr_gate_blocks.items(), key=lambda kv: -kv[1])),
+    }
+
     sharpes = [f.excess_sharpe for f in folds]
-    pooled_sr, pooled_psr = _sharpe_and_psr(pooled_ex)
+    calendar_sr, calendar_psr = _sharpe_and_psr(pooled_ex)
+    calendar_days_total = sum(f.oos_days for f in folds)
+    pooled_density = (
+        252.0 * max(calendar_days_total, 1) / len(pooled_ex_traded) if pooled_ex_traded else 252.0
+    )
+    pooled_sr, pooled_psr = (
+        _sharpe_and_psr(pooled_ex_traded, periods_per_year=pooled_density)
+        if len(pooled_ex_traded) >= 5
+        else (calendar_sr, calendar_psr)
+    )
+    # Deflated Sharpe vs the global research-expenditure counter M (registry count includes this run).
+    prior_trials = trial_registry.count() if trial_registry is not None else 0
+    explicit_trials = max(0, int(n_trials)) if n_trials is not None else 0
+    m_trials = max(
+        1,
+        prior_trials + (1 if (trial_registry is not None and register_trial) else 0),
+        explicit_trials,
+    )
+    dsr = _daily_deflated_sharpe(pooled_ex_traded or pooled_ex, m_trials)
+    trial_row: dict[str, Any] | None = None
+    if trial_registry is not None and register_trial:
+        trial_row = trial_registry.register(
+            kind="walk_forward",
+            spec=_walk_forward_trial_spec(
+                cfg, n_folds=n_folds, purge_days=purge, dataset_label=dataset_label, holdout_days=holdout
+            ),
+            metric="pooled_dsr",
+            threshold=0.95,
+            observed=dsr["dsr"],
+            meta={
+                "pooled_excess_sharpe": round(pooled_sr, 3),
+                "pooled_psr_gt_zero": round(pooled_psr, 3),
+                "traded_oos_days": len(pooled_ex_traded),
+                "total_oos_days": calendar_days_total,
+                "n_trials": m_trials,
+            },
+        )
+        m_trials = max(m_trials, int(trial_row.get("trial_no") or 0))
     avg_carry_pct = round(statistics.fmean(carry_pcts), 1) if carry_pcts else 0.0
     eff_anx = REGIME_MULTIPLIER[Regime.ANXIETY] if cfg.anxiety_mult is None else float(cfg.anxiety_mult)
     return WalkForwardResult(
@@ -1149,7 +1411,7 @@ def run_walk_forward_backtest(
         anxiety_mult=round(eff_anx, 3),
         n_folds=len(folds),
         purge_days=purge,
-        total_oos_days=sum(f.oos_days for f in folds),
+        total_oos_days=calendar_days_total,
         mean_excess_sharpe=round(statistics.fmean(sharpes), 3),
         median_excess_sharpe=round(statistics.median(sharpes), 3),
         std_excess_sharpe=round(statistics.stdev(sharpes), 3) if len(sharpes) >= 2 else 0.0,
@@ -1169,8 +1431,124 @@ def run_walk_forward_backtest(
         total_fills=sum(f.fills for f in folds),
         h5_carry_active=avg_carry_pct >= 80.0,
         h5_carry_active_pct=avg_carry_pct,
+        calendar_pooled_excess_sharpe=round(calendar_sr, 3),
+        calendar_pooled_psr_gt_zero=round(calendar_psr, 3),
+        traded_oos_days=len(pooled_ex_traded),
+        n_trials=m_trials,
+        trial_no=int(trial_row.get("trial_no") or 0) if trial_row else 0,
+        pooled_dsr=round(dsr["dsr"], 4),
+        pooled_dsr_sr=round(dsr["sr"], 4),
+        pooled_dsr_sr0=round(dsr["sr0"], 4),
+        holdout_days=holdout,
+        holdout_window=holdout_window,
+        folds_below_min_traded=folds_below,
+        min_active_roots_for_oos=req_roots,
+        attribution=attribution_payload,
         folds=folds,
     )
+
+
+def run_holdout_evaluation(
+    bundle: UniverseWarmupBundle,
+    cfg: BacktestConfig,
+    *,
+    holdout_days: int,
+    purge_days: int = 5,
+    dataset_label: str = "stitched_cme_historical",
+    holdout_lock: HoldoutLock | None = None,
+    allow_reuse: bool = False,
+    trial_registry: TrialRegistry | None = None,
+) -> dict[str, Any]:
+    """One-shot evaluation of the reserved tail holdout fold (``data/holdout_consumed.jsonl``)."""
+    holdout = int(holdout_days)
+    if holdout < 20:
+        raise ValueError("holdout_days must be >= 20")
+    purge = max(0, int(purge_days))
+    daily_map = _daily_bars_by_root(bundle, min_settle_check=cfg.cal_days)
+    all_dates = sorted({b.ts.astimezone(ET).date() for bars in daily_map.values() for b in bars})
+    min_train = max(60, cfg.cal_days)
+    if len(all_dates) <= min_train + purge + holdout:
+        raise ValueError(f"insufficient history ({len(all_dates)}d) for {holdout}d holdout")
+
+    oos_s_date = all_dates[len(all_dates) - holdout]
+    oos_e_date = all_dates[-1]
+    train_e_date = all_dates[len(all_dates) - holdout - purge - 1]
+    window_str = f"{oos_s_date} -> {oos_e_date}"
+    spec_h = holdout_spec_hash(
+        dataset=dataset_label,
+        preset=cfg.preset,
+        margin_model=cfg.margin_model,
+        window=window_str,
+        days=holdout,
+        config={
+            "active_roots": list(cfg.active_roots),
+            "starting_equity": cfg.starting_equity,
+            "fractional": cfg.fractional,
+            "next_open_fills": cfg.next_open_fills,
+            "disable_hyps": list(cfg.disable_hyps),
+            "fear_kappa": cfg.fear_kappa,
+            "fear_floor": cfg.fear_floor,
+            "anxiety_mult": cfg.anxiety_mult,
+        },
+    )
+    lock = holdout_lock or HoldoutLock()
+    if lock.is_consumed() and not allow_reuse:
+        raise HoldoutAlreadyConsumed(
+            f"Holdout window {window_str} ({spec_h[:12]}) was already evaluated; pass allow_reuse=True to override."
+        )
+
+    res, daily_ex, trace = _run_window(
+        bundle,
+        replace(cfg, label=f"{cfg.label} [HOLDOUT {window_str}]"),
+        dataset_label=dataset_label,
+        train_end_date=train_e_date,
+        oos_start_date=oos_s_date,
+        oos_end_date=oos_e_date,
+    )
+    flags = _traded_flags(trace.get("daily_traded") or [], len(daily_ex))
+    traded_ex = [r for r, t in zip(daily_ex, flags, strict=True) if t]
+    density = (252.0 * max(res.oos_days, 1) / len(traded_ex)) if traded_ex else 252.0
+    traded_sr, traded_psr = _sharpe_and_psr(traded_ex, periods_per_year=density)
+    m_trials = max(1, (trial_registry.count() if trial_registry is not None else 0) + 1)
+    dsr = _daily_deflated_sharpe(traded_ex or daily_ex, m_trials)
+
+    metrics = {
+        "total_ret_pct": res.total_ret_pct,
+        "vs_tbill_pct": res.vs_tbill_pct,
+        "excess_sharpe": res.excess_sharpe_vs_tbill,
+        "traded_days": len(traded_ex),
+        "traded_excess_sharpe": round(traded_sr, 3),
+        "traded_psr_gt_zero": round(traded_psr, 3),
+        "dsr": round(dsr["dsr"], 4),
+        "n_trials": m_trials,
+        "max_dd_pct": res.max_dd_pct,
+        "fills": res.fills,
+        "total_cost_usd": res.total_cost_usd,
+        "pnl_by_root": res.pnl_by_root,
+        "gross_pnl_by_root": res.gross_pnl_by_root,
+    }
+    rec = lock.consume(
+        spec_hash=spec_h,
+        label=cfg.label,
+        window=window_str,
+        days=holdout,
+        allow_reuse=allow_reuse,
+        metrics=metrics,
+    )
+    if trial_registry is not None:
+        trial_registry.register(
+            kind="holdout",
+            spec={"spec_hash": spec_h, "window": window_str, "days": holdout, "label": cfg.label},
+            metric="holdout_dsr",
+            threshold=0.95,
+            observed=dsr["dsr"],
+            meta=metrics,
+        )
+    return {
+        "record": rec.as_dict(),
+        "result": res.as_dict(),
+        "metrics": metrics,
+    }
 
 
 def run_anxiety_decoupling_ablation(
@@ -1840,6 +2218,10 @@ def run_signal_validation_suite(
     criteria: ValidationCriteria | None = None,
     lomo_all_roots: bool = False,
     dataset_label: str = "stitched_cme_historical",
+    holdout_days: int = 0,
+    min_active_roots_for_oos: int = 1,
+    trial_registry: TrialRegistry | None = None,
+    n_trials: int | None = None,
 ) -> SignalValidationSuiteResult:
     """Evaluate H5-only, H6-only, and H5+H6 across >=5 purged folds + LOMO against frozen criteria."""
     crit = criteria or ValidationCriteria()
@@ -1862,7 +2244,16 @@ def run_signal_validation_suite(
         )
         full_res = run_stitched_backtest(bundle, arm_cfg, dataset_label=dataset_label)
         wf_res = run_walk_forward_backtest(
-            bundle, arm_cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+            bundle,
+            arm_cfg,
+            n_folds=n_folds,
+            purge_days=purge_days,
+            dataset_label=dataset_label,
+            holdout_days=holdout_days,
+            min_active_roots_for_oos=min_active_roots_for_oos,
+            trial_registry=trial_registry if arm_name == "H5+H6" else None,
+            n_trials=n_trials,
+            register_trial=(arm_name == "H5+H6" and trial_registry is not None),
         )
         conc = compute_concentration_metrics(
             full_res, wf_res, universe=base_cfg.active_roots, sigma_target=base_cfg.sigma_target
@@ -1895,7 +2286,15 @@ def run_signal_validation_suite(
             disable_hyps=tuple(dict.fromkeys((*base_cfg.disable_hyps, *tactical_off))),
         )
         lomo_wf = run_walk_forward_backtest(
-            bundle, lomo_cfg, n_folds=n_folds, purge_days=purge_days, dataset_label=dataset_label
+            bundle,
+            lomo_cfg,
+            n_folds=n_folds,
+            purge_days=purge_days,
+            dataset_label=dataset_label,
+            holdout_days=holdout_days,
+            min_active_roots_for_oos=min_active_roots_for_oos,
+            n_trials=n_trials,
+            register_trial=False,
         )
         lomo_entries.append(
             LeaveOneMarketOutEntry(

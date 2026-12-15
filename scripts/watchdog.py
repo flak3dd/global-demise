@@ -285,6 +285,10 @@ class AccountingAudit:
     brier_rows_checked: int = 0
     brier_mismatches: list[str] = field(default_factory=list)
     sentinel_mutations_count: int | None = None
+    trial_registry_count: int = 0
+    trial_registry_latest_dsr: float | None = None
+    holdout_evaluations: int = 0
+    holdout_reuses: int = 0
 
 
 @dataclass
@@ -395,6 +399,10 @@ class WatchdogSnapshot:
             "last_engine_control": self.last_engine_control,
             "oos_gate_approved": self.audit.oos_gate_approved,
             "oos_gate_blockers": self.audit.oos_gate_blockers,
+            "trial_registry_count": self.audit.trial_registry_count,
+            "trial_registry_latest_dsr": self.audit.trial_registry_latest_dsr,
+            "holdout_evaluations": self.audit.holdout_evaluations,
+            "holdout_reuses": self.audit.holdout_reuses,
             "snapshot_time_utc": self.audit.snapshot_time_utc,
             "portfolio_reconciled": self.audit.portfolio_reconciled,
             "stop_breaches": self.audit.stop_breaches,
@@ -888,6 +896,37 @@ def audit_text_artifacts(
                 audit.oos_gate_math_ok = math_ok
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 audit.oos_gate_math_ok = False
+
+        reg_path = data_dir / "trial_registry.jsonl"
+        if reg_path.is_file():
+            audit.checked_files.append(reg_path.name)
+            try:
+                t_rows = [
+                    json.loads(ln)
+                    for ln in reg_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                valid_rows = [r for r in t_rows if isinstance(r, dict) and isinstance(r.get("trial_no"), int)]
+                audit.trial_registry_count = len(valid_rows)
+                if valid_rows and valid_rows[-1].get("observed") is not None:
+                    audit.trial_registry_latest_dsr = round(float(valid_rows[-1]["observed"]), 4)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
+
+        ho_path = data_dir / "holdout_consumed.jsonl"
+        if ho_path.is_file():
+            audit.checked_files.append(ho_path.name)
+            try:
+                h_rows = [
+                    json.loads(ln)
+                    for ln in ho_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                valid_h = [r for r in h_rows if isinstance(r, dict)]
+                audit.holdout_evaluations = len(valid_h)
+                audit.holdout_reuses = sum(1 for r in valid_h if bool(r.get("reuse", False)))
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
 
         for bt_path in sorted(data_dir.glob("stitched_backtest_5y*.json")):
             audit.backtest_files_checked += 1
@@ -1411,6 +1450,14 @@ def detect_alert_items(
         items.append(
             AlertItem("CRITICAL", "oos_gate_inconsistent", "data/oos_gate.json failed independent math/gate verification")
         )
+    if aud.holdout_reuses > 0:
+        items.append(
+            AlertItem(
+                "CRITICAL",
+                "holdout_reused",
+                f"data/holdout_consumed.jsonl records {aud.holdout_reuses} holdout reuse(s) across {aud.holdout_evaluations} evaluation(s)",
+            )
+        )
     if aud.backtest_mismatches:
         items.append(
             AlertItem(
@@ -1554,6 +1601,16 @@ def detect_alert_items(
                     "CHANGE",
                     "oos_gate_changed",
                     f"oos_gate approved_for_live changed: {baseline.get('oos_gate_approved')} -> {cur_vec.get('oos_gate_approved')}",
+                )
+            )
+
+        if cur_vec.get("trial_registry_count") != baseline.get("trial_registry_count"):
+            items.append(
+                AlertItem(
+                    "CHANGE",
+                    "trial_registry_changed",
+                    f"trial_registry count M changed: {baseline.get('trial_registry_count')} -> {cur_vec.get('trial_registry_count')} "
+                    f"(latest_dsr={cur_vec.get('trial_registry_latest_dsr')})",
                 )
             )
 
@@ -1769,7 +1826,9 @@ def format_report(
             f"(bt_err={len(aud.backtest_mismatches)}) snapshot={snap_name} "
             f"reconciled={aud.portfolio_reconciled} pos={aud.positions_checked} "
             f"lev={aud.gross_leverage_x}x stop_risk=${aud.total_open_stop_risk_usd} "
-            f"pnl_rows={aud.pnl_rows_checked} (err={aud.pnl_mismatches})"
+            f"pnl_rows={aud.pnl_rows_checked} (err={aud.pnl_mismatches}) "
+            f"trials={aud.trial_registry_count}(dsr={aud.trial_registry_latest_dsr}) "
+            f"holdout={aud.holdout_evaluations}(reuse={aud.holdout_reuses})"
         )
 
     if alerts:

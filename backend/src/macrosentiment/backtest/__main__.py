@@ -18,6 +18,7 @@ from macrosentiment.backtest.runner import (
     BacktestConfig,
     calibrate_fear_layer_oos,
     run_anxiety_decoupling_ablation,
+    run_holdout_evaluation,
     run_sentinel_replay,
     run_signal_validation_suite,
     run_stitched_backtest,
@@ -39,7 +40,9 @@ from macrosentiment.config import (
     effective_config,
 )
 from macrosentiment.core.commodity import UNIVERSE_ORDER
+from macrosentiment.core.holdout import HoldoutLock
 from macrosentiment.core.oos_gate import current_code_commit, evaluate_oos_gate
+from macrosentiment.core.trial_registry import TrialRegistry
 from macrosentiment.data.barchart import download_barchart_universe_csvs, resolve_barchart_api_key
 from macrosentiment.data.news_archive import fetch_historical_news_archive, load_archived_news
 from macrosentiment.data.sentiment_live import fetch_cboe_vol_history
@@ -137,6 +140,40 @@ def main(argv: list[str] | None = None) -> int:
         "--next-open",
         action="store_true",
         help="Sensitivity mode: charge close->next_open overnight gap on non-roll fills instead of same-close fills",
+    )
+    ap.add_argument(
+        "--holdout-days",
+        type=int,
+        default=0,
+        help="Reserve tail N trading days out of walk-forward folds for one-shot holdout evaluation (Step G)",
+    )
+    ap.add_argument(
+        "--min-active-roots",
+        type=int,
+        default=1,
+        help="Staggered-entry fold start: minimum active markets with full warmup before Fold 1 starts (default: 1)",
+    )
+    ap.add_argument(
+        "--trial-registry",
+        type=Path,
+        default=None,
+        help="Append-only research trial registry JSONL path (enables DSR vs M tracking)",
+    )
+    ap.add_argument(
+        "--n-trials",
+        type=int,
+        default=None,
+        help="Optional explicit prior trial count floor M for Deflated Sharpe Ratio (DSR)",
+    )
+    ap.add_argument(
+        "--run-holdout",
+        action="store_true",
+        help="Execute one-shot evaluation of the reserved --holdout-days tail (persists data/holdout_consumed.jsonl)",
+    )
+    ap.add_argument(
+        "--allow-holdout-reuse",
+        action="store_true",
+        help="Explicitly allow re-evaluating an already-consumed holdout window (logged with reuse=true)",
     )
     ap.add_argument("--sentinel-db", type=Path, default=_REPO_ROOT / "data" / "sentinel.sqlite3", help="Sentinel DB")
     ap.add_argument("--write-gate", action="store_true", help="Write OOS promotion gate verdict to data/oos_gate.json")
@@ -271,33 +308,52 @@ def main(argv: list[str] | None = None) -> int:
         next_open_fills=args.next_open,
     )
 
+    trial_reg = TrialRegistry(args.trial_registry) if args.trial_registry is not None else None
     wf_result = None
     if args.walk_forward:
         wf_result = run_walk_forward_backtest(
-            bundle, base_cfg, n_folds=args.folds, purge_days=args.purge_days, dataset_label=meta.source
+            bundle,
+            base_cfg,
+            n_folds=args.folds,
+            purge_days=args.purge_days,
+            dataset_label=meta.source,
+            holdout_days=args.holdout_days,
+            min_active_roots_for_oos=args.min_active_roots,
+            trial_registry=trial_reg,
+            n_trials=args.n_trials,
         )
         print(
             f"\nPurged Walk-Forward CV ({wf_result.n_folds} folds, purge={wf_result.purge_days}d, "
-            f"total_oos={wf_result.total_oos_days}d):"
+            f"total_oos={wf_result.total_oos_days}d, traded={wf_result.traded_oos_days}d"
+            + (f", holdout={wf_result.holdout_window}" if wf_result.holdout_window else "")
+            + "):"
         )
         for f in wf_result.folds:
             print(
-                f"  Fold {f.fold} | {f.oos_window} ({f.oos_days}d) "
-                f"| ExSharpe={f.excess_sharpe:+5.2f} (PSR={f.psr_gt_zero:.2f}) "
+                f"  Fold {f.fold} | {f.oos_window} ({f.oos_days}d/{f.traded_days}t) "
+                f"| Active={len(f.active_roots)}/{len(f.eligible_roots)} "
+                f"| ExSh={f.excess_sharpe:+5.2f} TrdExSh={f.traded_excess_sharpe:+5.2f} "
                 f"| vsTB={f.vs_tbill_pct:+5.2f}% | MaxDD={f.max_dd_pct:+5.2f}% "
-                f"| Exp={f.avg_gross_x:.2f}x/{f.max_gross_x:.2f}x "
-                f"| Cost=${f.total_cost_usd:.1f} ({f.total_cost_bps:.1f}bp, "
-                f"fees=${f.fees:.1f}, roll=${f.roll_costs:.1f}) "
-                f"| Fills={f.fills}"
+                f"| Gross=${sum(f.gross_pnl_by_root.values()):+8.1f} Net=${sum(f.pnl_by_root.values()):+8.1f} "
+                f"| Cost=${f.total_cost_usd:.1f} | Fills={f.fills}"
             )
         print(
             f"  Summary | Mean={wf_result.mean_excess_sharpe:+.3f} Median={wf_result.median_excess_sharpe:+.3f} "
-            f"Std={wf_result.std_excess_sharpe:.3f} "
             f"Range=[{wf_result.min_excess_sharpe:+.2f}, {wf_result.max_excess_sharpe:+.2f}] "
             f"| PosFolds={wf_result.positive_folds}/{wf_result.n_folds} "
-            f"| PooledExSh={wf_result.pooled_excess_sharpe:+.3f} (PSR={wf_result.pooled_psr_gt_zero:.3f}) "
-            f"| WorstDD={wf_result.worst_max_dd_pct:+.2f}%"
+            f"| PooledExSh={wf_result.pooled_excess_sharpe:+.3f} (PSR={wf_result.pooled_psr_gt_zero:.3f}, "
+            f"DSR={wf_result.pooled_dsr:.3f} @ M={wf_result.n_trials}) "
+            f"| CalExSh={wf_result.calendar_pooled_excess_sharpe:+.3f} | WorstDD={wf_result.worst_max_dd_pct:+.2f}%"
         )
+        if wf_result.attribution.get("by_root"):
+            print("  Per-Root Attribution (Walk-Forward):")
+            for r_k, r_inf in wf_result.attribution["by_root"].items():
+                if r_inf["fills"] > 0 or abs(r_inf["net_pnl_usd"]) > 1e-6:
+                    print(
+                        f"    {r_k:2s} | Gross=${r_inf['gross_pnl_usd']:+9.2f} "
+                        f"| Cost=${r_inf['cost_usd']:7.2f} | Net=${r_inf['net_pnl_usd']:+9.2f} "
+                        f"| Fills={r_inf['fills']}"
+                    )
 
     signal_suite_result = None
     if args.signal_suite:
@@ -308,6 +364,10 @@ def main(argv: list[str] | None = None) -> int:
             purge_days=args.purge_days,
             lomo_all_roots=args.lomo_all_roots,
             dataset_label=meta.source,
+            holdout_days=args.holdout_days,
+            min_active_roots_for_oos=args.min_active_roots,
+            trial_registry=trial_reg,
+            n_trials=args.n_trials,
         )
         print(
             f"\nSignal Decomposition & Concentration/LOMO Suite "
@@ -320,12 +380,44 @@ def main(argv: list[str] | None = None) -> int:
             ac = arm.concentration
             print(
                 f"  {arm_name:8s} | CarryActive={arm.h5_carry_active_pct:5.1f}% "
-                f"| PooledExSh={awf.pooled_excess_sharpe:+6.3f} (PSR={awf.pooled_psr_gt_zero:.3f}) "
+                f"| PooledExSh={awf.pooled_excess_sharpe:+6.3f} (PSR={awf.pooled_psr_gt_zero:.3f}, "
+                f"DSR={awf.pooled_dsr:.3f}@M={awf.n_trials}, Cal={awf.calendar_pooled_excess_sharpe:+.3f}) "
                 f"| MeanFold={awf.mean_excess_sharpe:+6.3f} ({awf.positive_folds}/{awf.n_folds} pos) "
                 f"| WorstDD={awf.worst_max_dd_pct:+6.2f}% | Cost=${awf.total_cost_usd:.1f} ({awf.total_fills} fills) "
                 f"| ActiveRoots={ac.n_active_roots}/8 Top1={ac.top1_root} ({ac.top1_positive_pnl_share * 100:.1f}%, "
                 f"HHI={ac.positive_pnl_hhi:.3f}) Vol={ac.realized_ann_vol_pct:.2f}%"
             )
+            if awf.attribution.get("by_root"):
+                root_bits = [
+                    f"{rk}:G={ri['gross_pnl_usd']:+.0f}/N={ri['net_pnl_usd']:+.0f}({ri['fills']})"
+                    for rk, ri in awf.attribution["by_root"].items()
+                    if ri["fills"] > 0 or abs(ri["net_pnl_usd"]) > 1e-6
+                ]
+                if root_bits:
+                    print("    Attr: " + " | ".join(root_bits))
+
+    holdout_result = None
+    if args.run_holdout:
+        if args.holdout_days < 20:
+            raise SystemExit("ERROR: --run-holdout requires --holdout-days >= 20")
+        holdout_result = run_holdout_evaluation(
+            bundle,
+            base_cfg,
+            holdout_days=args.holdout_days,
+            purge_days=args.purge_days,
+            dataset_label=meta.source,
+            holdout_lock=HoldoutLock(),
+            allow_reuse=args.allow_holdout_reuse,
+            trial_registry=trial_reg,
+        )
+        hm = holdout_result["metrics"]
+        print(
+            f"\nOne-Shot Holdout Evaluation ({holdout_result['record']['window']}, "
+            f"reuse={holdout_result['record']['reuse']}): "
+            f"Ret={hm['total_ret_pct']:+.2f}% (vsTB={hm['vs_tbill_pct']:+.2f}%) "
+            f"| ExSh={hm['excess_sharpe']:+.3f} TrdExSh={hm['traded_excess_sharpe']:+.3f} "
+            f"(DSR={hm['dsr']:.3f}@M={hm['n_trials']}) | MaxDD={hm['max_dd_pct']:+.2f}% | Fills={hm['fills']}"
+        )
         if signal_suite_result.lomo:
             print("  Leave-One-Market-Out (H5+H6):")
             for le in signal_suite_result.lomo:
@@ -493,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             "results": [r.as_dict() for r in results],
             "walk_forward": wf_result.as_dict() if wf_result is not None else None,
             "signal_validation_suite": signal_suite_result.as_dict() if signal_suite_result is not None else None,
+            "holdout_evaluation": holdout_result,
             "anxiety_ablation": ablation_result.as_dict() if ablation_result is not None else None,
             "trim_ablation": trim_ablation_result,
             "fear_calibration": fear_cal_result,
