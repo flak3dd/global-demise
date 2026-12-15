@@ -76,3 +76,27 @@ An Option D arm passes pre-holdout iff **ALL** hold:
 If none of `D1a`, `D1b`, or `D1a+D1b` passes all 4 criteria on pre-holdout:
 - **Do NOT sweep** z-thresholds (`1.75`), horizons (`15d`), stop/target ATR multiples (`2.5` / `3.5`), or channel filters on this sample.
 - Leave the `2023–26` holdout unopened, commit all failure artifacts transparently to `main`, and proceed directly to **Option A (cross-asset breadth expansion to 28–35 markets)**.
+
+---
+
+## 5. Executed Results & Verdict (2026-12-15, Commit `0a7e233`)
+
+- **Verdict:** **`KILL D` — ALL THREE ARMS (`D1a`, `D1b`, `D1a+D1b`) FAILED pre-holdout gates.**
+- **Holdout status:** **`2023-12-11 -> 2026-12-14` (`756d`) NOT OPENED** (`data/holdout_consumed.jsonl` absent; `holdout_evaluations = 0`).
+- **Double-entry reconciliation:** `max_accounting_residual_usd = $0.0000` across all arms and folds.
+- **Trial registry:** `data/trial_registry.jsonl` rows `trial_no = 5` (`D1a`), `6` (`D1b`), `7` (`D1a+D1b`).
+- **Artifact committed:** `data/prereg_d1_spreads_250k_cme.json`.
+
+### Pre-Holdout Walk-Forward Results (`2019-03-29 -> 2023-12-08`, 4 Folds, `$250k` Whole-Lot CME, `--next-open`)
+
+| Arm | Verdict | Traded ExSh | Cal ExSh | PSR (>0) | DSR (`M=20`) | Pos Folds | Trades (Win%) | Gross PnL | Cost | Net PnL | LOMO (Drop Top-1) | Ex-2022 Net |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`D1a`** | **FAIL** | `-10.063` | `-1.192` | `0.005` | `0.0000` | `0/4` | `31` (`19.4%`) | `-$13,925` | `$7,465` | **`-$21,390`** | `-14.441` (`-HG`) | `-$13,687` |
+| **`D1b`** | **FAIL** | `-0.642` | `-0.287` | `0.270` | `0.0061` | `1/4` | `153` (`34.6%`) | `+$37,303` | `$55,540` | **`-$18,238`** | `-1.339` (`-ZS`) | `-$32,492` |
+| **`D1a+D1b`** | **FAIL** | `-1.087` | `-0.567` | `0.114` | `0.0011` | `1/4` | `178` (`32.6%`) | `+$23,908` | `$61,180` | **`-$37,273`** | `-1.496` (`-ZS`) | `-$43,800` |
+
+### Key Diagnostic Findings
+1. **`D1a` (conflict/supply-shock news -> long front spread) loses money BEFORE costs in all 5 calendar years (`2019: -$6,095`, `2020: -$2,778`, `2021: -$2,611`, `2022: -$7,703`, `2023: -$2,203`):** Buying front spreads at `t+1` open after a headline + day-`t` spread jump enters at the peak of an overreaction spike (`19.4%` win rate, `-$13,925` gross).
+2. **`D1b` (curve-tightness breakout -> long front spread) is positive gross (`+$37,303`), but fails net (`-$18,238`), fails LOMO (`-1.339` without `ZS`), and fails Ex-2022 (`-$32,492`):** Only `2022` (`+$14,743`) was positive; `2019` (`-$8,945`), `2020` (`-$9,096`), `2021` (`-$6,665`), and `2023` (`-$7,787`) all lost net as realistic CME spread slippage + commissions (`$55,540`) exceeded post-shock drift.
+3. **Action per §4 Kill Criterion:** Close Option D on these 6/8 markets (no parameter sweeping), keep `2023–26` holdout untouched, and pivot directly to **Option A (cross-asset breadth expansion)**.
+

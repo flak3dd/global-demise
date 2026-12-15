@@ -1,0 +1,1062 @@
+{
+  "prereg_doc": "docs/PREREGISTRATION_D1_SPREADS.md",
+  "dataset": "csv_dir:../data/licensed_curve",
+  "news_archive": "../data/historical_cache/news_archive.sqlite3",
+  "news_items_loaded": 7447,
+  "starting_equity": 250000.0,
+  "next_open_fills": true,
+  "holdout_days_reserved": 756,
+  "holdout_window_reserved": "2023-12-11 -> 2026-12-14",
+  "arms": {
+    "D1a": {
+      "arm": "D1a",
+      "roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_folds": 4,
+      "purge_days": 5,
+      "holdout_days_reserved": 756,
+      "holdout_window_reserved": "2023-12-11 -> 2026-12-14",
+      "pre_holdout_oos_window": "2019-03-29 -> 2023-12-08",
+      "total_oos_days": 1169,
+      "traded_oos_days": 141,
+      "pooled_excess_sharpe": -10.063,
+      "pooled_psr_gt_zero": 0.005,
+      "calendar_pooled_excess_sharpe": -1.192,
+      "calendar_pooled_psr_gt_zero": 0.004,
+      "mean_fold_excess_sharpe": -20.872,
+      "positive_folds": 0,
+      "worst_fold_max_dd_pct": -2.37,
+      "peak_margin_util_pct": 10.37,
+      "total_closed_trades": 31,
+      "win_rate": 0.194,
+      "same_crop_trades_pct": 93.5,
+      "active_roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_active_roots": 6,
+      "gross_pnl_usd": -13925.0,
+      "total_cost_usd": 7464.5,
+      "net_pnl_usd": -21389.5,
+      "pnl_by_year": {
+        "2019": -6095.0,
+        "2020": -2778.0,
+        "2021": -2611.0,
+        "2022": -7703.0,
+        "2023": -2202.5
+      },
+      "trades_by_year": {
+        "2019": 3,
+        "2020": 1,
+        "2021": 2,
+        "2022": 15,
+        "2023": 10
+      },
+      "net_pnl_ex_2022_usd": -13686.5,
+      "by_root": {
+        "CL": {
+          "gross_pnl_usd": -5930.0,
+          "cost_usd": 2519.0,
+          "net_pnl_usd": -8449.0,
+          "trades": 13
+        },
+        "NG": {
+          "gross_pnl_usd": -3120.0,
+          "cost_usd": 321.0,
+          "net_pnl_usd": -3441.0,
+          "trades": 2
+        },
+        "HG": {
+          "gross_pnl_usd": 5175.0,
+          "cost_usd": 418.5,
+          "net_pnl_usd": 4756.5,
+          "trades": 1
+        },
+        "ZC": {
+          "gross_pnl_usd": -2900.0,
+          "cost_usd": 782.0,
+          "net_pnl_usd": -3682.0,
+          "trades": 3
+        },
+        "ZS": {
+          "gross_pnl_usd": -1200.0,
+          "cost_usd": 1474.0,
+          "net_pnl_usd": -2674.0,
+          "trades": 5
+        },
+        "ZW": {
+          "gross_pnl_usd": -5950.0,
+          "cost_usd": 1950.0,
+          "net_pnl_usd": -7900.0,
+          "trades": 7
+        }
+      },
+      "gate_blocks_total": {},
+      "max_accounting_residual_usd": 0.0,
+      "folds": [
+        {
+          "arm": "D1a",
+          "oos_window": "2019-03-29 -> 2020-06-01",
+          "oos_days": 296,
+          "traded_days": 10,
+          "final_equity": 253662.92,
+          "total_ret_pct": 1.47,
+          "tbill_ret_pct": 5.01,
+          "vs_tbill_pct": -3.55,
+          "net_trading_pnl_usd": -8873.0,
+          "gross_trading_pnl_usd": -7630.0,
+          "total_cost_usd": 1243.0,
+          "excess_sharpe": -1.958,
+          "psr_gt_zero": 0.0,
+          "traded_excess_sharpe": -73.381,
+          "traded_psr_gt_zero": 0.0,
+          "max_dd_pct": -1.35,
+          "max_margin_util_pct": 9.92,
+          "closed_trades": 4,
+          "open_trades_end": 0,
+          "win_rate": 0.0,
+          "pnl_by_root": {
+            "CL": -8158.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": -715.0,
+            "ZW": 0.0
+          },
+          "gross_by_root": {
+            "CL": -7380.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": -250.0,
+            "ZW": 0.0
+          },
+          "cost_by_root": {
+            "CL": 778.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": 465.0,
+            "ZW": 0.0
+          },
+          "trades_by_root": {
+            "CL": 3,
+            "NG": 0,
+            "HG": 0,
+            "ZC": 0,
+            "ZS": 1,
+            "ZW": 0
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": -0.0,
+          "fold": 1
+        },
+        {
+          "arm": "D1a",
+          "oos_window": "2020-06-09 -> 2021-08-03",
+          "oos_days": 291,
+          "traded_days": 0,
+          "final_equity": 262574.32,
+          "total_ret_pct": 5.03,
+          "tbill_ret_pct": 5.03,
+          "vs_tbill_pct": 0.0,
+          "net_trading_pnl_usd": 0.0,
+          "gross_trading_pnl_usd": 0.0,
+          "total_cost_usd": 0.0,
+          "excess_sharpe": 0.0,
+          "psr_gt_zero": 0.5,
+          "traded_excess_sharpe": 0.0,
+          "traded_psr_gt_zero": 0.5,
+          "max_dd_pct": 0.0,
+          "max_margin_util_pct": 0.0,
+          "closed_trades": 0,
+          "open_trades_end": 0,
+          "win_rate": 0.0,
+          "pnl_by_root": {
+            "CL": 0.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": 0.0,
+            "ZW": 0.0
+          },
+          "gross_by_root": {
+            "CL": 0.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": 0.0,
+            "ZW": 0.0
+          },
+          "cost_by_root": {
+            "CL": 0.0,
+            "NG": 0.0,
+            "HG": 0.0,
+            "ZC": 0.0,
+            "ZS": 0.0,
+            "ZW": 0.0
+          },
+          "trades_by_root": {
+            "CL": 0,
+            "NG": 0,
+            "HG": 0,
+            "ZC": 0,
+            "ZS": 0,
+            "ZW": 0
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 2
+        },
+        {
+          "arm": "D1a",
+          "oos_window": "2021-08-11 -> 2022-10-05",
+          "oos_days": 291,
+          "traded_days": 78,
+          "final_equity": 253447.3,
+          "total_ret_pct": 1.38,
+          "tbill_ret_pct": 4.91,
+          "vs_tbill_pct": -3.54,
+          "net_trading_pnl_usd": -8838.0,
+          "gross_trading_pnl_usd": -5842.5,
+          "total_cost_usd": 2995.5,
+          "excess_sharpe": -1.325,
+          "psr_gt_zero": 0.085,
+          "traded_excess_sharpe": -4.966,
+          "traded_psr_gt_zero": 0.09,
+          "max_dd_pct": -2.37,
+          "max_margin_util_pct": 7.03,
+          "closed_trades": 16,
+          "open_trades_end": 0,
+          "win_rate": 0.188,
+          "pnl_by_root": {
+            "CL": -1502.0,
+            "NG": -1407.0,
+            "HG": 4756.5,
+            "ZC": -2717.0,
+            "ZS": -3129.5,
+            "ZW": -4839.0
+          },
+          "gross_by_root": {
+            "CL": -860.0,
+            "NG": -1320.0,
+            "HG": 5175.0,
+            "ZC": -2275.0,
+            "ZS": -2562.5,
+            "ZW": -4000.0
+          },
+          "cost_by_root": {
+            "CL": 642.0,
+            "NG": 87.0,
+            "HG": 418.5,
+            "ZC": 442.0,
+            "ZS": 567.0,
+            "ZW": 839.0
+          },
+          "trades_by_root": {
+            "CL": 6,
+            "NG": 1,
+            "HG": 1,
+            "ZC": 2,
+            "ZS": 2,
+            "ZW": 4
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 3
+        },
+        {
+          "arm": "D1a",
+          "oos_window": "2022-10-13 -> 2023-12-08",
+          "oos_days": 291,
+          "traded_days": 53,
+          "final_equity": 258756.13,
+          "total_ret_pct": 3.5,
+          "tbill_ret_pct": 4.97,
+          "vs_tbill_pct": -1.47,
+          "net_trading_pnl_usd": -3678.5,
+          "gross_trading_pnl_usd": -452.5,
+          "total_cost_usd": 3226.0,
+          "excess_sharpe": -0.937,
+          "psr_gt_zero": 0.161,
+          "traded_excess_sharpe": -5.143,
+          "traded_psr_gt_zero": 0.168,
+          "max_dd_pct": -0.69,
+          "max_margin_util_pct": 10.37,
+          "closed_trades": 11,
+          "open_trades_end": 0,
+          "win_rate": 0.273,
+          "pnl_by_root": {
+            "CL": 1211.0,
+            "NG": -2034.0,
+            "HG": 0.0,
+            "ZC": -965.0,
+            "ZS": 1170.5,
+            "ZW": -3061.0
+          },
+          "gross_by_root": {
+            "CL": 2310.0,
+            "NG": -1800.0,
+            "HG": 0.0,
+            "ZC": -625.0,
+            "ZS": 1612.5,
+            "ZW": -1950.0
+          },
+          "cost_by_root": {
+            "CL": 1099.0,
+            "NG": 234.0,
+            "HG": 0.0,
+            "ZC": 340.0,
+            "ZS": 442.0,
+            "ZW": 1111.0
+          },
+          "trades_by_root": {
+            "CL": 4,
+            "NG": 1,
+            "HG": 0,
+            "ZC": 1,
+            "ZS": 2,
+            "ZW": 3
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": -0.0,
+          "fold": 4
+        }
+      ],
+      "n_trials": 20,
+      "trial_no": 5,
+      "pooled_dsr": 0.0,
+      "lomo_drop_top1": {
+        "dropped_root": "HG",
+        "dropped_root_net_pnl_usd": 4756.5,
+        "pooled_excess_sharpe": -14.441,
+        "net_pnl_usd": -26146.0,
+        "total_closed_trades": 30
+      }
+    },
+    "D1b": {
+      "arm": "D1b",
+      "roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_folds": 4,
+      "purge_days": 5,
+      "holdout_days_reserved": 756,
+      "holdout_window_reserved": "2023-12-11 -> 2026-12-14",
+      "pre_holdout_oos_window": "2019-03-29 -> 2023-12-08",
+      "total_oos_days": 1169,
+      "traded_oos_days": 522,
+      "pooled_excess_sharpe": -0.642,
+      "pooled_psr_gt_zero": 0.27,
+      "calendar_pooled_excess_sharpe": -0.287,
+      "calendar_pooled_psr_gt_zero": 0.269,
+      "mean_fold_excess_sharpe": -1.414,
+      "positive_folds": 1,
+      "worst_fold_max_dd_pct": -6.11,
+      "peak_margin_util_pct": 17.02,
+      "total_closed_trades": 153,
+      "win_rate": 0.346,
+      "same_crop_trades_pct": 81.0,
+      "active_roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_active_roots": 6,
+      "gross_pnl_usd": 37302.5,
+      "total_cost_usd": 55540.0,
+      "net_pnl_usd": -18237.5,
+      "pnl_by_year": {
+        "2019": -8945.0,
+        "2020": -9095.5,
+        "2021": -6664.5,
+        "2022": 14742.5,
+        "2023": -7786.5
+      },
+      "trades_by_year": {
+        "2019": 23,
+        "2020": 34,
+        "2021": 36,
+        "2022": 34,
+        "2023": 26
+      },
+      "net_pnl_ex_2022_usd": -32491.5,
+      "by_root": {
+        "CL": {
+          "gross_pnl_usd": 5530.0,
+          "cost_usd": 9157.0,
+          "net_pnl_usd": -3627.0,
+          "trades": 32
+        },
+        "NG": {
+          "gross_pnl_usd": 760.0,
+          "cost_usd": 3115.0,
+          "net_pnl_usd": -2355.0,
+          "trades": 17
+        },
+        "HG": {
+          "gross_pnl_usd": -6400.0,
+          "cost_usd": 8256.0,
+          "net_pnl_usd": -14656.0,
+          "trades": 19
+        },
+        "ZC": {
+          "gross_pnl_usd": 6512.5,
+          "cost_usd": 14664.0,
+          "net_pnl_usd": -8151.5,
+          "trades": 36
+        },
+        "ZS": {
+          "gross_pnl_usd": 24325.0,
+          "cost_usd": 10181.5,
+          "net_pnl_usd": 14143.5,
+          "trades": 27
+        },
+        "ZW": {
+          "gross_pnl_usd": 6575.0,
+          "cost_usd": 10166.5,
+          "net_pnl_usd": -3591.5,
+          "trades": 22
+        }
+      },
+      "gate_blocks_total": {},
+      "max_accounting_residual_usd": 0.0,
+      "folds": [
+        {
+          "arm": "D1b",
+          "oos_window": "2019-03-29 -> 2020-06-01",
+          "oos_days": 296,
+          "traded_days": 134,
+          "final_equity": 248195.05,
+          "total_ret_pct": -0.72,
+          "tbill_ret_pct": 4.85,
+          "vs_tbill_pct": -5.57,
+          "net_trading_pnl_usd": -13927.0,
+          "gross_trading_pnl_usd": 2600.0,
+          "total_cost_usd": 16527.0,
+          "excess_sharpe": -1.629,
+          "psr_gt_zero": 0.035,
+          "traded_excess_sharpe": -3.615,
+          "traded_psr_gt_zero": 0.037,
+          "max_dd_pct": -2.39,
+          "max_margin_util_pct": 11.8,
+          "closed_trades": 38,
+          "open_trades_end": 0,
+          "win_rate": 0.395,
+          "pnl_by_root": {
+            "CL": -1350.0,
+            "NG": -870.0,
+            "HG": -2700.0,
+            "ZC": -5630.0,
+            "ZS": -2290.0,
+            "ZW": -1087.0
+          },
+          "gross_by_root": {
+            "CL": 400.0,
+            "NG": 300.0,
+            "HG": -875.0,
+            "ZC": -2250.0,
+            "ZS": 750.0,
+            "ZW": 4275.0
+          },
+          "cost_by_root": {
+            "CL": 1750.0,
+            "NG": 1170.0,
+            "HG": 1825.0,
+            "ZC": 3380.0,
+            "ZS": 3040.0,
+            "ZW": 5362.0
+          },
+          "trades_by_root": {
+            "CL": 5,
+            "NG": 3,
+            "HG": 5,
+            "ZC": 7,
+            "ZS": 6,
+            "ZW": 12
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": -0.0,
+          "fold": 1
+        },
+        {
+          "arm": "D1b",
+          "oos_window": "2020-06-09 -> 2021-08-03",
+          "oos_days": 291,
+          "traded_days": 140,
+          "final_equity": 257899.91,
+          "total_ret_pct": 3.16,
+          "tbill_ret_pct": 4.85,
+          "vs_tbill_pct": -1.69,
+          "net_trading_pnl_usd": -4225.5,
+          "gross_trading_pnl_usd": 10845.0,
+          "total_cost_usd": 15070.5,
+          "excess_sharpe": -0.32,
+          "psr_gt_zero": 0.368,
+          "traded_excess_sharpe": -0.663,
+          "traded_psr_gt_zero": 0.369,
+          "max_dd_pct": -3.19,
+          "max_margin_util_pct": 17.02,
+          "closed_trades": 40,
+          "open_trades_end": 0,
+          "win_rate": 0.325,
+          "pnl_by_root": {
+            "CL": 2203.0,
+            "NG": 2380.0,
+            "HG": -1971.0,
+            "ZC": -8006.0,
+            "ZS": 6278.5,
+            "ZW": -5110.0
+          },
+          "gross_by_root": {
+            "CL": 4920.0,
+            "NG": 3350.0,
+            "HG": 1375.0,
+            "ZC": -3987.5,
+            "ZS": 8437.5,
+            "ZW": -3250.0
+          },
+          "cost_by_root": {
+            "CL": 2717.0,
+            "NG": 970.0,
+            "HG": 3346.0,
+            "ZC": 4018.5,
+            "ZS": 2159.0,
+            "ZW": 1860.0
+          },
+          "trades_by_root": {
+            "CL": 8,
+            "NG": 4,
+            "HG": 7,
+            "ZC": 10,
+            "ZS": 7,
+            "ZW": 4
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 2
+        },
+        {
+          "arm": "D1b",
+          "oos_window": "2021-08-11 -> 2022-10-05",
+          "oos_days": 291,
+          "traded_days": 135,
+          "final_equity": 274027.19,
+          "total_ret_pct": 9.61,
+          "tbill_ret_pct": 5.05,
+          "vs_tbill_pct": 4.56,
+          "net_trading_pnl_usd": 11400.0,
+          "gross_trading_pnl_usd": 24465.0,
+          "total_cost_usd": 13065.0,
+          "excess_sharpe": 0.481,
+          "psr_gt_zero": 0.695,
+          "traded_excess_sharpe": 1.035,
+          "traded_psr_gt_zero": 0.694,
+          "max_dd_pct": -6.11,
+          "max_margin_util_pct": 16.44,
+          "closed_trades": 43,
+          "open_trades_end": 2,
+          "win_rate": 0.326,
+          "pnl_by_root": {
+            "CL": -4623.0,
+            "NG": -1077.0,
+            "HG": -3689.5,
+            "ZC": 8902.0,
+            "ZS": 5261.5,
+            "ZW": 6626.0
+          },
+          "gross_by_root": {
+            "CL": -1910.0,
+            "NG": -550.0,
+            "HG": -2325.0,
+            "ZC": 12537.5,
+            "ZS": 8337.5,
+            "ZW": 8375.0
+          },
+          "cost_by_root": {
+            "CL": 2713.0,
+            "NG": 527.0,
+            "HG": 1364.5,
+            "ZC": 3635.5,
+            "ZS": 3076.0,
+            "ZW": 1749.0
+          },
+          "trades_by_root": {
+            "CL": 12,
+            "NG": 5,
+            "HG": 3,
+            "ZC": 10,
+            "ZS": 9,
+            "ZW": 4
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 3
+        },
+        {
+          "arm": "D1b",
+          "oos_window": "2022-10-13 -> 2023-12-08",
+          "oos_days": 291,
+          "traded_days": 113,
+          "final_equity": 250659.69,
+          "total_ret_pct": 0.26,
+          "tbill_ret_pct": 4.86,
+          "vs_tbill_pct": -4.59,
+          "net_trading_pnl_usd": -11485.0,
+          "gross_trading_pnl_usd": -607.5,
+          "total_cost_usd": 10877.5,
+          "excess_sharpe": -0.937,
+          "psr_gt_zero": 0.165,
+          "traded_excess_sharpe": -2.414,
+          "traded_psr_gt_zero": 0.167,
+          "max_dd_pct": -3.14,
+          "max_margin_util_pct": 11.21,
+          "closed_trades": 32,
+          "open_trades_end": 1,
+          "win_rate": 0.344,
+          "pnl_by_root": {
+            "CL": 143.0,
+            "NG": -2788.0,
+            "HG": -6295.5,
+            "ZC": -3417.5,
+            "ZS": 4893.5,
+            "ZW": -4020.5
+          },
+          "gross_by_root": {
+            "CL": 2120.0,
+            "NG": -2340.0,
+            "HG": -4575.0,
+            "ZC": 212.5,
+            "ZS": 6800.0,
+            "ZW": -2825.0
+          },
+          "cost_by_root": {
+            "CL": 1977.0,
+            "NG": 448.0,
+            "HG": 1720.5,
+            "ZC": 3630.0,
+            "ZS": 1906.5,
+            "ZW": 1195.5
+          },
+          "trades_by_root": {
+            "CL": 7,
+            "NG": 5,
+            "HG": 4,
+            "ZC": 9,
+            "ZS": 5,
+            "ZW": 2
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 4
+        }
+      ],
+      "n_trials": 20,
+      "trial_no": 6,
+      "pooled_dsr": 0.0061,
+      "lomo_drop_top1": {
+        "dropped_root": "ZS",
+        "dropped_root_net_pnl_usd": 14143.5,
+        "pooled_excess_sharpe": -1.339,
+        "net_pnl_usd": -33219.5,
+        "total_closed_trades": 126
+      }
+    },
+    "D1a+D1b": {
+      "arm": "D1a+D1b",
+      "roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_folds": 4,
+      "purge_days": 5,
+      "holdout_days_reserved": 756,
+      "holdout_window_reserved": "2023-12-11 -> 2026-12-14",
+      "pre_holdout_oos_window": "2019-03-29 -> 2023-12-08",
+      "total_oos_days": 1169,
+      "traded_oos_days": 610,
+      "pooled_excess_sharpe": -1.087,
+      "pooled_psr_gt_zero": 0.114,
+      "calendar_pooled_excess_sharpe": -0.567,
+      "calendar_pooled_psr_gt_zero": 0.114,
+      "mean_fold_excess_sharpe": -1.857,
+      "positive_folds": 1,
+      "worst_fold_max_dd_pct": -7.63,
+      "peak_margin_util_pct": 17.02,
+      "total_closed_trades": 178,
+      "win_rate": 0.326,
+      "same_crop_trades_pct": 83.1,
+      "active_roots": [
+        "CL",
+        "NG",
+        "HG",
+        "ZC",
+        "ZS",
+        "ZW"
+      ],
+      "n_active_roots": 6,
+      "gross_pnl_usd": 23907.5,
+      "total_cost_usd": 61180.0,
+      "net_pnl_usd": -37272.5,
+      "pnl_by_year": {
+        "2019": -11550.0,
+        "2020": -11873.5,
+        "2021": -9275.5,
+        "2022": 7129.5,
+        "2023": -11101.0
+      },
+      "trades_by_year": {
+        "2019": 25,
+        "2020": 35,
+        "2021": 38,
+        "2022": 45,
+        "2023": 35
+      },
+      "net_pnl_ex_2022_usd": -43800.0,
+      "by_root": {
+        "CL": {
+          "gross_pnl_usd": 1400.0,
+          "cost_usd": 11121.0,
+          "net_pnl_usd": -9721.0,
+          "trades": 42
+        },
+        "NG": {
+          "gross_pnl_usd": -3580.0,
+          "cost_usd": 3495.0,
+          "net_pnl_usd": -7075.0,
+          "trades": 19
+        },
+        "HG": {
+          "gross_pnl_usd": -3212.5,
+          "cost_usd": 8403.5,
+          "net_pnl_usd": -11616.0,
+          "trades": 20
+        },
+        "ZC": {
+          "gross_pnl_usd": 5287.5,
+          "cost_usd": 15208.0,
+          "net_pnl_usd": -9920.5,
+          "trades": 38
+        },
+        "ZS": {
+          "gross_pnl_usd": 22500.0,
+          "cost_usd": 11108.0,
+          "net_pnl_usd": 11392.0,
+          "trades": 31
+        },
+        "ZW": {
+          "gross_pnl_usd": 1512.5,
+          "cost_usd": 11844.5,
+          "net_pnl_usd": -10332.0,
+          "trades": 28
+        }
+      },
+      "gate_blocks_total": {
+        "breaker": 1,
+        "lot_rounding": 2
+      },
+      "max_accounting_residual_usd": 0.0,
+      "folds": [
+        {
+          "arm": "D1a+D1b",
+          "oos_window": "2019-03-29 -> 2020-06-01",
+          "oos_days": 296,
+          "traded_days": 140,
+          "final_equity": 242662.21,
+          "total_ret_pct": -2.94,
+          "tbill_ret_pct": 4.79,
+          "vs_tbill_pct": -7.72,
+          "net_trading_pnl_usd": -19310.0,
+          "gross_trading_pnl_usd": -1930.0,
+          "total_cost_usd": 17380.0,
+          "excess_sharpe": -2.117,
+          "psr_gt_zero": 0.008,
+          "traded_excess_sharpe": -4.513,
+          "traded_psr_gt_zero": 0.009,
+          "max_dd_pct": -3.45,
+          "max_margin_util_pct": 11.93,
+          "closed_trades": 41,
+          "open_trades_end": 0,
+          "win_rate": 0.366,
+          "pnl_by_root": {
+            "CL": -6018.0,
+            "NG": -870.0,
+            "HG": -2700.0,
+            "ZC": -5630.0,
+            "ZS": -3005.0,
+            "ZW": -1087.0
+          },
+          "gross_by_root": {
+            "CL": -3880.0,
+            "NG": 300.0,
+            "HG": -875.0,
+            "ZC": -2250.0,
+            "ZS": 500.0,
+            "ZW": 4275.0
+          },
+          "cost_by_root": {
+            "CL": 2138.0,
+            "NG": 1170.0,
+            "HG": 1825.0,
+            "ZC": 3380.0,
+            "ZS": 3505.0,
+            "ZW": 5362.0
+          },
+          "trades_by_root": {
+            "CL": 7,
+            "NG": 3,
+            "HG": 5,
+            "ZC": 7,
+            "ZS": 7,
+            "ZW": 12
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": -0.0,
+          "fold": 1
+        },
+        {
+          "arm": "D1a+D1b",
+          "oos_window": "2020-06-09 -> 2021-08-03",
+          "oos_days": 291,
+          "traded_days": 140,
+          "final_equity": 257899.91,
+          "total_ret_pct": 3.16,
+          "tbill_ret_pct": 4.85,
+          "vs_tbill_pct": -1.69,
+          "net_trading_pnl_usd": -4225.5,
+          "gross_trading_pnl_usd": 10845.0,
+          "total_cost_usd": 15070.5,
+          "excess_sharpe": -0.32,
+          "psr_gt_zero": 0.368,
+          "traded_excess_sharpe": -0.663,
+          "traded_psr_gt_zero": 0.369,
+          "max_dd_pct": -3.19,
+          "max_margin_util_pct": 17.02,
+          "closed_trades": 40,
+          "open_trades_end": 0,
+          "win_rate": 0.325,
+          "pnl_by_root": {
+            "CL": 2203.0,
+            "NG": 2380.0,
+            "HG": -1971.0,
+            "ZC": -8006.0,
+            "ZS": 6278.5,
+            "ZW": -5110.0
+          },
+          "gross_by_root": {
+            "CL": 4920.0,
+            "NG": 3350.0,
+            "HG": 1375.0,
+            "ZC": -3987.5,
+            "ZS": 8437.5,
+            "ZW": -3250.0
+          },
+          "cost_by_root": {
+            "CL": 2717.0,
+            "NG": 970.0,
+            "HG": 3346.0,
+            "ZC": 4018.5,
+            "ZS": 2159.0,
+            "ZW": 1860.0
+          },
+          "trades_by_root": {
+            "CL": 8,
+            "NG": 4,
+            "HG": 7,
+            "ZC": 10,
+            "ZS": 7,
+            "ZW": 4
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": 0.0,
+          "fold": 2
+        },
+        {
+          "arm": "D1a+D1b",
+          "oos_window": "2021-08-11 -> 2022-10-05",
+          "oos_days": 291,
+          "traded_days": 183,
+          "final_equity": 264972.32,
+          "total_ret_pct": 5.99,
+          "tbill_ret_pct": 4.97,
+          "vs_tbill_pct": 1.02,
+          "net_trading_pnl_usd": 2538.5,
+          "gross_trading_pnl_usd": 17577.5,
+          "total_cost_usd": 15039.0,
+          "excess_sharpe": 0.134,
+          "psr_gt_zero": 0.557,
+          "traded_excess_sharpe": 0.213,
+          "traded_psr_gt_zero": 0.557,
+          "max_dd_pct": -7.63,
+          "max_margin_util_pct": 16.44,
+          "closed_trades": 55,
+          "open_trades_end": 2,
+          "win_rate": 0.309,
+          "pnl_by_root": {
+            "CL": -7260.0,
+            "NG": -4102.0,
+            "HG": -649.5,
+            "ZC": 8098.0,
+            "ZS": 3589.5,
+            "ZW": 2862.5
+          },
+          "gross_by_root": {
+            "CL": -4070.0,
+            "NG": -3390.0,
+            "HG": 862.5,
+            "ZC": 11937.5,
+            "ZS": 7025.0,
+            "ZW": 5212.5
+          },
+          "cost_by_root": {
+            "CL": 3190.0,
+            "NG": 712.0,
+            "HG": 1512.0,
+            "ZC": 3839.5,
+            "ZS": 3435.5,
+            "ZW": 2350.0
+          },
+          "trades_by_root": {
+            "CL": 16,
+            "NG": 6,
+            "HG": 4,
+            "ZC": 11,
+            "ZS": 11,
+            "ZW": 7
+          },
+          "gate_blocks": {
+            "breaker": 1,
+            "lot_rounding": 2
+          },
+          "accounting_residual_usd": -0.0,
+          "fold": 3
+        },
+        {
+          "arm": "D1a+D1b",
+          "oos_window": "2022-10-13 -> 2023-12-08",
+          "oos_days": 291,
+          "traded_days": 147,
+          "final_equity": 245682.29,
+          "total_ret_pct": -1.73,
+          "tbill_ret_pct": 4.78,
+          "vs_tbill_pct": -6.51,
+          "net_trading_pnl_usd": -16275.5,
+          "gross_trading_pnl_usd": -2585.0,
+          "total_cost_usd": 13690.5,
+          "excess_sharpe": -1.242,
+          "psr_gt_zero": 0.1,
+          "traded_excess_sharpe": -2.463,
+          "traded_psr_gt_zero": 0.102,
+          "max_dd_pct": -3.58,
+          "max_margin_util_pct": 11.37,
+          "closed_trades": 42,
+          "open_trades_end": 1,
+          "win_rate": 0.31,
+          "pnl_by_root": {
+            "CL": 1354.0,
+            "NG": -4483.0,
+            "HG": -6295.5,
+            "ZC": -4382.5,
+            "ZS": 4529.0,
+            "ZW": -6997.5
+          },
+          "gross_by_root": {
+            "CL": 4430.0,
+            "NG": -3840.0,
+            "HG": -4575.0,
+            "ZC": -412.5,
+            "ZS": 6537.5,
+            "ZW": -4725.0
+          },
+          "cost_by_root": {
+            "CL": 3076.0,
+            "NG": 643.0,
+            "HG": 1720.5,
+            "ZC": 3970.0,
+            "ZS": 2008.5,
+            "ZW": 2272.5
+          },
+          "trades_by_root": {
+            "CL": 11,
+            "NG": 6,
+            "HG": 4,
+            "ZC": 10,
+            "ZS": 6,
+            "ZW": 5
+          },
+          "gate_blocks": {},
+          "accounting_residual_usd": -0.0,
+          "fold": 4
+        }
+      ],
+      "n_trials": 20,
+      "trial_no": 7,
+      "pooled_dsr": 0.0011,
+      "lomo_drop_top1": {
+        "dropped_root": "ZS",
+        "dropped_root_net_pnl_usd": 11392.0,
+        "pooled_excess_sharpe": -1.496,
+        "net_pnl_usd": -43471.0,
+        "total_closed_trades": 147
+      }
+    }
+  },
+  "arm_verdicts": {
+    "D1a": {
+      "power_ok": true,
+      "sharpe_and_pnl_ok": false,
+      "folds_ok": false,
+      "lomo_drop_top1_ok": false,
+      "ex_2022_positive_ok": false,
+      "passed": false,
+      "status": "FAIL"
+    },
+    "D1b": {
+      "power_ok": true,
+      "sharpe_and_pnl_ok": false,
+      "folds_ok": false,
+      "lomo_drop_top1_ok": false,
+      "ex_2022_positive_ok": false,
+      "passed": false,
+      "status": "FAIL"
+    },
+    "D1a+D1b": {
+      "power_ok": true,
+      "sharpe_and_pnl_ok": false,
+      "folds_ok": false,
+      "lomo_drop_top1_ok": false,
+      "ex_2022_positive_ok": false,
+      "passed": false,
+      "status": "FAIL"
+    }
+  },
+  "overall_verdict": {
+    "any_arm_passed": false,
+    "passing_arms": [],
+    "kill_D": true,
+    "open_holdout_authorized": false,
+    "pivot_to_option_a_breadth": true
+  }
+}
