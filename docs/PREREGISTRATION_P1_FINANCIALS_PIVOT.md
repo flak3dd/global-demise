@@ -1,6 +1,6 @@
 # Program P1 Pre-Registration: Financials-Trend Pivot (`fin14_C1 @ $1M` + Coupled `F1_base` Architecture)
 
-- **Status:** **FROZEN — SIGNED OFF (2026-12-16), AMENDED BEFORE STAGE 1 (Freeze Amendment A1, §7)** (zero P1 LOMO or confirmation-holdout results produced before A1; `data/holdout_consumed.jsonl` absent; registry `M = 34`)
+- **Status:** **STAGE 1 PASS (Trial `M = 35`) — CONFIRMATION HOLDOUT REMAINS LOCKED** (frozen 2026-12-16, Freeze Amendment A1 §7 committed at `eb3de7a` before Stage 1 ran; `data/holdout_consumed.jsonl` absent; `M = 36/37` unspent pending explicit Stage 2 authorization)
 - **Date frozen:** 2026-12-16 (drafted 2026-12-16; original freeze `5c894ca`; Freeze Amendment A1 committed before any Stage 1 run)
 - **Baseline commit:** `b6d9faa` (post-Program F1 `831f046`)
 - **Freeze integrity note:** `5c894ca` froze the original `b6d9faa` draft text without the five agreed amendments. Freeze Amendment A1 (§7) adds them **before any Stage 1 LOMO result exists**. One Stage 1 launch (2026-12-16 ~07:43 AEDT) was cancelled within seconds, before any walk-forward run completed or printed; no output artifact was written, the registry stayed at `M = 34`, and no holdout data was read. Where §7 and §3–§5 differ, **§7 governs**.
@@ -114,3 +114,68 @@ Executed **ONCE AND ONLY ONCE** if Stage 1 passes all five criteria above:
 
 ### 7.6 Stop rule (restated)
 - If criterion #4 fails (`LOMO(-ZB) CalExSh < +0.25`, `LOMO(-top1) < +0.25` where applicable, or `Ex-2022 Net <= $0`), or any of #1, #2, #3, #5 fail on the re-run baseline: **P1 stops at Stage 1. The confirmation holdout stays locked and `M = 36/37` are never spent.** The failed Stage 1 artifact is committed as-is.
+
+---
+
+## 8. Stage 1 Readout (Pre-Holdout LOMO & Ex-2022 Gate — Trial `M = 35`)
+
+### 8.1 Provenance & Holdout Lock Status
+- **Result artifact:** [`data/prereg_p1_stage1_lomo.json`](../data/prereg_p1_stage1_lomo.json) (generated `2026-12-15T23:21:16.858432+00:00`)
+- **Trial registration:** **`M = 35`** (`kind="p1_stage1_lomo_ex2022"`, `spec_hash="49956cb2dd1c9b629a4ca71b0c8d56420cf5f0a5681bf9dd241af7f3f4723b7c"`, registered at `2026-12-15T23:10:26Z` before any walk-forward run started)
+- **Commits:** Original freeze `5c894ca` -> Freeze Amendment A1 `eb3de7a` -> `backend/src` code commit `c88aa0d`
+- **Holdout firewall:** `data/holdout_consumed.jsonl` **absent**; confirmation holdout (`2023-12-13 -> 2026-12-15`, `756` sessions) **untouched**; trials `M = 36/37` **unspent**.
+
+### 8.2 Baseline 14-Root Re-Run Parity (`<= 2023-12-12`, `$1M` Whole-Lot, `prefer_micro=False`)
+- **Calendar-Pooled Excess Sharpe (`CalExSh`):** **`+0.664`**, **Calendar `PSR (> 0)`:** **`0.979`** *(recomputed directly on full calendar `pooled_ex` via `_sharpe_and_psr`, `periods_per_year=252`; matches `TrdPSR = 0.979` to 3dp because flat days earn the exact T-bill rate, giving `r_ex = 0`)*
+- **Traded-Pooled Excess Sharpe (`TrdExSh`):** **`+0.733`**, **DSR (`@ M = 35`):** **`0.4564`** (`< 0.95`, confirming the locked confirmation holdout remains the decisive empirical test)
+- **Folds & Exposure:** **`5/5` positive folds** (`[+0.762, +1.194, +0.108, +0.516, +0.537]`), `1,682` fills, `AnnVol = 2.18%` (`2.1771%`), `MaxDD = -2.78%`, `TailRatio = 2.3654`
+- **PnL Reconciliation:** `Gross = +$162,554.41`, `Costs = $15,530.92`, **`RootNet = +$147,023.48`**, **`YearlyNet = +$147,023.48`** (`$0.00` reconciliation delta)
+- **Sector Breadth (`3/3` positive) & Top-1 Root:** `Rates = +$70,367.73`, `Equities = +$67,512.25`, `FX = +$9,143.50`; Top-1 root **`ZB = +$56,279.35`** (`31.55%` of positive-root PnL)
+
+### 8.3 Calendar-Year Breakdown (`2014..2023`, `10/10` Years Positive)
+
+| Calendar Year | Sessions | Net Trading PnL (USD) | Calendar `ExSh` | Calendar `PSR (> 0)` |
+|---:|---:|---:|---:|---:|
+| `2014` | `94` | `+$10,892.53` | `+1.648` | `0.836` |
+| `2015` | `253` | `+$18,775.50` | `+0.653` | `0.754` |
+| `2016` | `252` | `+$7,592.25` | `+0.353` | `0.638` |
+| `2017` | `251` | `+$45,656.90` | `+1.227` | `0.881` |
+| `2018` | `252` | `+$8,973.64` | `+0.375` | `0.646` |
+| `2019` | `252` | `+$9,614.84` | `+0.517` | `0.695` |
+| `2020` | `253` | `+$18,293.00` | `+0.931` | `0.820` |
+| `2021` | `253` | `+$1,603.07` | `+0.058` | `0.523` |
+| `2022` | `251` | `+$15,345.25` | `+1.256` | `0.899` |
+| `2023` *(<= 12-12)* | `239` | `+$10,276.50` | `+0.461` | `0.670` |
+| **`Ex-2022` Total** | **`2,095`** | **`+$131,678.23`** | **`+0.636`** | **`0.966`** |
+
+### 8.4 Full 14-Root True Leave-One-Market-Out (`LOMO`, Pre-Holdout `<= 2023-12-12`)
+
+| Dropped Root | Sector | `CalExSh` | `ΔCalExSh` | `CalPSR` | `TrdExSh` | Pos Folds | `MaxDD` | `TailRatio` | Net PnL (USD) | `Ex-2022` Net (USD) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `-ES` *(worst)* | `equities` | `+0.403` | `-0.261` | `0.889` | `+0.442` | `3/5` | `-2.77%` | `2.482` | `+$84,754.25` | `+$69,408.99` |
+| `-NQ` | `equities` | `+0.481` | `-0.183` | `0.929` | `+0.528` | `4/5` | `-2.76%` | `2.390` | `+$105,849.44` | `+$90,604.20` |
+| `-RTY` | `equities` | `+0.589` | `-0.075` | `0.963` | `+0.650` | `4/5` | `-2.78%` | `2.381` | `+$133,273.89` | `+$119,488.79` |
+| `-YM` | `equities` | `+0.447` | `-0.217` | `0.911` | `+0.490` | `5/5` | `-2.61%` | `2.466` | `+$91,880.42` | `+$76,644.54` |
+| `-6E` | `fx` | `+0.450` | `-0.214` | `0.914` | `+0.495` | `4/5` | `-2.50%` | `2.459` | `+$94,653.54` | `+$79,654.28` |
+| `-6J` | `fx` | `+0.554` | `-0.110` | `0.953` | `+0.619` | `5/5` | `-2.34%` | `2.446` | `+$117,107.95` | `+$106,273.95` |
+| `-6B` | `fx` | `+0.533` | `-0.131` | `0.946` | `+0.590` | `5/5` | `-2.65%` | `2.474` | `+$114,671.72` | `+$99,263.09` |
+| `-6A` | `fx` | `+0.663` | `-0.001` | `0.978` | `+0.732` | `5/5` | `-2.44%` | `2.387` | `+$144,476.24` | `+$123,643.74` |
+| `-6C` | `fx` | `+0.637` | `-0.027` | `0.972` | `+0.707` | `5/5` | `-2.57%` | `2.457` | `+$135,803.97` | `+$116,936.09` |
+| `-6S` | `fx` | `+0.684` | `+0.020` | `0.981` | `+0.755` | `5/5` | `-2.49%` | `2.402` | `+$145,410.52` | `+$133,553.01` |
+| `-ZT` | `rates` | `+0.642` | `-0.022` | `0.974` | `+0.702` | `5/5` | `-2.93%` | `2.407` | `+$147,605.57` | `+$127,562.88` |
+| `-ZF` | `rates` | `+0.682` | `+0.018` | `0.980` | `+0.760` | `5/5` | `-2.65%` | `2.404` | `+$149,679.91` | `+$137,031.48` |
+| `-ZN` | `rates` | `+0.613` | `-0.051` | `0.968` | `+0.664` | `5/5` | `-2.49%` | `2.398` | `+$127,759.72` | `+$111,744.46` |
+| **`-ZB`** *(top-1)* | `rates` | **`+0.467`** | `-0.197` | `0.921` | `+0.507` | `5/5` | `-2.62%` | `2.463` | `+$100,181.71` | `+$81,277.63` |
+
+### 8.5 Five-Criteria §4 Gate Verdict
+
+| # | Criterion (Pre-Holdout `<= 2023-12-12`, `$1M` Whole-Lot) | Threshold | Stage 1 Observed | Verdict |
+|---:|---|---|---|---:|
+| 1 | Calendar-Pooled `ExSh` *(confirmation)* | $\ge +0.50$ | `+0.664` | **PASS** |
+| 2 | Calendar-Pooled `PSR (> 0)` *(confirmation)* | $\ge 0.95$ | `0.979` | **PASS** |
+| 3 | Fold Consistency *(confirmation)* | $\ge 3 / 5$ | `5 / 5` | **PASS** |
+| 4 | **Untested Gate:** `LOMO(-ZB)` & `Ex-2022 Net` | `LOMO(-ZB) >= +0.25` **&** `Ex-2022 Net > $0` | **`+0.467`** **&** **`+$131,678.23`** *(worst LOMO `-ES = +0.403`)* | **PASS** |
+| 5 | Sector Breadth & Top-1 Concentration *(confirmation)* | $\ge 2 / 3$ sectors **&** Top-1 $\le 55\%$ | `3 / 3` sectors; `ZB = 31.55%` | **PASS** |
+
+- **Gate Verdict:** **`STAGE1_PASS_ELIGIBLE_FOR_STAGE2_AUTHORIZATION`**
+- **Next Gate State:** Confirmation holdout (`2023-12-13 -> 2026-12-15`) remains **LOCKED** (`data/holdout_consumed.jsonl` absent, `M = 36/37` unspent) until Stage 2 is explicitly authorized. Live capital remains **BLOCKED**.
